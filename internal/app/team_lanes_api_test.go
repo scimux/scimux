@@ -445,6 +445,9 @@ func seedLane(t *testing.T, dir, lane, id string) {
 
 func denyDataWrites(t *testing.T, dir string) {
 	t.Helper()
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores the directory mode this case turns on")
+	}
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
 	if err := os.Chmod(dir, 0o555); err != nil {
 		t.Fatal(err)
