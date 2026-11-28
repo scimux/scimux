@@ -415,17 +415,21 @@ func laneObject(s LaneShare) map[string]any {
 }
 
 func TestLaneShareUnreadableFileIsAnError(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, LaneSharesFile)
-	if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
+	// Both cases fail for root too: a directory in the file's place cannot be
+	// read, and a data directory that is a plain file cannot be opened through.
+	inPlace := t.TempDir()
+	if err := os.Mkdir(filepath.Join(inPlace, LaneSharesFile), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(path, 0); err != nil {
+	notDir := filepath.Join(t.TempDir(), "data")
+	if err := os.WriteFile(notDir, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, err := LoadLaneShares(dir)
-	if err == nil || errors.Is(err, os.ErrNotExist) || errors.Is(err, ErrLaneSharesDamaged) {
-		t.Fatalf("Load = %v", err)
+	for _, dir := range []string{inPlace, notDir} {
+		_, err := LoadLaneShares(dir)
+		if err == nil || errors.Is(err, os.ErrNotExist) || errors.Is(err, ErrLaneSharesDamaged) {
+			t.Fatalf("Load(%s) = %v", dir, err)
+		}
 	}
 }
 
