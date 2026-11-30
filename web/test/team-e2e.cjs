@@ -181,6 +181,14 @@ function cardOf(page,id) { return page.locator('.card:has([data-open="'+id+'"])'
 async function cardControl(page,card,selector) {
   await showCardList(page);
   await card.scrollIntoViewIfNeeded();
+  /* The list's slide-in and the scroll can still be moving: reveal only once the card's box holds
+     still, i.e. two reads about 100 ms apart are equal, polled up to 5 s. */
+  const same=(a,b)=>!!a&&!!b&&a.x===b.x&&a.y===b.y&&a.width===b.width&&a.height===b.height;
+  for(let box=await card.boundingBox(),deadline=Date.now()+5000;;) {
+    await delay(100);const next=await card.boundingBox();
+    if(same(box,next)||Date.now()>=deadline)break;
+    box=next;
+  }
   const control=card.locator(selector);
   if(!await control.isVisible()) {
     if(await page.evaluate(()=>matchMedia('(hover: hover) and (pointer: fine)').matches)) await card.hover();
@@ -3074,7 +3082,7 @@ async function recipientLeave(mode,ownerSeat,readerSeat) {
   let failedDelete=0;
   const deleteRoute=url=>url.pathname==='/api/team/subscriptions/'+key;
   await page.route(deleteRoute,route=>{if(route.request().method()==='DELETE'){failedDelete++;return route.abort('failed');}return route.continue();});
-  page.once('dialog',dialog=>dialog.accept());await leaveFromCard(page,key);await page.locator('#guestnote').getByText('That did not work. Try again.').waitFor({timeout:30000});
+  page.once('dialog',dialog=>dialog.accept());await leaveFromCard(page,key);if(mode==='phone')await open(page,'team/'+key);await page.locator('#guestnote').getByText('That did not work. Try again.').waitFor({timeout:30000});
   assertID('leave-error-retains-copy-'+mode,failedDelete===1&&await button.isEnabled()&&(await readerSeat.api('/api/team/subscriptions')).subscriptions.some(x=>x.chat===share.uid));
   await page.unroute(deleteRoute);
   page.once('dialog',dialog=>dialog.accept());await leaveFromCard(page,key);
@@ -3530,6 +3538,7 @@ async function run() {
   await p.keyboard.press('Escape');await (await cardControl(p,cardOf(p,s.node.id),'[data-card-menu]')).click({trial:true});await p.reload({waitUntil:'networkidle'});
   await openCardMenu(p,s.node.id);await p.locator('.popmenu.cardmenu [data-card-share="'+s.node.id+'"]').waitFor({state:'visible',timeout:20000});
   assertID('reload-'+mode,(await p.locator('#chattitle').innerText())===s.name+' chat');
+  await p.keyboard.press('Escape');if(mode==='phone')await open(p,s.node.id);
   await p.locator('#prompt').click({trial:true});await screenshot(p,'activation-'+mode+'.png');
  }
  if(selected==='ui-join')return;
