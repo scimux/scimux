@@ -55,6 +55,13 @@ can exceed the platform socket-path limit and produce unrelated failures.
   reaped. Fake long-lived Go helpers sleep on a timer rather than deadlocking
   in `select {}`; SIGTERM-resistant children signal readiness before testing
   escalation. Forced filesystem failures must also work when CI runs as root.
+- Self-hosted test containers mount `/tmp` as `tmpfs` (`rw,exec,nosuid,size=4g`).
+  Most Go test time is fsync in temporary directories, and the shared runner's
+  disk made whole packages exceed their timeout. The mount keeps the short
+  socket-safe path; `exec` is required because `go test` runs its binaries
+  there. Every workflow `go test` states `-timeout 20m` instead of relying on
+  Go's 10-minute default. `TestSelfHostedTestJobsKeepTempInRAM` and
+  `TestWorkflowGoTestsStateTheirTimeout` enforce both.
 - The offline namespace has loopback plus a local dummy interface at
   `192.0.2.2/32`: Pion excludes loopback ICE candidates by default. The dummy
   has no external connection or default route; the job still verifies that
