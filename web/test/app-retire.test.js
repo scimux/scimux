@@ -233,7 +233,7 @@ test("app restores the selected chat's sharing header without switching chats", 
   const app = await createApp({fetchImpl,assetURL:identityAssetURL,document:host.document,window:host.window});
   await flush(100); await new Promise(resolve => setTimeout(resolve, 10));
   assert.ok(calls.includes("/api/team/shares/n1"), calls.join(","));
-  assert.equal(host.byId.get("sharebtn").hidden, false);
+  assert.equal(host.byId.get("sharestatus").hidden, false);
   app.retire();
 });
 
@@ -535,7 +535,7 @@ for (const modulePath of ['../js/app.js','../js/app.js?graph=successor']) for (c
   host.byId.get('notesbtn').dispatchEvent({type:'click',preventDefault(){},stopPropagation(){}});await flush(50);
   inboxRow.dataset.t='stale';host.byId.get('wsinboxlist').dispatchEvent({type:'click',target:inboxJump});
   const toast=host.document.body.children.find(x=>x.id==='toast');assert.match(toast?.textContent||'',/unavailable/i);assert.equal(scrolled,2);
-  host.byId.get('guestremove').dispatchEvent({type:'click'});await flush(100);assert.equal(host.window.localStorage.getItem('scimux-sel'),local?'n1':'');
+  const leave={dataset:{cardLeave:'team/s/o/c/g'},closest:s=>s==='[data-card-leave]'?leave:null};host.byId.get('cardlist').dispatchEvent({type:'click',target:leave,preventDefault(){},stopPropagation(){}});await flush(100);assert.equal(host.window.localStorage.getItem('scimux-sel'),local?'n1':'');
  } finally {app.retire()}
 });
 

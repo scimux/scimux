@@ -293,11 +293,10 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, document, win
     <rect x="2" y="8" width="14" height="14" rx="3"/>
     <path d="M8 4.5A2.5 2.5 0 0 1 10.5 2h9A2.5 2.5 0 0 1 22 4.5v9a2.5 2.5 0 0 1-2.5 2.5H19"/>
   </svg>`;
-  /* Two chevrons on one axis, the upper pointing down and the lower up. */
+  /* Two horizontal arrows pointing at a centre line: collapse (FA arrows-to-line) */
   const ICON_FOLD = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none"
     stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-    <path d="M7 7l5 4 5-4"/>
-    <path d="M7 17l5-4 5 4"/>
+    <path d="M4 12h16"/><path d="M12 3v5"/><path d="M9 5.5 12 8.5 15 5.5"/><path d="M12 21v-5"/><path d="M9 18.5 12 15.5 15 18.5"/>
   </svg>`;
   /* trash glyph: fa-regular fa-trash (lidded can), inlined like the copy icon */
   const ICON_TRASH = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none"
@@ -307,7 +306,6 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, document, win
     <path d="M5 6l1.2 14a2 2 0 0 0 2 1.8h7.6a2 2 0 0 0 2-1.8L19 6"/>
     <path d="M10 11v6M14 11v6"/>
   </svg>`;
-  $("#guestremove").innerHTML = ICON_TRASH;
   const ICON_ARCHIVE = `<svg width="17" height="17" viewBox="0 0 24 24" fill="none"
     stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
     <path d="M4 7h16l-1 13H5L4 7Z"/>
@@ -625,7 +623,7 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, document, win
     requireChatIdentity: true,
     sharedTab: guestFeature.tab,
     storage: store,
-    roots: { tabs: $("#cardtabs"), list: $("#cardlist") },
+    roots: { tabs: $("#cardtabs"), list: $("#cardlist"), panel: $("#cards") },
     document,
     CSS,
     setInterval,
@@ -664,13 +662,19 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, document, win
     laneList,
     icons: {
       ICON_CHECK, ICON_PIN, ICON_UNPIN, ICON_END, ICON_USERS,
-      ICON_ARCHIVE, ICON_RESTORE, ICON_TRASH,
+      ICON_ARCHIVE, ICON_RESTORE, ICON_TRASH, ICON_MENU_DOTS, ICON_FOLD, SHARE_ICON,
     },
     api,
     uiMutate,
     updateLocalNode: n => updateLocalNode(n),
     nodeById: id => nodeById(id),
     exitThread: id => exitThread(id),
+    /* Late lookups: shareFeature and chatFeature are created below. */
+    shareChat: id => shareFeature.openFor(id),
+    foldAllFor: id => chatFeature.foldAllFor(id),
+    leaveShared: id => guestFeature.tab.leave(id),
+    canShare: () => shareFeature.hasServers(),
+    leaveLabel: id => guestFeature.tab.leaveLabel(id),
     selectNode: id => select(id),
     setLevel,
     isDesktop,
@@ -727,8 +731,8 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, document, win
        server then reports whether the stop actually happened (external / kill
        failure both keep the agent alive). */
     const prompt = n.adopted
-      ? `Close "${n.title}"? Its saved history stays readable, but this retired external integration cannot accept input. The tmux session keeps running because scimux did not start it.`
-      : `Close "${n.title}"? It stays on the map with a dead-end cap, and its running session/link is stopped.`;
+      ? `End "${n.title}"? Its saved history stays readable, but this retired external integration cannot accept input. The tmux session keeps running because scimux did not start it.`
+      : `End "${n.title}"? It stays on the map with a dead-end cap, and its running session/link is stopped.`;
     if (!confirm(prompt)) return;
     try {
       const res = await api(`/api/nodes/${encodeURIComponent(id)}/exit`, { method: "POST" });
@@ -852,7 +856,6 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, document, win
       chattitle: $("#chattitle"),
       chatmission: $("#chatmission"),
       chatdetails: $("#chatdetails"),
-      chatfoldall: $("#chatfoldall"),
       chatdesc: $("#chatdesc"),
       chatdescinput: $("#chatdescinput"),
       chatdot: $("#chatdot"),
@@ -1503,14 +1506,12 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, document, win
     if (changed) guestFeature.setOwnerShare(id, null);
     composerFeature.onSelect({preferAgent: how === "agent-forward"}); composerRestored = true; /* draft + stage restore */
     $("#gueststate").hidden = !received;
-    $("#guestremove").hidden = !received;
     if (!received) { $("#guestmore").hidden = true; $("#guestnote").textContent = ""; }
     if (received) {
       composerFeature.setComposerClosed(false);
       $("#chatdetails").hidden = true;
       $("#chatdot").className = "dot";
       $("#infobtn").hidden = true;
-      $("#sharebtn").hidden = true;
       $("#sharestatus").hidden = true;
     } else composerFeature.setComposerClosed(false);
     cardsSig = "";

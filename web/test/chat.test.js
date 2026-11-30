@@ -8107,17 +8107,12 @@ test("the page has no control that opens every folded bubble", () => {
   assert.doesNotMatch(indexHtmlChat, /Unfold all|Show all intermediate|data-fold="all"/);
 });
 
-test("the chat head markup offers one fold-all button after the detail meta", () => {
-  const details = indexHtmlChat.slice(
-    indexHtmlChat.indexOf('id="chatdetails"'),
-    indexHtmlChat.indexOf('id="chatdesc"'),
-  );
-  assert.match(details,
-    /<button type="button" class="foldall" id="chatfoldall" hidden>Fold all intermediate agent bubbles<\/button>/);
+test("the chat head has no fold-all button: collapse steps lives on the card", () => {
+  assert.doesNotMatch(indexHtmlChat, /chatfoldall|class="foldall"/);
 });
 
-test("the fold-all control stays hidden when its rule sets display", () => {
-  assert.match(chatCssSrc, /\.foldall\[hidden\]\s*\{[^}]*display:\s*none/);
+test("the obsolete fold-all rule is gone from the chat stylesheet", () => {
+  assert.doesNotMatch(chatCssSrc, /\.foldall\b/);
 });
 
 /* Collapse steps is requested for the selected chat. Two chats with their own

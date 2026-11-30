@@ -11,7 +11,8 @@ import { REACTIONS, reactionEligible, reactionControlHTML, reactionChipsHTML, re
 
 const LIST = "/api/team/subscriptions";
 const LEAVE_LANE = "Leave lane";
-const LEAVE_SHARED = "Leave shared chat and remove local copy";
+/* The one label for leaving a shared chat: the card's aria-label and title. */
+export const LEAVE_LABEL_DEFAULT = "Leave shared chat and remove local copy";
 
 export function guestKey(view) {
   return [view.server, view.owner, view.chat, view.generation].join("/");
@@ -1046,7 +1047,7 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
   }
   function leaveLabel(id) {
     const view = answer.subscriptions.find(item => "team/" + guestKey(item) === id);
-    return laneForChat(view, answer.subscriptions) ? LEAVE_LANE : LEAVE_SHARED;
+    return laneForChat(view, answer.subscriptions) ? LEAVE_LANE : LEAVE_LABEL_DEFAULT;
   }
   async function deleteSubscription(view) {
     const instance = view.people_copy_instance || "";

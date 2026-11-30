@@ -1255,19 +1255,14 @@ test("destroy removes every listener", async () => {
   assert.deepEqual(opened, []);
 });
 
-test("share controls keep a 44px target and hidden still hides them", () => {
+test("the header has no share button; the status line is plain text and hidden still hides it", () => {
   const chat = fs.readFileSync(new URL("../css/chat.css", import.meta.url), "utf8");
   const sheets = fs.readFileSync(new URL("../css/sheets.css", import.meta.url), "utf8");
-  const chatShare = chat.slice(chat.indexOf("#sharebtn"));
+  const chatShare = chat.slice(chat.indexOf("#sharestatus"));
   const sheetShare = sheets.slice(sheets.indexOf("#sharesheet"));
-  const shareRule = chatShare.match(/^([^{}]+)\{([^{}]*)\}/);
-  assert.ok(shareRule, "share control rule exists");
-  assert.ok(shareRule[1].split(",").map(selector => selector.trim()).includes("#sharebtn.headtoggle"));
-  for (const property of ["width", "height", "min-height"]) {
-    assert.match(shareRule[2], new RegExp(`(?:^|;)\\s*${property}\\s*:\\s*44px\\s*(?:;|$)`));
-  }
+  assert.doesNotMatch(chat, /#sharebtn|#guestremove/);
   assert.match(chat, /#chathead\s+\.headtoggle\[hidden\]\s*\{[^}]*display:\s*none/);
-  assert.match(chatShare, /#sharestatus\s*\{[^}]*min-height:\s*44px/);
+  assert.match(chatShare, /#sharestatus\s*\{[^}]*white-space:\s*nowrap/);
   assert.match(chatShare, /#sharestatus\[hidden\]\s*\{[^}]*display:\s*none/);
   assert.match(sheetShare, /#sharesheet label\s*\{[^}]*min-height:\s*44px/);
   assert.match(sheetShare, /#sharesheet input\[type="radio"\],\s*#sharesheet input\[type="checkbox"\]\s*\{[^}]*width:\s*auto/);

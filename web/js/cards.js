@@ -70,11 +70,10 @@ import {
   visibleCardLists,
 } from "./map-model.js";
 import { focusAtEnd } from "./caret.js";
-import { sharedActivityId, isSharedActivityId, sharedPinnedOrder, readActivityFolds, toggleActivityFold } from "./team-guest.js";
+import { sharedActivityId, isSharedActivityId, sharedPinnedOrder, readActivityFolds, toggleActivityFold, LEAVE_LABEL_DEFAULT } from "./team-guest.js";
 import { createPopoverMenu, menuButtonHTML, menuSepHTML } from "./menu.js";
 
 export const CARD_TIME_SWAP_MS = 30000;
-export const LEAVE_LABEL_DEFAULT = "Leave shared chat and remove local copy";
 /* What a click on a ⋮ menu row may carry: the same data attributes the
    overlay buttons had, so onListClick's existing branches do the work. */
 const CARD_MENU_ITEMS = "[data-card-share],[data-card-collapse],[data-exit],[data-arch-action],[data-trash]";
