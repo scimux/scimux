@@ -8168,7 +8168,7 @@ test("Collapse steps on a chat that is still loading is applied once, when it lo
   await foldSettle();
   await ctx.feature.render();
   assert.ok(ctx.roots.msgs.innerHTML.includes(">a3<"));
-  assert.deepEqual(readStoredFold(store, "log-2").open, ["0/3"]);
+  assert.deepEqual(readStoredFold(store, "log-2").open, ["0/3", "0/4"]);
   assert.equal(writes.filter(key => key === "scimux:fold:v1:log-2").length, 2);
   ctx.feature.destroy();
 });
