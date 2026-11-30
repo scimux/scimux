@@ -254,7 +254,6 @@ function slot(doc, id, tag) {
 
 function mount() {
   const doc = { activeElement: null, byId: new Map(), reads: [] };
-  const btn = slot(doc, "sharebtn", "button");
   const status = slot(doc, "sharestatus", "div");
   const people = slot(doc, "sharepeople", "div");
   people.hidden = true;
@@ -264,7 +263,6 @@ function mount() {
   const apply = slot(doc, "sh_apply", "button");
   const stop = slot(doc, "sh_stop", "button");
   const live = slot(doc, "sh_live", "div");
-  btn.hidden = true;
   status.hidden = true;
   note.hidden = true;
   stop.hidden = true;
@@ -285,7 +283,7 @@ function mount() {
     }
     return null;
   };
-  return { doc, btn, status, people, sheet, body, note, apply, stop, live };
+  return { doc, status, people, sheet, body, note, apply, stop, live };
 }
 
 function rejected(status, message) {
@@ -455,7 +453,7 @@ test("one server and no share opens the sheet from the card and shows no status 
 });
 
 test("one server and a share shows the status line", async () => {
-  const { feature, btn, status } = setup((call) => {
+  const { feature, status } = setup((call) => {
     if (call.path === "/api/team/servers") return { servers: [north] };
     return viewOf();
   });
@@ -538,7 +536,7 @@ test("a share failure other than 404 hides the status line and the next select t
 });
 
 test("a share payload that is not a view shows the button without a status line", async () => {
-  const { feature, btn, status } = setup((call) => {
+  const { feature, status } = setup((call) => {
     if (call.path === "/api/team/servers") return { servers: [north] };
     return "";
   });
@@ -681,7 +679,7 @@ function roster(seats) {
 }
 
 test("opening and choosing send no share request", async () => {
-  const { feature, calls, btn, body, opened, apply } = setup((call) => {
+  const { feature, calls, body, opened, apply } = setup((call) => {
     if (call.path === "/api/team/servers") return { servers: [north, south] };
     if (call.path.endsWith("/seats")) return roster([selfSeat(), blue, red]);
     return rejected(404, JSON.stringify({ error: "not_found" }));
@@ -745,7 +743,7 @@ test("the put body covers nobody, read, read and write, entire history, and the 
   ];
   for (const item of cases) {
     const seen = [];
-    const { feature, btn, body, apply, calls } = setup((call) => {
+    const { feature, body, apply, calls } = setup((call) => {
       if (call.path === "/api/team/servers") return { servers: [north, south] };
       if (call.path.endsWith("/seats")) return roster([selfSeat(), blue, red]);
       if (call.method === "PUT") {
@@ -783,7 +781,7 @@ test("the put body covers nobody, read, read and write, entire history, and the 
 });
 
 test("a share with nothing chosen uses the first server and from now on", async () => {
-  const { feature, btn, body, apply, calls } = setup((call) => {
+  const { feature, body, apply, calls } = setup((call) => {
     if (call.path === "/api/team/servers") return { servers: [north, south] };
     if (call.path.endsWith("/seats")) return roster([]);
     if (call.method === "PUT") return viewOf({ members: [] });
@@ -805,7 +803,7 @@ test("a share with nothing chosen uses the first server and from now on", async 
 test("self is not a row, an empty roster says so, and a failed roster shows the error", async () => {
   const emptyBodies = [roster([]), roster([selfSeat()]), null, { seats: "no" }, { seats: [blue] }];
   for (const body of emptyBodies) {
-    const { feature, btn, body: sheet } = setup((call) => {
+    const { feature, body: sheet } = setup((call) => {
       if (call.path === "/api/team/servers") return { servers: [north] };
       if (call.path.endsWith("/seats")) return body;
       return rejected(404, JSON.stringify({ error: "not_found" }));
@@ -822,7 +820,7 @@ test("self is not a row, an empty roster says so, and a failed roster shows the 
     }
     assert.equal(selects(sheet).length, 0);
   }
-  const { feature, btn, body } = setup((call) => {
+  const { feature, body } = setup((call) => {
     if (call.path === "/api/team/servers") return { servers: [north] };
     if (call.path.endsWith("/seats")) return roster([selfSeat(), blue, marked]);
     return rejected(404, JSON.stringify({ error: "not_found" }));
@@ -852,7 +850,7 @@ test("self is not a row, an empty roster says so, and a failed roster shows the 
 
 test("a late roster for the previous server is dropped", async () => {
   const gates = [];
-  const { feature, btn, body, calls } = setup((call) => {
+  const { feature, body, calls } = setup((call) => {
     if (call.path === "/api/team/servers") return { servers: [north, south] };
     if (call.path.endsWith("/seats")) {
       const gate = deferred();
@@ -888,7 +886,7 @@ test("every put error is shown and the sheet stays as it was", async () => {
     { message: JSON.stringify({ error: 1 }), text: "That did not work. Try again.", status: 500 },
   ];
   for (const item of failures) {
-    const { feature, btn, body, apply, note, status, calls } = setup((call) => {
+    const { feature, body, apply, note, status, calls } = setup((call) => {
       if (call.path === "/api/team/servers") return { servers: [north] };
       if (call.path.endsWith("/seats")) return roster([selfSeat(), blue]);
       if (call.method === "PUT") return rejected(item.status, item.message);
@@ -912,7 +910,7 @@ test("every put error is shown and the sheet stays as it was", async () => {
 
 test("a second click while sharing sends nothing", async () => {
   const gate = deferred();
-  const { feature, btn, apply, stop, calls } = setup((call) => {
+  const { feature, apply, stop, calls } = setup((call) => {
     if (call.path === "/api/team/servers") return { servers: [north] };
     if (call.path.endsWith("/seats")) return roster([]);
     if (call.method === "PUT") return gate.promise;
@@ -1864,13 +1862,13 @@ test("retired sharing feature cannot repaint the successor after a delayed heade
   const gate = deferred();
   const ui = setup(call => call.path === "/api/team/servers" ? gate.promise : viewOf());
   ui.feature.select("node-1"); ui.feature.destroy();
-  ui.btn.hidden = true; ui.status.hidden = false; ui.status.textContent = "successor";
+  ui.status.hidden = false; ui.status.textContent = "successor";
   gate.resolve({servers:[north]}); await ui.feature.settled();
   assert.equal(ui.feature.hasServers(), false); assert.equal(ui.status.textContent,"successor");
   assert.equal(ui.calls.length,2);
-  ui.btn.innerHTML = "successor icon";
+  ui.people.textContent = "successor people";
   ui.feature.select("node-2"); ui.feature.ensureSelected("node-3"); ui.time.now = 20000; ui.feature.tick(); ui.feature.bind(); ui.feature.destroy();
-  assert.equal(ui.calls.length,2); assert.equal(ui.feature.hasServers(), false); assert.equal(ui.btn.innerHTML,"successor icon");
+  assert.equal(ui.calls.length,2); assert.equal(ui.feature.hasServers(), false); assert.equal(ui.people.textContent,"successor people");
 });
 
 test("retirement prevents late share and roster reads from altering the successor", async () => {
@@ -1888,7 +1886,7 @@ test("retirement prevents late share and roster reads from altering the successo
     ui.feature.select("node-1");
     if (late === "share") await until(() => ui.calls.some(c=>c.path === "/api/team/shares/node-1"));
     else { await ui.feature.settled(); ui.feature.openFor("node-1"); }
-    ui.feature.destroy(); ui.btn.hidden = true; ui.status.textContent = "successor";
+    ui.feature.destroy(); ui.status.textContent = "successor";
     if (late === "roster") peopleOf(ui.body).textContent = "successor people";
     gate.resolve(late === "share" ? viewOf() : roster([selfSeat(),blue]));
     await ui.feature.settled();
