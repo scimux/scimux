@@ -10,6 +10,8 @@ import { activateBubbleKey, routeBubbleClick, renderBubbleTurn, renderActionRow,
 import { REACTIONS, reactionEligible, reactionControlHTML, reactionChipsHTML, replayReactionEvents, acceptedReactionEvents, projectReactionIntent, reactionParticipants, createReactionInteraction } from "./reactions.js";
 
 const LIST = "/api/team/subscriptions";
+const LEAVE_LANE = "Leave lane";
+const LEAVE_SHARED = "Leave shared chat and remove local copy";
 
 export function guestKey(view) {
   return [view.server, view.owner, view.chat, view.generation].join("/");
@@ -783,11 +785,6 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
     $("chatmission").dataset.seat = view.owner;
     $("chatmission").textContent = "From " + owner + " · " + view.server_name;
     $("gueststate").textContent = guestStateText(view);
-    const button = $("guestremove");
-    const lane = laneForChat(view, answer.subscriptions);
-    const label = lane ? "Leave lane" : "Leave shared chat and remove local copy";
-    button.setAttribute("aria-label", label);
-    button.title = label;
   }
   function openView(view) {
     reactionUI.close();
@@ -798,7 +795,6 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
     $("msgs").innerHTML = '<div class="previewtrunc">Loading…</div>';
     syncNotice(open);
     $("guestnote").textContent = "";
-    $("guestremove").disabled = false;
     $("guestmore").hidden = true;
     startRead();
   }
@@ -1033,22 +1029,24 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
       if (JSON.stringify(view) !== before) invalidateCards();
     } catch {}
   }
-  function removeClick() {
-    if (!open || open.removing) return;
+  /* The card's Leave: only the chat that is open can be left. The card opens it
+     first, so the open chat is the one the reader tapped. */
+  function leave(id) {
+    if (!open || "team/" + open.key !== id || open.removing) return;
     const current = open;
     const lane = laneForChat(current.view, answer.subscriptions);
     const message = lane
       ? "Leave the shared lane " + lane.name + " and remove its saved chats from this computer? The owner's chats will not be deleted."
       : "Leave this shared chat and remove its saved copy from this computer? The owner's chat will not be deleted.";
-    if (!confirmRemove(message)) {
-      $("guestremove").focus();
-      return;
-    }
+    if (!confirmRemove(message)) return;
     if (open !== current) return;
     current.removing = true;
     current.removeNote = true;
-    $("guestremove").disabled = true;
     track(lane ? removeLane(current) : remove(current));
+  }
+  function leaveLabel(id) {
+    const view = answer.subscriptions.find(item => "team/" + guestKey(item) === id);
+    return laneForChat(view, answer.subscriptions) ? LEAVE_LANE : LEAVE_SHARED;
   }
   async function deleteSubscription(view) {
     const instance = view.people_copy_instance || "";
@@ -1062,13 +1060,11 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
     if (open !== current) return;
     current.removing = false;
     current.removeNote = true;
-    $("guestremove").disabled = false;
     let code = "";
     try { code = JSON.parse(error.message).error; } catch {}
     let text = "That did not work. Try again.";
     if (code === "unreachable") text = "The server could not be reached. Try again later.";
     $("guestnote").textContent = text;
-    $("guestremove").focus();
   }
   function removalFinished(current, keys) {
     if (destroyed) return;
@@ -1252,32 +1248,12 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
   }
   async function remove(current) {
     try {
-      const instance = current.view?.people_copy_instance || "";
-      await api(LIST + "/" + current.key + (instance ? "?copy_instance=" + encodeURIComponent(instance) : ""), { method: "DELETE" });
+      await deleteSubscription(current.view);
     } catch (error) {
-      if (error.status !== 404) {
-        if (open !== current) return;
-        current.removing = false;
-        current.removeNote = true;
-        $("guestremove").disabled = false;
-        let code = "";
-        try { code = JSON.parse(error.message).error; } catch {}
-        let text = "That did not work. Try again.";
-        if (code === "unreachable") text = "The server could not be reached. Try again later.";
-        $("guestnote").textContent = text;
-        $("guestremove").focus();
-        return;
-      }
+      removalFailed(current, error);
+      return;
     }
-    if (destroyed) return;
-    answer.subscriptions = answer.subscriptions.filter(view => guestKey(view) !== current.key);
-    invalidateCards();
-    if (open !== current) return;
-    open = null;
-    reactionUI.close();
-    readGeneration++;
-    clearDisclosure();
-    panel.removed();
+    removalFinished(current, [current.key]);
   }
   function panelKeydown(event) {
     if (event.key === "Escape" && event.target?.dataset?.grename === undefined) return;
@@ -1314,7 +1290,6 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
       reactionUI.close();
       (doc.body || doc.documentElement)?.classList?.remove("reaction-input-mouse");
     };
-    $("guestremove").addEventListener("click", removeClick);
   }
   function destroy() {
     reactionUI.close();
@@ -1324,7 +1299,6 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
       removeBubbleListeners = null;
       removeReactionListeners?.();
       removeReactionListeners = null;
-      $("guestremove").removeEventListener("click", removeClick);
     }
     open = null; owner = null; ownerShare = null; ownerCopies.clear(); actionOwner = null;
     clearDisclosure();
@@ -1923,7 +1897,7 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
     if (!resolved || anchor.getAttribute?.('href') !== resolved) return null;
     return {url:anchor.href || resolved, name:file.name};
   }
-  return { tick, refresh, refreshMarkers, bind, destroy, settled, selectActivity, setOwnerShare, localIdentityChanged, ownerSnapshot, ownerSnapshots, localReviewContexts, readRetainedPeoplePending, readRetainedPeopleTextPending, retirePeopleText, canPreparePrompt, capturePromptAuthority, sharedPreview, peopleContext, sendPeople, pendingPeople, pendingPeopleText, retryPeople, finishPeople, clearPeoplePending, fencePeoplePending, refreshPeopleRecovery, refreshRetainedPeopleRecovery, jumpToSource, loaded: () => hasAnswer, hasActivity: id => activities().some(view => "team/" + guestKey(view) === id), tab: { tabHTML, activities, groups, mineUnread, mineUnknown, ownerUnread, ownerUnreadStatus, open: openActivity, selected: selectedActivity } };
+  return { tick, refresh, refreshMarkers, bind, destroy, settled, selectActivity, setOwnerShare, localIdentityChanged, ownerSnapshot, ownerSnapshots, localReviewContexts, readRetainedPeoplePending, readRetainedPeopleTextPending, retirePeopleText, canPreparePrompt, capturePromptAuthority, sharedPreview, peopleContext, sendPeople, pendingPeople, pendingPeopleText, retryPeople, finishPeople, clearPeoplePending, fencePeoplePending, refreshPeopleRecovery, refreshRetainedPeopleRecovery, jumpToSource, loaded: () => hasAnswer, hasActivity: id => activities().some(view => "team/" + guestKey(view) === id), tab: { tabHTML, activities, groups, mineUnread, mineUnknown, ownerUnread, ownerUnreadStatus, open: openActivity, selected: selectedActivity, leave, leaveLabel } };
 }
 
 export function guestStateText(view) {

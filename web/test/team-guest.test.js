@@ -428,7 +428,6 @@ function nativeViewFixture(api, commentsApi = async () => ({ entries: [], names:
   const doc = { activeElement: null, querySelector: selector => elements.get(selector) || null,
     addEventListener(type,listener) { docListeners.set(type,listener); }, removeEventListener(type) { docListeners.delete(type); } };
   const ids = ["cardlist", "cardtabs", "chattitle", "chatmission", "gueststate", "msgs", "guestmore", "guestnote"];
-  if (!extra.omitRemoveButton) ids.push("guestremove");
   if (!extra.omitChatHead) ids.push("chathead");
   for (const id of ids) {
     const listeners = new Map();
@@ -555,7 +554,7 @@ test("native reader fixture selects a received activity and uses only normal roo
   assert.equal(f.doc.querySelector("#sharedview"), null);
   assert.equal(f.doc.querySelector("#sv_text"), null);
   assert.equal("render" in f.feature.tab, false, "Activities owns the shared list renderer");
-  for (const id of ["chattitle", "chatmission", "gueststate", "msgs", "guestmore", "guestnote", "guestremove"]) assert.equal(f.doc.querySelector("#" + id), f.get(id));
+  for (const id of ["chattitle", "chatmission", "gueststate", "msgs", "guestmore", "guestnote"]) assert.equal(f.doc.querySelector("#" + id), f.get(id));
   f.feature.tick(); await f.feature.settled(); f.open(); await f.feature.settled();
   assert.equal(f.selected(), "team/s/o/c/g"); assert.equal(f.feature.tab.selected(), f.selected());
   assert.equal(f.get("chattitle").textContent, "Chat");
@@ -5556,7 +5555,7 @@ test("leave for a chat that is not open asks nothing and sends nothing", async (
 });
 
 test("the reader runs without a #guestremove button", async () => {
-  const f = nativeViewFixture(async path => path === "/api/team/subscriptions" ? list([base]) : readAnswer(), undefined, undefined, { omitRemoveButton: true });
+  const f = nativeViewFixture(async path => path === "/api/team/subscriptions" ? list([base]) : readAnswer());
   f.feature.tick(); await f.feature.settled(); f.open(); await f.feature.settled();
   f.leave(); await f.feature.settled();
   assert.equal(f.feature.tab.selected(), ""); assert.equal(f.doc.querySelector("#guestremove"), null);
