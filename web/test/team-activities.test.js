@@ -33,6 +33,7 @@ test('fold storage tolerates malformed and refused storage and persists changes'
 });
 
 import { createCardsFeature } from '../js/cards.js';
+import * as cardsModule from '../js/cards.js';
 function cardsFixture({nodes=[],views=[],pinned=[],archived=[],tab='current',storage: suppliedStorage, selected='', actionCard='', editingTitle='', icons={}}={}) {
  const handlers={}; let sig=''; let foldStore=new Map(); const changes=[]; const calls=[];
  const list={innerHTML:'',querySelectorAll:()=>[],addEventListener:(n,f)=>{handlers[n]=f},removeEventListener(){}};
@@ -255,7 +256,7 @@ test('pinned received card refreshes metadata and selection without manual inval
  let selected=''; let sig='',writes=0,html=''; const list={get innerHTML(){return html},set innerHTML(v){html=v;writes++},querySelectorAll:()=>[]};
  const tab={activities:()=>views,groups:()=>[],selected:()=>selected,tabHTML:()=>''};
  const cards=createCardsFeature({roots:{list,tabs:{innerHTML:''}},document:{},nodes:()=>[],cardTab:()=> 'pinned',pinned:()=>[id],sharedTab:tab,cardsSig:()=>sig,setCardsSig:v=>{sig=v}});
- cards.render(); assert.match(html,/First/); assert.match(html,/Can comment/); assert.equal(writes,1);
+ cards.render(); assert.match(html,/First/); assert.doesNotMatch(html,/Can comment|class="status"/); assert.equal(writes,1);
  cards.render(); assert.equal(writes,1);
  views[0]={...views[0],title:'Second',access:'read',unread:true}; cards.render();
  assert.match(html,/Second/); assert.match(html,/Can view/); assert.match(html,/aria-label="unread"/);
@@ -360,6 +361,41 @@ test('lane sub-groups drop the dashed rule and indent 12px', () => {
   assert.match(file, /#cardlist \.card\.lane-indent\s*\{[^}]*margin-left:\s*12px/);
 });
 
+// The card whose anchor is id, up to the next card or group header.
+function cardAt(html, id) { return (html.split('id="card-'+id+'"')[1] || '').split(/class="(?:card |attnfold )/)[0]; }
+test('sharedCardStatus shows only the exceptional line for received cards', () => {
+ const { sharedCardStatus } = cardsModule;
+ for (const [view, expected] of [
+  [{state:'ended',access:'write'}, 'Sharing ended'],
+  [{state:'ended',access:'read'}, 'Sharing ended'],
+  [{state:'live',access:'write'}, ''],
+  [{state:'live',access:'read'}, 'Can view'],
+  [{state:'live'}, 'Can view'],
+ ]) assert.equal(sharedCardStatus(view), expected, JSON.stringify(view));
+});
+test('Shared tab shows no default access line for two owners, a lane sub-group and loose live write cards', () => {
+ const lane = sub('s','o1','lidx',{title:'Lane index', lane:{name:'Lane', color:'#11aa22', chats:[{chat:'lc'}]}});
+ const laned = sub('s','o1','lc',{title:'Lane chat'}), loose1 = sub('s','o1','loose1',{title:'Loose one'}), loose2 = sub('s','o2','loose2',{title:'Loose two'});
+ const f = cardsFixture({views:[lane, laned, loose1, loose2], tab:'shared'}); f.feature.render();
+ const html = f.list.innerHTML;
+ assert.equal((html.match(/class="card shared-card/g) || []).length, 3);
+ assert.match(html, /data-activity-group="owner\/s\/o1\/lane\/lidx"[^]*<span class="foldlabel">Lane<\/span>/);
+ for (const view of [laned, loose1, loose2]) {
+  const id = sharedActivityId(view);
+  assert.match(html, new RegExp('id="card-' + id.replace(/\//g, '\\/') + '"'));
+  assert.doesNotMatch(cardAt(html, id), /class="status"/, id);
+ }
+ assert.doesNotMatch(html, /Can comment/);
+});
+test('mixed received cards keep read and ended status lines and omit the write card line', () => {
+ const read = sub('s','o','rd',{access:'read',title:'Read'}), ended = sub('s','o','en',{state:'ended',title:'Ended'}), write = sub('s','o','wr',{title:'Write'});
+ const f = cardsFixture({views:[read, ended, write], tab:'shared'}); f.feature.render();
+ const html = f.list.innerHTML;
+ assert.match(cardAt(html, sharedActivityId(read)), /<div class="status">Can view<\/div>/);
+ assert.match(cardAt(html, sharedActivityId(ended)), /<div class="status">Sharing ended<\/div>/);
+ assert.doesNotMatch(cardAt(html, sharedActivityId(write)), /class="status"/);
+ assert.doesNotMatch(html, /Can comment/);
+});
 test('a temporarily empty grouping with a retained subscription shows a shared empty state',()=>{
  const views=[sub('s','o','c')], list={innerHTML:'',querySelectorAll:()=>[]}; let tab='shared';
  const cards=createCardsFeature({roots:{list,tabs:{innerHTML:''}},document:{},nodes:()=>[],cardTab:()=>tab,setCardTab:v=>{tab=v},sharedTab:{activities:()=>views,groups:()=>[],tabHTML:()=>''},pinned:()=>[],archived:()=>[],expanded:()=>new Set()});
