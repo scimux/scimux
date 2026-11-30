@@ -293,7 +293,7 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, document, win
     <rect x="2" y="8" width="14" height="14" rx="3"/>
     <path d="M8 4.5A2.5 2.5 0 0 1 10.5 2h9A2.5 2.5 0 0 1 22 4.5v9a2.5 2.5 0 0 1-2.5 2.5H19"/>
   </svg>`;
-  /* Two horizontal arrows pointing at a centre line: collapse (FA arrows-to-line) */
+  /* Two vertical arrows pointing at a centre line: collapse (FA arrows-to-line) */
   const ICON_FOLD = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none"
     stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
     <path d="M4 12h16"/><path d="M12 3v5"/><path d="M9 5.5 12 8.5 15 5.5"/><path d="M12 21v-5"/><path d="M9 18.5 12 15.5 15 18.5"/>
