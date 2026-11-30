@@ -198,6 +198,13 @@ async function cardControl(page,card,selector) {
   return control;
 }
 async function openCardMenu(page,id) {await (await cardControl(page,cardOf(page,id),'[data-card-menu]')).click();}
+/* Escape closes only the menu and keeps the card's overlay, which hides .go. An outside tap
+   closes both, as a user does, so the card can be opened or tapped afterwards. */
+async function closeCardMenu(page) {
+  await page.locator('#cards .panetitle').click();
+  await page.locator('.popmenu.cardmenu').waitFor({state:'detached',timeout:10000});
+  await page.waitForFunction(()=>!document.querySelector('#cardlist .card.actions-open'),null,{timeout:10000});
+}
 async function openShareFromCard(page,id) {await openCardMenu(page,id);await page.locator('.popmenu.cardmenu [data-card-share="'+id+'"]').click();}
 async function deleteFromCard(page,card) {await (await cardControl(page,card,'[data-card-menu]')).click();await page.locator('.popmenu.cardmenu [data-trash]').click();}
 async function cardLeave(page,key) {return cardControl(page,cardOf(page,'team/'+key),'[data-card-leave]');}
@@ -3535,10 +3542,10 @@ async function run() {
   await openCardMenu(p,s.node.id);await p.locator('.popmenu.cardmenu [data-card-share="'+s.node.id+'"]').waitFor({state:'visible',timeout:30000});
   assertID('selected-ui-team-join-'+mode,(await p.locator('#chattitle').innerText())===s.name+' chat');
   assertID('selected-'+mode,(await p.locator('#chattitle').innerText())===s.name+' chat');
-  await p.keyboard.press('Escape');await (await cardControl(p,cardOf(p,s.node.id),'[data-card-menu]')).click({trial:true});await p.reload({waitUntil:'networkidle'});
+  await closeCardMenu(p);await (await cardControl(p,cardOf(p,s.node.id),'[data-card-menu]')).click({trial:true});await p.reload({waitUntil:'networkidle'});
   await openCardMenu(p,s.node.id);await p.locator('.popmenu.cardmenu [data-card-share="'+s.node.id+'"]').waitFor({state:'visible',timeout:20000});
   assertID('reload-'+mode,(await p.locator('#chattitle').innerText())===s.name+' chat');
-  await p.keyboard.press('Escape');if(mode==='phone')await open(p,s.node.id);
+  await closeCardMenu(p);if(mode==='phone')await open(p,s.node.id);
   await p.locator('#prompt').click({trial:true});await screenshot(p,'activation-'+mode+'.png');
  }
  if(selected==='ui-join')return;
