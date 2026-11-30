@@ -456,6 +456,7 @@ func RemoveCopy(dataDir string, id CopyID) error {
 	}
 	unlock := lockCopy(filepath.Dir(path))
 	defer unlock()
+	forgetListedCopyInstance(filepath.Dir(path))
 	data, err := copyOps.openRoot(dataDir)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
