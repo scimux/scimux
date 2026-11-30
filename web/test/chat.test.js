@@ -5250,6 +5250,8 @@ test("isSafeElicitationURL accepts only absolute http(s)", () => {
   assert.equal(isSafeElicitationURL("/relative"), false);
   assert.equal(isSafeElicitationURL("//evil.example"), false);
   assert.equal(isSafeElicitationURL("https://user:pass@evil.example"), false);
+  /* Passes the scheme check, then the URL parser rejects it (catch branch). */
+  assert.equal(isSafeElicitationURL("http://"), false);
 });
 
 test("elicitationStatusHTML escapes text and never uses Markdown", () => {
