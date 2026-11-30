@@ -167,11 +167,48 @@ async function pageFor(s,mode,label) {
 }
 async function screenshot(p,name) { assert.ok((await captureEvidencePage({page:p,destination:artifacts(name),register:captureRegistry.register})).ok,'screenshot capture failed');manifest.artifacts.push(name); }
 async function open(p,id) {await p.locator('[data-open="'+id+'"]').click({position:{x:20,y:12}});}
+async function showCardList(page) {
+  if(!await page.locator('#cards').evaluate(el=>el.getBoundingClientRect().right<=1))return;
+  await page.locator('#chatback').click();
+  await page.waitForFunction(()=>document.querySelector('#cards').getBoundingClientRect().right>1,null,{timeout:30000});
+}
+function cardOf(page,id) { return page.locator('.card:has([data-open="'+id+'"])'); }
+/* Card controls sit in an overlay that a user reveals: hover with a fine pointer,
+   a swipe on touch. The helpers reveal it the same way, then return the control. */
+async function cardControl(page,card,selector) {
+  await showCardList(page);
+  await card.scrollIntoViewIfNeeded();
+  const control=card.locator(selector);
+  if(!await control.isVisible()) {
+    if(await page.evaluate(()=>matchMedia('(hover: hover) and (pointer: fine)').matches)) await card.hover();
+    else {const box=await card.boundingBox(),cdp=await page.context().newCDPSession(page);await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:box.x+box.width-20,y:box.y+box.height/2}]});await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:box.x+box.width-120,y:box.y+box.height/2}]});await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});await cdp.detach();}
+    await control.waitFor({state:'visible',timeout:30000});
+  }
+  return control;
+}
+async function openCardMenu(page,id) {await (await cardControl(page,cardOf(page,id),'[data-card-menu]')).click();}
+async function openShareFromCard(page,id) {await openCardMenu(page,id);await page.locator('.popmenu.cardmenu [data-card-share="'+id+'"]').click();}
+async function deleteFromCard(page,card) {await (await cardControl(page,card,'[data-card-menu]')).click();await page.locator('.popmenu.cardmenu [data-trash]').click();}
+async function cardLeave(page,key) {return cardControl(page,cardOf(page,'team/'+key),'[data-card-leave]');}
+async function leaveFromCard(page,key) {await (await cardLeave(page,key)).click();}
+/* Effective hit area: the box plus whatever the card's invisible ::after ring
+   adds, found by probing 0.5 px, 1.5 px, ... past each edge until a probe misses. */
+async function hitArea(locator) {
+  return locator.evaluate(el=>{
+    const r=el.getBoundingClientRect(),cx=r.left+r.width/2,cy=r.top+r.height/2;
+    const hits=(x,y)=>{const t=document.elementFromPoint(x,y);return t===el||el.contains(t);};
+    const grow=probe=>{let k=0;while(k<6&&probe(k+0.5))k++;return k;};
+    const left=grow(d=>hits(r.left-d,cy)),right=grow(d=>hits(r.right+d,cy));
+    const top=grow(d=>hits(cx,r.top-d)),bottom=grow(d=>hits(cx,r.bottom+d));
+    return {width:r.width+left+right,height:r.height+top+bottom,centre:hits(cx,cy)};
+  });
+}
+
 async function staleMembership(mode,a,b,r,observer) {
   const sharePath='/api/team/shares/'+b.node.id;
   await b.api(sharePath,'PUT',{server:b.serverID,scope:'all',members:[{seat:r.self,access:'write'},{seat:observer.self,access:'write'}]});
   const before=Object.fromEntries(seats.map(s=>[s.name,counts(s)]));
-  const owner=await pageFor(b,mode,'stale-membership-'+mode);await open(owner,b.node.id);await owner.locator('#sharebtn').click();
+  const owner=await pageFor(b,mode,'stale-membership-'+mode);await open(owner,b.node.id);await openShareFromCard(owner,b.node.id);
   const existing=owner.locator('#sh_body input[data-seat="'+r.self+'"]'),invite=owner.locator('#sh_body input[data-seat="'+a.self+'"]');
   await existing.waitFor();assert.equal(await existing.isChecked(),true);assert.equal(await invite.isChecked(),false);
   let release;const held=new Promise(resolve=>release=resolve);heldReleases.add(release);let sent;
@@ -199,7 +236,7 @@ async function staleRemovedMembership(mode,a,b,r,observer) {
   const sharePath='/api/team/shares/'+b.node.id;
   await b.api(sharePath,'PUT',{server:b.serverID,scope:'all',members:[{seat:r.self,access:'read'},{seat:observer.self,access:'write'}]});
   const before=Object.fromEntries(seats.map(s=>[s.name,counts(s)]));
-  const owner=await pageFor(b,mode,'stale-removed-membership-'+mode);await open(owner,b.node.id);await owner.locator('#sharebtn').click();
+  const owner=await pageFor(b,mode,'stale-removed-membership-'+mode);await open(owner,b.node.id);await openShareFromCard(owner,b.node.id);
   const existing=owner.locator('#sh_body input[data-seat="'+r.self+'"]'),invite=owner.locator('#sh_body input[data-seat="'+a.self+'"]');
   await existing.waitFor();assert.equal(await existing.isChecked(),true);assert.equal(await invite.isChecked(),false);
   let release;const held=new Promise(resolve=>release=resolve);heldReleases.add(release);let sent;
@@ -310,8 +347,7 @@ async function deleteRecreationIsolation(mode,seat) {
   await page.route('**/api/nodes/'+old.id+'*',async route=>{if(route.request().method()!=='DELETE'||new URL(route.request().url()).pathname!=='/api/nodes/'+old.id){await route.continue();return;}try{ready();await held;if(!page.isClosed())await route.continue();}catch(e){if(!released&&!shutting&&!page.isClosed())throw e;}});
   try {
     const card=page.locator('#card-'+old.id);await card.scrollIntoViewIfNeeded();
-    if(mode==='desktop')await card.hover();else {const box=await card.boundingBox(),cdp=await page.context().newCDPSession(page);await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:box.x+box.width-20,y:box.y+box.height/2}]});await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:box.x+box.width-120,y:box.y+box.height/2}]});await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});await cdp.detach();}
-    const confirmation=page.waitForEvent('dialog');await Promise.all([confirmation.then(dialog=>dialog.accept()),card.locator('[data-trash]').click()]);await Promise.race([requested,delay(15000).then(()=>{throw Error('old deletion request not held');})]);
+    const confirmation=page.waitForEvent('dialog');await Promise.all([confirmation.then(dialog=>dialog.accept()),deleteFromCard(page,card)]);await Promise.race([requested,delay(15000).then(()=>{throw Error('old deletion request not held');})]);
     await open(page,seat.node.id);await seat.api('/api/nodes/'+old.id,'DELETE');seat.nodes=seat.nodes.filter(id=>id!==old.id);
     const fresh=await node(seat,'codex',title,'Synthetic replacement deletion target');assertID('delete-recreation-same-id-'+mode,fresh.id===old.id&&fresh.instance_id!==old.instance_id);
     const before=counts(seat),response=page.waitForResponse(r=>r.request().method()==='DELETE'&&new URL(r.url()).pathname==='/api/nodes/'+old.id,{timeout:30000});
@@ -329,11 +365,10 @@ async function legacyClosedRecreation(mode) {
   const reloaded=(await seat.api('/api/state')).nodes.find(n=>n.id===id);
   assertID('legacy-closed-identity-stable-'+mode,reloaded?.instance_id===initial.instance_id&&reloaded.ended_at===initial.ended_at);
   const card=page.locator('#card-'+id);await card.waitFor({timeout:30000});
-  if(mode==='desktop')await card.hover();else {const box=await card.boundingBox(),cdp=await page.context().newCDPSession(page);await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:box.x+box.width-20,y:box.y+box.height/2}]});await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:box.x+box.width-120,y:box.y+box.height/2}]});await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});await cdp.detach();}
   let held,ready,release;const requested=new Promise(resolve=>ready=resolve),hold=new Promise(resolve=>release=resolve);heldReleases.add(release);
   await page.route(url=>url.pathname==='/api/nodes/'+id,async route=>{if(route.request().method()!=='DELETE'){await route.continue();return;}held=route;ready();await hold;if(!page.isClosed())await route.continue();});
   try {
-    const confirmation=page.waitForEvent('dialog');await Promise.all([confirmation.then(dialog=>dialog.accept()),card.locator('[data-trash]').click()]);await Promise.race([requested,delay(15000).then(()=>{throw Error('legacy deletion was not held');})]);
+    const confirmation=page.waitForEvent('dialog');await Promise.all([confirmation.then(dialog=>dialog.accept()),deleteFromCard(page,card)]);await Promise.race([requested,delay(15000).then(()=>{throw Error('legacy deletion was not held');})]);
     const sent=new URL(held.request().url()).searchParams.get('chat_instance');await seat.api('/api/nodes/'+id,'DELETE');
     const replacement=await node(seat,'codex',title,'Synthetic replacement must survive');
     assertID('legacy-closed-reused-id-'+mode,replacement.id===id&&replacement.instance_id!==initial.instance_id);
@@ -357,8 +392,7 @@ async function noSelection(mode,seat) {
   try {
     await Promise.race([requested,delay(15000).then(()=>{throw Error('active removal response not held');})]);
     if(mode==='phone')await page.locator('#chatback').click();const card=page.locator('#card-'+chat.id);await card.scrollIntoViewIfNeeded();
-    if(mode==='desktop')await card.hover();else {const box=await card.boundingBox(),cdp=await page.context().newCDPSession(page);await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:box.x+box.width-20,y:box.y+box.height/2}]});await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:box.x+box.width-120,y:box.y+box.height/2}]});await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});await cdp.detach();}
-    page.once('dialog',dialog=>dialog.accept());await card.locator('[data-trash]').click();await card.waitFor({state:'detached',timeout:30000});seat.nodes=seat.nodes.filter(id=>id!==chat.id);
+    page.once('dialog',dialog=>dialog.accept());await deleteFromCard(page,card);await card.waitFor({state:'detached',timeout:30000});seat.nodes=seat.nodes.filter(id=>id!==chat.id);
     await page.locator('#workpulse.on').waitFor({state:'detached',timeout:10000});
     assertID('no-selection-active-retired-'+mode,!(await page.locator('#workpulse').evaluate(el=>el.classList.contains('on')))&&!(await page.locator('#convtools').isVisible())&&!(await page.locator('#autoapprove').isVisible()));
     released=true;release();heldReleases.delete(release);await page.unrouteAll({behavior:'wait'});await delay(500);
@@ -2824,12 +2858,18 @@ async function viewportKeyboard(mode,readerSeat) {
   await screenshot(page,'keyboard-'+mode+'.png');
   await page.locator('[data-tab=current]').click();await open(page,readerSeat.node.id);
   if(page.viewportSize().width<900)await page.waitForFunction(()=>document.querySelector('#cards').getBoundingClientRect().right<=1);
-  for(const id of ['sharebtn','sendbtn','chatback']){
+  for(const id of ['sendbtn','chatback']){
     const button=page.locator('#'+id);if(!await button.isVisible())continue;
     const rect=await button.boundingBox();const hits=await button.evaluate(el=>{const r=el.getBoundingClientRect();return [[1,1],[r.width-1,1],[1,r.height-1],[r.width-1,r.height-1]].every(([x,y])=>{const hit=document.elementFromPoint(r.left+x,r.top+y);return hit===el||el.contains(hit);});});
     assertID('viewport-control-target-'+mode+'-'+id,!!rect&&rect.width>=44&&rect.height>=44&&hits);
   }
   await screenshot(page,'chat-controls-'+mode+'.png');
+  // Share moved to the card: measure its ⋮ and pin, including the invisible ::after ring.
+  const own=cardOf(page,readerSeat.node.id);
+  for(const [name,selector] of [['card-more','[data-card-menu]'],['card-pin','.pin']]){
+    const area=await hitArea(await cardControl(page,own,selector));
+    assertID('viewport-control-target-'+mode+'-'+name,area.width>=44&&area.height>=44&&area.centre);
+  }
 }
 async function heldEvidence(mode,ownerSeat,readerSeat) {
   const chat=await node(ownerSeat,'codex','Held evidence '+mode,'Synthetic evidence initial');
@@ -2880,7 +2920,7 @@ async function recipientLeaveStale(mode,ownerSeat,readerSeat) {
   let release,ready,released=false;const held=new Promise(resolve=>release=resolve),requested=new Promise(resolve=>ready=resolve);heldReleases.add(release);
   await page.route(url=>url.pathname==='/api/team/subscriptions/'+key,async route=>{if(route.request().method()!=='DELETE'){await route.continue();return;}try{const response=await route.fetch();ready();await held;if(!page.isClosed())await route.fulfill({response});}catch(e){if(!released&&!shutting&&!page.isClosed())throw e;}});
   try {
-    page.once('dialog',dialog=>dialog.accept());await page.locator('#guestremove').click();await Promise.race([requested,delay(20000).then(()=>{throw Error('leave not requested');})]);
+    page.once('dialog',dialog=>dialog.accept());await leaveFromCard(page,key);await Promise.race([requested,delay(20000).then(()=>{throw Error('leave not requested');})]);
     if(mode==='phone')await page.locator('#chatback').click();await open(page,readerSeat.node.id);
     await page.locator('#prompt[contenteditable=true]').focus();release();released=true;heldReleases.delete(release);
     await until(async()=>!(await readerSeat.api('/api/team/subscriptions')).subscriptions.some(x=>x.chat===share.uid),30000,'delayed copy removed');
@@ -2896,8 +2936,8 @@ async function recipientLeaveEmpty(mode,ownerSeat) {
   await ownerSeat.api('/api/team/shares/'+chat.id,'PUT',{server:ownerSeat.serverID,scope:'all',members:[{seat:seat.self,access:'write'}]});
   const share=await ownerSeat.api('/api/team/shares/'+chat.id);const sub=await until(async()=>(await seat.api('/api/team/subscriptions')).subscriptions.find(x=>x.owner===ownerSeat.self&&x.chat===share.uid),30000,'empty recipient subscription');
   const key=[sub.server,sub.owner,sub.chat,sub.generation].join('/');const page=await pageFor(seat,mode,'empty-reader-'+mode);
-  await open(page,'team/'+key);await page.locator('#guestremove').waitFor({timeout:30000});
-  page.once('dialog',dialog=>dialog.accept());await page.locator('#guestremove').click();
+  await open(page,'team/'+key);
+  page.once('dialog',dialog=>dialog.accept());await leaveFromCard(page,key);
   await until(async()=>!(await seat.api('/api/team/subscriptions')).subscriptions.some(x=>x.chat===share.uid),30000,'empty copy removed');
   await page.waitForFunction(()=>document.activeElement===document.querySelector('#plusbtn'),null,{timeout:30000});
   assertID('leave-empty-activities-fallback-'+mode,(await seat.api('/api/state')).nodes.length===0&&(await ownerSeat.api('/api/state')).nodes.some(x=>x.id===chat.id));
@@ -2985,8 +3025,7 @@ async function lanesShare(owner, reader) {
   }
   const page = shown.desktop;
   await open(page, 'team/' + [keptSub.server, keptSub.owner, keptSub.chat, keptSub.generation].join('/'));
-  const button = page.locator('#guestremove');
-  await button.waitFor({timeout: 30000});
+  const button = await cardLeave(page, [keptSub.server, keptSub.owner, keptSub.chat, keptSub.generation].join('/'));
   assertID('lanes-leave-label', (await button.getAttribute('aria-label')) === 'Leave lane');
   const relayBefore = await indexSeats(owner, share.id);
   assertID('lanes-relay-lists-recipient', relayBefore.includes(reader.self));
@@ -3021,20 +3060,21 @@ async function recipientLeave(mode,ownerSeat,readerSeat) {
   const share=await ownerSeat.api('/api/team/shares/'+chat.id);
   const sub=await until(async()=>(await readerSeat.api('/api/team/subscriptions')).subscriptions.find(x=>x.owner===ownerSeat.self&&x.chat===share.uid),30000,'leave subscription');
   const key=[sub.server,sub.owner,sub.chat,sub.generation].join('/');const page=await pageFor(readerSeat,mode,'leave-reader-'+mode);
-  await open(page,'team/'+key);const button=page.locator('#guestremove');await button.waitFor({timeout:30000});
+  await open(page,'team/'+key);
   if(page.viewportSize().width<900)await page.waitForFunction(()=>document.querySelector('#cards').getBoundingClientRect().right<=1);
+  const button=await cardLeave(page,key);
   const before=counts(ownerSeat);
-  const hit=await button.evaluate(el=>{const r=el.getBoundingClientRect();return r.width>=44&&r.height>=44&&[[1,1],[r.width-1,r.height-1]].every(([x,y])=>{const target=document.elementFromPoint(r.left+x,r.top+y);return target===el||el.contains(target);});});
-  assertID('leave-control-hit-target-'+mode,hit);
-  page.once('dialog',dialog=>dialog.dismiss());await button.click();
-  assertID('leave-cancel-retains-focus-'+mode,await button.evaluate(el=>document.activeElement===el)&&await page.locator('#chattitle').innerText()===chat.title);
+  const area=await hitArea(button);
+  assertID('leave-control-hit-target-'+mode,area.width>=44&&area.height>=44&&area.centre);
+  page.once('dialog',dialog=>dialog.dismiss());await leaveFromCard(page,key);
+  assertID('leave-cancel-keeps-chat-'+mode,await page.locator('#chattitle').innerText()===chat.title);
   let failedDelete=0;
   const deleteRoute=url=>url.pathname==='/api/team/subscriptions/'+key;
   await page.route(deleteRoute,route=>{if(route.request().method()==='DELETE'){failedDelete++;return route.abort('failed');}return route.continue();});
-  page.once('dialog',dialog=>dialog.accept());await button.click();await page.locator('#guestnote').getByText('That did not work. Try again.').waitFor({timeout:30000});
-  assertID('leave-error-retains-copy-'+mode,failedDelete===1&&await button.isEnabled()&&await button.evaluate(el=>document.activeElement===el)&&(await readerSeat.api('/api/team/subscriptions')).subscriptions.some(x=>x.chat===share.uid));
+  page.once('dialog',dialog=>dialog.accept());await leaveFromCard(page,key);await page.locator('#guestnote').getByText('That did not work. Try again.').waitFor({timeout:30000});
+  assertID('leave-error-retains-copy-'+mode,failedDelete===1&&await button.isEnabled()&&(await readerSeat.api('/api/team/subscriptions')).subscriptions.some(x=>x.chat===share.uid));
   await page.unroute(deleteRoute);
-  page.once('dialog',dialog=>dialog.accept());await button.click();
+  page.once('dialog',dialog=>dialog.accept());await leaveFromCard(page,key);
   await until(async()=>!(await readerSeat.api('/api/team/subscriptions')).subscriptions.some(x=>x.chat===share.uid),30000,'left local copy');
   const localNodes=(await readerSeat.api('/api/state')).nodes;
   await page.waitForFunction(ids=>ids.includes(localStorage.getItem('scimux-sel')),localNodes.map(x=>x.id),{timeout:30000});
@@ -3473,18 +3513,19 @@ async function run() {
   const s=mode==='desktop'?a:b;
   const p=await pageFor(s,mode,'activation-'+mode);await open(p,s.node.id);
   await p.waitForFunction(()=>document.querySelector('#msgs').innerText.includes('Synthetic response'));
-  assertID('no-server-icon-hidden-'+mode,!(await p.locator('#sharebtn').isVisible()));
+  await openCardMenu(p,s.node.id);await p.locator('.popmenu.cardmenu [data-card-collapse="'+s.node.id+'"]').waitFor({state:'visible',timeout:20000});
+  assertID('no-server-icon-hidden-'+mode,!(await p.locator('.popmenu.cardmenu [data-card-share]').count()));await p.keyboard.press('Escape');
   const issue=JSON.parse(execFileSync(relayBin,['-state-dir',relay.dir,'-url',relay.url,'-json','issue'],{env:baseEnv,encoding:'utf8'}));
   await p.locator('#burger').click();await p.locator('#m_sharing').waitFor({state:'visible',timeout:15000});assertID('sharing-menu-before-join-'+mode,await p.locator('#m_sharing').isVisible());await p.locator('#m_sharing summary').click();await p.locator('#m_team_add').click();
   await p.locator('#m_team_link').fill(issue.link);await p.locator('#m_team_name').fill('Same sharer');
   const joined=p.waitForResponse(resp=>resp.request().method()==='POST'&&resp.url().endsWith('/api/team/servers')&&resp.status()===201,{timeout:30000});
   await p.locator('#m_team_join').click();await joined;await p.locator('#m_team_form').waitFor({state:'hidden',timeout:30000});
   await p.locator('#m_team_link').evaluate(el=>{el.value='';});await p.locator('#backdrop').click({position:{x:5,y:5}});
-  await p.locator('#sharebtn').waitFor({state:'visible',timeout:30000});
+  await openCardMenu(p,s.node.id);await p.locator('.popmenu.cardmenu [data-card-share="'+s.node.id+'"]').waitFor({state:'visible',timeout:30000});
   assertID('selected-ui-team-join-'+mode,(await p.locator('#chattitle').innerText())===s.name+' chat');
   assertID('selected-'+mode,(await p.locator('#chattitle').innerText())===s.name+' chat');
-  await p.locator('#sharebtn').click({trial:true});await p.reload({waitUntil:'networkidle'});
-  await p.locator('#sharebtn').waitFor({state:'visible',timeout:20000});
+  await p.keyboard.press('Escape');await (await cardControl(p,cardOf(p,s.node.id),'[data-card-menu]')).click({trial:true});await p.reload({waitUntil:'networkidle'});
+  await openCardMenu(p,s.node.id);await p.locator('.popmenu.cardmenu [data-card-share="'+s.node.id+'"]').waitFor({state:'visible',timeout:20000});
   assertID('reload-'+mode,(await p.locator('#chattitle').innerText())===s.name+' chat');
   await p.locator('#prompt').click({trial:true});await screenshot(p,'activation-'+mode+'.png');
  }
@@ -3581,7 +3622,7 @@ async function run() {
   assertID('read-disabled-preserves-draft-'+mode,(await reader.locator('#prompt').innerText())===draft);
   const status=await r.status('/api/team/subscriptions/'+otherID.slice(5)+'/comments',{text:'Denied synthetic comment',anchor:0,key:mode==='desktop'?'abcdef0123456701':'abcdef0123456702'});
   assertID('read-backend-403-'+mode,status===403);
-  await owner.locator('#sharebtn').click();
+  await openShareFromCard(owner,b.node.id);
   const picker=owner.locator('#sh_body input[data-seat="'+a.self+'"]');await picker.waitFor({timeout:20000});
   assertID('sheet-no-permission-dropdown-'+mode,(await owner.locator('#sh_body select').count())===0);
   const controls=await owner.locator('#sh_body input[type=radio], #sh_body input[data-seat]').evaluateAll(xs=>xs.map(x=>({width:x.getBoundingClientRect().width,height:x.getBoundingClientRect().height,target:x.closest('label')?.getBoundingClientRect().height})));
@@ -3611,7 +3652,7 @@ async function run() {
   assertID('write-restored-draft-'+mode,(await reader.locator('#prompt').innerText())===draft);
   // Remove the newly added seat through the picker so the next viewport tests
   // a genuinely new grant too; retain the recipient's existing write grant.
-  await owner.locator('#sharebtn').click();
+  await openShareFromCard(owner,b.node.id);
   const remove=owner.locator('#sh_body input[data-seat="'+a.self+'"]');await remove.waitFor();
   await remove.uncheck();await owner.locator('#sh_apply').click();
   await until(async()=>!(await b.api('/api/team/shares/'+b.node.id)).members.some(x=>x.seat===a.self),20000,'remove added member');
@@ -3620,7 +3661,7 @@ async function run() {
  }
  const unshared=await node(r,'codex','recipient unshared','Synthetic separate local request');
  for(const mode of ['desktop','phone']) {
-  const p=await pageFor(r,mode,'new-share-'+mode);await open(p,unshared.id);await p.locator('#sharebtn').click();
+  const p=await pageFor(r,mode,'new-share-'+mode);await open(p,unshared.id);await openShareFromCard(p,unshared.id);
   await p.locator('#sh_body input[name=sh_scope]').first().waitFor();
   const scopes=await p.locator('#sh_body input[name=sh_scope]').evaluateAll(xs=>xs.map(x=>({w:x.getBoundingClientRect().width,h:x.getBoundingClientRect().height,target:x.closest('label').getBoundingClientRect().height})));
   assertID('scope-radio-targets-'+mode,scopes.length===2&&scopes.every(x=>x.w>=12&&x.w<=14&&x.h>=12&&x.h<=14&&x.target>=43.9));
@@ -3742,8 +3783,9 @@ async function run() {
   await op.locator('#msgs').getByText(offlineComment,{exact:true}).waitFor({timeout:40000});
   assertID('offline-new-content-once-'+mode,(await op.locator('#msgs').getByText(offlineComment,{exact:true}).count())===1);
   assertID('offline-selection-draft-'+mode,(await op.locator('#chattitle').innerText())==='owner-a chat' && (await op.locator('#prompt').innerText())===draft);
-  await op.locator('#prompt').click({trial:true});await op.locator('#sharebtn').click({trial:true});
+  await op.locator('#prompt').click({trial:true});
   if(mode==='phone')await op.locator('#chatback').click({trial:true});
+  await (await cardControl(op,cardOf(op,a.node.id),'[data-card-menu]')).click({trial:true});
   const recoveryDraft='Recovery retained '+mode;await rp.locator('#prompt').fill(recoveryDraft);
   let releaseOld, releaseNew, seenOld;
   const oldHeld=new Promise(resolve=>releaseOld=resolve),newHeld=new Promise(resolve=>releaseNew=resolve),oldReady=new Promise(resolve=>seenOld=resolve);
