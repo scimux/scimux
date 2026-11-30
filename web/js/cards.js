@@ -78,6 +78,10 @@ export const LEAVE_LABEL_DEFAULT = "Leave shared chat and remove local copy";
 /* What a click on a ⋮ menu row may carry: the same data attributes the
    overlay buttons had, so onListClick's existing branches do the work. */
 const CARD_MENU_ITEMS = "[data-card-share],[data-card-collapse],[data-exit],[data-arch-action],[data-trash]";
+/* Card actions that act on a whole chat: [dataset key, host hook, takes a team
+   id]. onListClick dispatches the ⋮ items and the received card's Leave from
+   this one table. */
+const CARD_ACTS = [["cardShare", "shareChat", false], ["cardCollapse", "foldAllFor", false], ["cardLeave", "leaveShared", true]];
 
 /* ---------- pure card time / meta / config ---------- */
 
@@ -838,31 +842,37 @@ export function createCardsFeature(deps){
   }
 
   /* Runs once per dismissal (Escape, outside tap, item, teardown). A replaced
-     menu clears menuFor first, so it never reaches here. */
+     menu clears menuFor first, so it never reaches here. The overlay stays up,
+     as after a long-press, so Escape can focus the ⋮ inside it. A caller that
+     also dismisses the overlay clears actionCard before it closes the menu. */
   function onMenuClosed(){
     if (!menuFor) return;
     const id = menuFor;
     menuFor = "";
-    set("actionCard", "");
     invalidate();
     renderCards();
     const active = doc?.activeElement;
-    if (!active || active === doc.body) {
+    if (g("actionCard", "") === id && (!active || active === doc.body)) {
       list?.querySelector?.(`[data-card-menu="${CSSRef.escape(id)}"]`)?.focus?.();
     }
   }
 
-  /* An item closes the menu, then runs the same branch the overlay button ran. */
+  /* An item dismisses the menu and the overlay, then runs the same branch the
+     overlay button ran. */
   function onMenuClick(ev){
     const item = ev.target?.closest?.(CARD_MENU_ITEMS);
     if (!item) return;
     ev.stopPropagation?.();
+    set("actionCard", "");
     popMenu.close();
     onListClick({ target: item });
   }
 
+  /* An outside tap dismisses the menu and the overlay. */
   function onDocClick(e){
-    if (popMenu.shouldCloseForClick(e.target, { exclude: "[data-card-menu]" })) popMenu.close();
+    if (!popMenu.shouldCloseForClick(e.target, { exclude: "[data-card-menu]" })) return;
+    set("actionCard", "");
+    popMenu.close();
   }
 
   function syncMenuToCards(){
@@ -938,7 +948,7 @@ export function createCardsFeature(deps){
     const moreBtn = e.target.closest("[data-card-menu]");
     if (moreBtn){
       const id = moreBtn.dataset.cardMenu;
-      if (menuFor === id){ popMenu.close(); return; }
+      if (menuFor === id){ set("actionCard", ""); popMenu.close(); return; }
       menuFor = "";
       popMenu.close();
       menuFor = id;
@@ -948,28 +958,13 @@ export function createCardsFeature(deps){
       openMenu(id);
       return;
     }
-    const shareBtn = e.target.closest("[data-card-share]");
-    if (shareBtn){
-      const id = shareBtn.dataset.cardShare;
-      if (isSharedActivityId(id)) return;
+    for (const [key, hook, shared] of CARD_ACTS){
+      const btn = e.target.closest(`[data-${key.replace(/[A-Z]/g, c => "-" + c.toLowerCase())}]`);
+      if (!btn) continue;
+      const id = btn.dataset[key];
+      if (isSharedActivityId(id) !== shared) return;
       openCard(id);
-      if (typeof d.shareChat === "function") d.shareChat(id);
-      return;
-    }
-    const collapseBtn = e.target.closest("[data-card-collapse]");
-    if (collapseBtn){
-      const id = collapseBtn.dataset.cardCollapse;
-      if (isSharedActivityId(id)) return;
-      openCard(id);
-      if (typeof d.foldAllFor === "function") d.foldAllFor(id);
-      return;
-    }
-    const leaveBtn = e.target.closest("[data-card-leave]");
-    if (leaveBtn){
-      const id = leaveBtn.dataset.cardLeave;
-      if (!isSharedActivityId(id)) return;
-      openCard(id);
-      if (typeof d.leaveShared === "function") d.leaveShared(id);
+      if (typeof d[hook] === "function") d[hook](id);
       return;
     }
     const pinBtn = e.target.closest("[data-pin-action]");

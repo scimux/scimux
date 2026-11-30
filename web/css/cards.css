@@ -129,9 +129,6 @@
   .card:not(.expanded):not(.editing):not(.title-editing):hover .actions { display: flex; }
 }
 .card .actions .pin { color: var(--work); }
-.card .actions .endthread { color: var(--dim); }
-.card .actions .archive { color: var(--work); }
-.card .actions .trash { color: var(--bad); }
 .card .actions .more { color: var(--ink); }
 .card .actions .leave { color: var(--bad); }
 /* 40px circles, 44px hit target: an invisible ring round each button. The
