@@ -32,8 +32,7 @@ test('fold storage tolerates malformed and refused storage and persists changes'
   assert.equal(toggleActivityFold({setItem(){throw Error('denied')}},new Set(),'x').has('x'),true);
 });
 
-import { createCardsFeature } from '../js/cards.js';
-import * as cardsModule from '../js/cards.js';
+import { createCardsFeature, sharedCardStatus } from '../js/cards.js';
 function cardsFixture({nodes=[],views=[],pinned=[],archived=[],tab='current',storage: suppliedStorage, selected='', actionCard='', editingTitle='', icons={}}={}) {
  const handlers={}; let sig=''; let foldStore=new Map(); const changes=[]; const calls=[];
  const list={innerHTML:'',querySelectorAll:()=>[],addEventListener:(n,f)=>{handlers[n]=f},removeEventListener(){}};
@@ -364,7 +363,6 @@ test('lane sub-groups drop the dashed rule and indent 12px', () => {
 // The card whose anchor is id, up to the next card or group header.
 function cardAt(html, id) { return (html.split('id="card-'+id+'"')[1] || '').split(/class="(?:card |attnfold )/)[0]; }
 test('sharedCardStatus shows only the exceptional line for received cards', () => {
- const { sharedCardStatus } = cardsModule;
  for (const [view, expected] of [
   [{state:'ended',access:'write'}, 'Sharing ended'],
   [{state:'ended',access:'read'}, 'Sharing ended'],
