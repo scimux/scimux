@@ -336,6 +336,23 @@ test('a lane sub-group folds on its own key', async () => {
   assert.equal(readActivityFolds(f.storage).has('owner/s/o/lane/gidx'), true);
 });
 
+test('folding an owner hides its lane sub-groups and keeps lane unread on the owner header', async () => {
+  const good = sub('s','o','gidx',{lane:{name:'Good', color:'#11aa22', chats:[{chat:'c'}]}});
+  const chat = sub('s','o','c',{unread:true});
+  const loose = sub('s','o','loose',{});
+  const f = cardsFixture({views:[good, chat, loose]});
+  f.feature.render();
+  await f.handlers.click({target:target('[data-activity-group]',{activityGroup:'owner/s/o/lane/gidx'})});
+  await f.handlers.click({target:target('[data-activity-group]',{activityGroup:'owner/s/o'})});
+  const html = f.list.innerHTML;
+  assert.doesNotMatch(html, /data-activity-group="owner\/s\/o\/lane\/gidx"/);
+  assert.doesNotMatch(html, /card-team\/s\/o\/(c|loose)\/g/);
+  assert.match(html, /data-activity-group="owner\/s\/o"[^>]*aria-expanded="false"><span class="foldlabel">[^<]*<\/span><span class="activity-unread"/);
+  await f.handlers.click({target:target('[data-activity-group]',{activityGroup:'owner/s/o'})});
+  assert.match(f.list.innerHTML, /data-activity-group="owner\/s\/o\/lane\/gidx"[^>]*aria-expanded="false"/);
+  assert.match(f.list.innerHTML, /card-team\/s\/o\/loose\/g/);
+});
+
 test('lane sub-groups drop the dashed rule and indent 12px', () => {
   const file = readFileSync(new URL('../css/cards.css', import.meta.url), 'utf8');
   assert.match(file, /#cardlist \.activity-group\.lane-group\s*\{[^}]*border-bottom:\s*0/);
