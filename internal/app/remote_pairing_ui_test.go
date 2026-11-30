@@ -245,17 +245,13 @@ func TestPairingFeatureIsGivenTheClipboard(t *testing.T) {
 	}
 }
 
-// TestShareSheetSlotsAndConstruction pins the share button, the status line
-// and the share sheet, and that the composition root constructs the feature.
+// TestShareSheetSlotsAndConstruction pins the header's share status line (plain
+// text, no button), the details slot for the people, the share sheet, and that
+// the composition root constructs the feature.
 func TestShareSheetSlotsAndConstruction(t *testing.T) {
 	html := readWebFile(t, "web/index.html")
-	info := strings.Index(html, `id="infobtn"`)
-	share := strings.Index(html, `id="sharebtn"`)
-	if info < 0 || share < info {
-		t.Error("share button must follow the info button in the chat header")
-	}
-	if !strings.Contains(html, `<button class="headtoggle" id="sharebtn" aria-label="share chat" title="Share chat" hidden></button>`) {
-		t.Error("share button markup drifted")
+	if strings.Contains(html, `id="sharebtn"`) {
+		t.Error("the header has no share button: share lives on the activity card")
 	}
 	toprow := strings.Index(html, `class="toprow"`)
 	status := strings.Index(html, `id="sharestatus"`)
@@ -263,8 +259,14 @@ func TestShareSheetSlotsAndConstruction(t *testing.T) {
 	if toprow < 0 || status < toprow || mission < 0 || status > mission {
 		t.Error("share status must sit between the header row and the mission")
 	}
-	if !strings.Contains(html, `<button id="sharestatus" hidden></button>`) {
-		t.Error("share status markup drifted")
+	if !strings.Contains(html, `<div id="sharestatus" hidden></div>`) {
+		t.Error("share status must be plain text, not a button")
+	}
+	details := strings.Index(html, `id="chatdetails"`)
+	people := strings.Index(html, `id="sharepeople"`)
+	desc := strings.Index(html, `id="chatdesc"`)
+	if details < 0 || people < details || desc < people {
+		t.Error("#sharepeople must sit inside #chatdetails, before the description")
 	}
 	sendto := strings.Index(html, `id="sendto"`)
 	sheet := strings.Index(html, `id="sharesheet"`)
