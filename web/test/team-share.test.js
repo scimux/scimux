@@ -2,6 +2,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { createShareFeature, laneCountLine, shareErrorText, shareStatusText } from "../js/team-share.js";
+/* Namespace import for the symbols this change adds: a missing named import is a
+   module-resolution error that takes the whole file down, which hides the tests
+   that should stay green. Through the namespace, the absence fails only the tests
+   that call it. */
+import * as shareModule from "../js/team-share.js";
 import { createSheetsFeature } from "../js/sheets.js";
 
 const north = { id: "server-north", name: "North", url: "https://north.example/team", seat_name: "Blue" };
@@ -248,9 +253,11 @@ function slot(doc, id, tag) {
 }
 
 function mount() {
-  const doc = { activeElement: null, byId: new Map() };
+  const doc = { activeElement: null, byId: new Map(), reads: [] };
   const btn = slot(doc, "sharebtn", "button");
-  const status = slot(doc, "sharestatus", "button");
+  const status = slot(doc, "sharestatus", "div");
+  const people = slot(doc, "sharepeople", "div");
+  people.hidden = true;
   const sheet = slot(doc, "sharesheet", "div");
   const body = slot(doc, "sh_body", "div");
   const note = slot(doc, "sh_note", "div");
@@ -266,6 +273,7 @@ function mount() {
     sheet.children.push(child);
   }
   doc.querySelector = (sel) => {
+    doc.reads.push(sel);
     if (typeof sel === "string" && sel.startsWith("#")) {
       const known = doc.byId.get(sel.slice(1));
       if (known) return known;
@@ -277,7 +285,7 @@ function mount() {
     }
     return null;
   };
-  return { doc, btn, status, sheet, body, note, apply, stop, live };
+  return { doc, btn, status, people, sheet, body, note, apply, stop, live };
 }
 
 function rejected(status, message) {
@@ -327,27 +335,25 @@ function setup(handler, extra) {
   return { ...ui, calls, opened, closed, time, feature, sheets, backdrop };
 }
 
-test("share controls open an interactive sheet through the real sheet controller", async () => {
-  for (const control of ["btn", "status"]) {
-    const ui = setup((call) => {
-      if (call.path === "/api/team/servers") return { servers: [north] };
-      if (call.path.endsWith("/seats")) return { self: selfId, seats: [blue] };
-      return viewOf();
-    });
-    ui.feature.select("node-1");
-    await ui.feature.settled();
-    assert.equal(ui[control].hidden, false);
-    ui[control].click();
-    await ui.feature.settled();
-    assert.match(ui.sheet.className, /\bopen\b/);
-    assert.equal(Boolean(ui.sheet.inert), false);
-    assert.match(ui.backdrop.className, /\bon\b/);
-    assert.equal(selects(ui.body)[0].disabled, false);
-    ui.sheets.closeSheets();
-    assert.doesNotMatch(ui.sheet.className, /\bopen\b/);
-    assert.equal(ui.sheet.inert, true);
-    assert.doesNotMatch(ui.backdrop.className, /\bon\b/);
-  }
+test("openFor opens the share sheet through the real sheet controller", async () => {
+  const ui = setup((call) => {
+    if (call.path === "/api/team/servers") return { servers: [north] };
+    if (call.path.endsWith("/seats")) return { self: selfId, seats: [blue] };
+    return viewOf();
+  });
+  ui.feature.select("node-1");
+  await ui.feature.settled();
+  assert.equal(ui.feature.hasServers(), true);
+  ui.feature.openFor("node-1");
+  await ui.feature.settled();
+  assert.match(ui.sheet.className, /\bopen\b/);
+  assert.equal(Boolean(ui.sheet.inert), false);
+  assert.match(ui.backdrop.className, /\bon\b/);
+  assert.equal(selects(ui.body)[0].disabled, false);
+  ui.sheets.closeSheets();
+  assert.doesNotMatch(ui.sheet.className, /\bopen\b/);
+  assert.equal(ui.sheet.inert, true);
+  assert.doesNotMatch(ui.backdrop.className, /\bon\b/);
 });
 
 function peopleOf(body) {
@@ -391,62 +397,61 @@ test("shareErrorText covers every code and an unknown one", () => {
 });
 
 test("changing the selection probes even while the gate is off", async () => {
-  const { feature, calls, btn, status } = setup(() => rejected(404, JSON.stringify({ error: "not_found" })));
+  const { feature, calls, status } = setup(() => rejected(404, JSON.stringify({ error: "not_found" })));
   feature.select("node-1");
   await feature.settled();
-  assert.deepEqual(calls.map((call) => call.path), ["/api/team/servers"]);
-  assert.equal(btn.hidden, true);
+  assert.deepEqual(calls.map((call) => call.path), ["/api/team/servers", "/api/team/servers"]);
+  assert.equal(feature.hasServers(), false);
   assert.equal(status.hidden, true);
   for (let i = 0; i < 10; i++) feature.select("node-" + (i + 2));
   for (let i = 0; i < 10; i++) feature.tick();
   await feature.settled();
-  assert.equal(calls.length, 11);
-  assert.equal(btn.hidden, true);
+  assert.equal(calls.length, 12);
+  assert.equal(feature.hasServers(), false);
   assert.equal(status.hidden, true);
 });
 
-test("no joined server hides both controls", async () => {
-  const { feature, btn, status } = setup((call) => {
+test("no joined server hides the status line", async () => {
+  const { feature, status } = setup((call) => {
     if (call.path === "/api/team/servers") return { servers: [] };
     return rejected(404, JSON.stringify({ error: "not_found" }));
   });
-  btn.hidden = false;
   status.hidden = false;
   feature.select("node-1");
-  assert.equal(btn.hidden, true);
+  assert.equal(feature.hasServers(), false);
   assert.equal(status.hidden, true);
   await feature.settled();
-  assert.equal(btn.hidden, true);
+  assert.equal(feature.hasServers(), false);
   assert.equal(status.hidden, true);
 });
 
-test("a servers payload that is not a list hides both controls", async () => {
+test("a servers payload that is not a list hides the status line", async () => {
   for (const body of [null, { servers: "no" }]) {
-    const { feature, btn, status, calls } = setup((call) => {
+    const { feature, status, calls } = setup((call) => {
       if (call.path === "/api/team/servers") return body;
       return rejected(404, JSON.stringify({ error: "not_found" }));
     });
     feature.select("node-1");
     await feature.settled();
-    assert.equal(btn.hidden, true, JSON.stringify(body));
+    assert.equal(feature.hasServers(), false, JSON.stringify(body));
     assert.equal(status.hidden, true);
     assert.equal(calls.some((call) => call.path.startsWith("/api/team/shares/")), true);
   }
 });
 
-test("one server and no share shows only the button", async () => {
-  const { feature, btn, status } = setup((call) => {
+test("one server and no share opens the sheet from the card and shows no status line", async () => {
+  const { feature, status, opened } = setup((call) => {
     if (call.path === "/api/team/servers") return { servers: [north] };
     return rejected(404, JSON.stringify({ error: "not_found" }));
   });
   feature.select("node-1");
-  assert.equal(btn.hidden, true);
+  assert.equal(feature.hasServers(), false);
   await feature.settled();
-  assert.equal(btn.hidden, false);
+  assert.equal(feature.hasServers(), true);
   assert.equal(status.hidden, true);
-  assert.match(btn.innerHTML, /<svg/);
-  assert.match(btn.innerHTML, /currentColor/);
-  assert.doesNotMatch(btn.innerHTML, /url\(|href=/);
+  feature.openFor("node-1");
+  await feature.settled();
+  assert.deepEqual(opened, ["#sharesheet"]);
 });
 
 test("one server and a share shows the status line", async () => {
@@ -456,7 +461,7 @@ test("one server and a share shows the status line", async () => {
   });
   feature.select("node-1");
   await feature.settled();
-  assert.equal(btn.hidden, false);
+  assert.equal(feature.hasServers(), true);
   assert.equal(status.hidden, false);
   assert.equal(status.textContent, "Shared with 1 · North");
 });
@@ -493,7 +498,7 @@ test("the status line shows every row, both counts, and a server that was left",
 
 test("a servers failure other than 404 hides both and does not turn the gate off", async () => {
   let fail = true;
-  const { feature, calls, btn, status } = setup((call) => {
+  const { feature, calls, status } = setup((call) => {
     if (call.path === "/api/team/servers") {
       if (fail) return rejected(500, JSON.stringify({ error: "store_unavailable" }));
       return { servers: [north] };
@@ -502,32 +507,32 @@ test("a servers failure other than 404 hides both and does not turn the gate off
   });
   feature.select("node-1");
   await feature.settled();
-  assert.equal(btn.hidden, true);
+  assert.equal(feature.hasServers(), false);
   assert.equal(status.hidden, true);
-  assert.equal(calls.length, 1);
+  assert.equal(calls.length, 2);
   fail = false;
   feature.select("node-1");
   await feature.settled();
-  assert.equal(calls.filter((call) => call.path === "/api/team/servers").length, 2);
-  assert.equal(btn.hidden, false);
+  assert.equal(calls.filter((call) => call.path === "/api/team/servers").length, 3);
+  assert.equal(feature.hasServers(), true);
   assert.equal(status.hidden, true);
 });
 
-test("a share failure other than 404 hides both and the next select tries again", async () => {
+test("a share failure other than 404 hides the status line and the next select tries again", async () => {
   let fail = true;
-  const { feature, btn, status, calls } = setup((call) => {
+  const { feature, status, calls } = setup((call) => {
     if (call.path === "/api/team/servers") return { servers: [north] };
     if (fail) return rejected(502, JSON.stringify({ error: "unreachable" }));
     return rejected(404, JSON.stringify({ error: "not_found" }));
   });
   feature.select("node-1");
   await feature.settled();
-  assert.equal(btn.hidden, true);
+  assert.equal(feature.hasServers(), true);
   assert.equal(status.hidden, true);
   fail = false;
   feature.select("node-1");
   await feature.settled();
-  assert.equal(btn.hidden, false);
+  assert.equal(feature.hasServers(), true);
   assert.equal(status.hidden, true);
   assert.equal(calls.filter((call) => call.path === "/api/team/shares/node-1").length, 2);
 });
@@ -539,7 +544,7 @@ test("a share payload that is not a view shows the button without a status line"
   });
   feature.select("node-1");
   await feature.settled();
-  assert.equal(btn.hidden, false);
+  assert.equal(feature.hasServers(), true);
   assert.equal(status.hidden, true);
 });
 
@@ -547,6 +552,7 @@ test("an answer for a node that is no longer selected is dropped", async () => {
   const gates = [];
   const { feature, calls, status } = setup((call) => {
     if (call.path === "/api/team/servers") return { servers: [north] };
+    if (!call.path.startsWith("/api/team/shares/")) return rejected(404, JSON.stringify({ error: "not_found" }));
     const gate = deferred();
     gates.push(gate);
     return gate.promise;
@@ -576,10 +582,11 @@ test("a servers answer that arrives after a newer select is dropped", async () =
   feature.select("node-a");
   feature.select("node-b");
   gates[0].resolve({ servers: [north] });
-  await until(() => gates.length === 2);
+  await until(() => gates.length === 3);
   for (let i = 0; i < 8; i++) await Promise.resolve();
   assert.equal(calls.some((call) => call.path === "/api/team/shares/node-a"), false);
   gates[1].resolve({ servers: [north] });
+  gates[2].resolve({ servers: [north] });
   await feature.settled();
   assert.equal(calls.some((call) => call.path === "/api/team/shares/node-a"), false);
   assert.equal(status.textContent, "Sharing paused · North is not the same server");
@@ -594,7 +601,7 @@ test("tick waits, skips a load that is in flight, and skips a missing node", asy
   });
   feature.tick();
   await feature.settled();
-  assert.equal(calls.length, 0);
+  assert.deepEqual(calls.map((call) => call.path), ["/api/team/servers"]);
   feature.select("node-1");
   await until(() => calls.some((call) => call.path === "/api/team/shares/node-1"));
   time.now = 10000;
@@ -623,14 +630,14 @@ test("tick waits, skips a load that is in flight, and skips a missing node", asy
 
 test("tick updates the header and leaves the sheet, the note, and the focus", async () => {
   let delivery = "ok";
-  const { feature, time, body, note, status, doc, btn, opened } = setup((call) => {
+  const { feature, time, body, note, status, doc, opened } = setup((call) => {
     if (call.path === "/api/team/servers") return { servers: [north] };
     if (call.path.endsWith("/seats")) return { self: selfId, seats: [selfSeat(), blue] };
     return viewOf({ delivery });
   });
   feature.select("node-1");
   await feature.settled();
-  btn.click();
+  feature.openFor("node-1");
   await feature.settled();
   const seat = selects(body)[0];
   seat.focus();
@@ -643,7 +650,7 @@ test("tick updates the header and leaves the sheet, the note, and the focus", as
   time.now = 10000;
   feature.tick();
   await feature.settled();
-  assert.equal(status.textContent, "Shared with 1 · North · offline, will retry");
+  assert.equal(status.textContent, "Shared with Blue · North · offline, will retry");
   assert.equal(body.innerHTML, html);
   assert.equal(peopleOf(body).innerHTML, peopleHTML);
   assert.equal(note.textContent, "keep");
@@ -682,7 +689,7 @@ test("opening and choosing send no share request", async () => {
   feature.select("node-1");
   await feature.settled();
   const before = calls.length;
-  btn.click();
+  feature.openFor("node-1");
   await feature.settled();
   assert.deepEqual(opened, ["#sharesheet"]);
   const chosen = calls.slice(before);
@@ -749,7 +756,7 @@ test("the put body covers nobody, read, read and write, entire history, and the 
     });
     feature.select("node-1");
     await feature.settled();
-    btn.click();
+    feature.openFor("node-1");
     await feature.settled();
     if (item.server) {
       const radios = inputs(body, "sh_server");
@@ -784,7 +791,7 @@ test("a share with nothing chosen uses the first server and from now on", async 
   });
   feature.select("node-1");
   await feature.settled();
-  btn.click();
+  feature.openFor("node-1");
   await feature.settled();
   for (const input of body.querySelectorAll("input")) input.checked = false;
   apply.click();
@@ -805,7 +812,7 @@ test("self is not a row, an empty roster says so, and a failed roster shows the 
     });
     feature.select("node-1");
     await feature.settled();
-    btn.click();
+    feature.openFor("node-1");
     await feature.settled();
     const host = peopleOf(sheet);
     if (body && Array.isArray(body.seats) && typeof body.self === "string") {
@@ -822,7 +829,7 @@ test("self is not a row, an empty roster says so, and a failed roster shows the 
   });
   feature.select("node-1");
   await feature.settled();
-  btn.click();
+  feature.openFor("node-1");
   await feature.settled();
   const rows = selects(body);
   assert.deepEqual(rows.map((row) => row.dataset.seat), [blue.id, marked.id]);
@@ -837,7 +844,7 @@ test("self is not a row, an empty roster says so, and a failed roster shows the 
   });
   failed.feature.select("node-1");
   await failed.feature.settled();
-  failed.btn.click();
+  failed.feature.openFor("node-1");
   await failed.feature.settled();
   assert.equal(peopleOf(failed.body).textContent, "The server could not be reached.");
   assert.equal(selects(failed.body).length, 0);
@@ -856,7 +863,7 @@ test("a late roster for the previous server is dropped", async () => {
   });
   feature.select("node-1");
   await feature.settled();
-  btn.click();
+  feature.openFor("node-1");
   await until(() => calls.some((call) => call.path.endsWith("/seats")));
   const radios = inputs(body, "sh_server");
   radios[0].checked = false;
@@ -889,7 +896,7 @@ test("every put error is shown and the sheet stays as it was", async () => {
     });
     feature.select("node-1");
     await feature.settled();
-    btn.click();
+    feature.openFor("node-1");
     await feature.settled();
     const html = body.innerHTML;
     apply.click();
@@ -913,7 +920,7 @@ test("a second click while sharing sends nothing", async () => {
   });
   feature.select("node-1");
   await feature.settled();
-  btn.click();
+  feature.openFor("node-1");
   await feature.settled();
   apply.click();
   assert.equal(apply.disabled, true);
@@ -931,7 +938,7 @@ test("a missing existing member disables save rather than dropping the grant", a
     if (call.path.endsWith("/seats")) return roster([selfSeat(), blue, red]);
     return viewOf({ members: [{seat:blue.id,access:"read"},{seat:"seat-missing",access:"write"},{seat:red.id,access:"other"}] });
   });
-  ui.feature.select("node-1"); await ui.feature.settled(); ui.btn.click(); await ui.feature.settled();
+  ui.feature.select("node-1"); await ui.feature.settled(); ui.feature.openFor("node-1"); await ui.feature.settled();
   assert.equal(ui.apply.disabled, true);
   assert.match(peopleOf(ui.body).textContent, /left the server/);
   ui.apply.click(); assert.equal(ui.calls.some(call => call.method === "PUT"), false);
@@ -945,7 +952,7 @@ test("save people stays disabled until a choice differs and again when it is put
   });
   ui.feature.select("node-1");
   await ui.feature.settled();
-  ui.btn.click();
+  ui.feature.openFor("node-1");
   await ui.feature.settled();
   const row = selects(ui.body)[0];
   assert.equal(ui.apply.disabled, true);
@@ -969,7 +976,7 @@ test("an active share whose scope is the whole history is shown as text", async 
   });
   ui.feature.select("node-1");
   await ui.feature.settled();
-  ui.btn.click();
+  ui.feature.openFor("node-1");
   await ui.feature.settled();
   assert.match(ui.body.innerHTML, /Entire history/);
   assert.equal(selects(ui.body)[0].checked, false);
@@ -985,7 +992,7 @@ test("stop arms, a click elsewhere disarms, and the second click deletes", async
   });
   ui.feature.select("node-1");
   await ui.feature.settled();
-  ui.btn.click();
+  ui.feature.openFor("node-1");
   await ui.feature.settled();
   ui.stop.click();
   assert.equal(ui.stop.textContent, "Confirm stop");
@@ -1012,7 +1019,7 @@ test("delete answers 204 and 404 as stopped, 202 as stopping, and a failure as a
     });
     ui.feature.select("node-1");
     await ui.feature.settled();
-    ui.btn.click();
+    ui.feature.openFor("node-1");
     await ui.feature.settled();
     ui.stop.click();
     ui.stop.click();
@@ -1023,7 +1030,7 @@ test("delete answers 204 and 404 as stopped, 202 as stopping, and a failure as a
   assert.equal(gone.live.textContent, "Sharing stopped.");
   assert.deepEqual(gone.closed, ["closed"]);
   assert.equal(gone.status.hidden, true);
-  assert.equal(gone.btn.hidden, false);
+  assert.equal(gone.feature.hasServers(), true);
   const missing = await start(() => rejected(404, JSON.stringify({ error: "not_found" })));
   assert.equal(missing.live.textContent, "Sharing stopped.");
   assert.deepEqual(missing.closed, ["closed"]);
@@ -1040,7 +1047,7 @@ test("delete answers 204 and 404 as stopped, 202 as stopping, and a failure as a
   assert.equal(failed.note.hidden, false);
   assert.equal(failed.note.textContent, "This computer could not save the change. Try again.");
   assert.equal(failed.stop.textContent, "Confirm stop");
-  assert.equal(failed.status.textContent, "Shared with 1 · North");
+  assert.equal(failed.status.textContent, "Shared with Blue · North");
   assert.equal(failed.body.innerHTML.includes("North"), true);
 });
 
@@ -1054,7 +1061,7 @@ test("a second click while stopping sends nothing", async () => {
   });
   ui.feature.select("node-1");
   await ui.feature.settled();
-  ui.btn.click();
+  ui.feature.openFor("node-1");
   await ui.feature.settled();
   ui.stop.click();
   ui.stop.click();
@@ -1076,7 +1083,7 @@ test("lost and full offer stop, and stopping offers nothing", async () => {
     ui.feature.select("node-1");
     await ui.feature.settled();
     const before = ui.calls.length;
-    ui.btn.click();
+    ui.feature.openFor("node-1");
     await ui.feature.settled();
     assert.equal(ui.calls.length, before, state);
     assert.equal(ui.body.querySelectorAll("select").length, 0, state);
@@ -1114,7 +1121,7 @@ test("focus returns to share, to save, and to the armed stop control", async () 
   });
   shared.feature.select("node-1");
   await shared.feature.settled();
-  shared.btn.click();
+  shared.feature.openFor("node-1");
   await shared.feature.settled();
   const shareFocus = watch(shared.apply);
   shared.apply.focus();
@@ -1134,7 +1141,7 @@ test("focus returns to share, to save, and to the armed stop control", async () 
   });
   saving.feature.select("node-1");
   await saving.feature.settled();
-  saving.btn.click();
+  saving.feature.openFor("node-1");
   await saving.feature.settled();
   const row = selects(saving.body)[0];
   row.checked = false;
@@ -1156,7 +1163,7 @@ test("focus returns to share, to save, and to the armed stop control", async () 
   });
   stopping.feature.select("node-1");
   await stopping.feature.settled();
-  stopping.btn.click();
+  stopping.feature.openFor("node-1");
   await stopping.feature.settled();
   const stopFocus = watch(stopping.stop);
   stopping.stop.focus();
@@ -1173,6 +1180,8 @@ test("selecting another node closes the sheet and selecting the same node leaves
   const ui = setup((call) => {
     if (call.path === "/api/team/servers") return { servers: [north] };
     if (call.path.endsWith("/seats")) {
+      /* The first seats read is the header's name lookup; only the sheet's read is held. */
+      if (ui.calls.filter((item) => item.path.endsWith("/seats")).length === 1) return rejected(404, JSON.stringify({ error: "not_found" }));
       const gate = deferred();
       gates.push(gate);
       return gate.promise;
@@ -1181,7 +1190,7 @@ test("selecting another node closes the sheet and selecting the same node leaves
   });
   ui.feature.select("node-1");
   await ui.feature.settled();
-  ui.btn.click();
+  ui.feature.openFor("node-1");
   await until(() => gates.length === 1);
   ui.feature.select("node-1");
   await Promise.resolve();
@@ -1193,7 +1202,7 @@ test("selecting another node closes the sheet and selecting the same node leaves
   assert.equal(ui.body.textContent.includes("Late"), false);
 });
 
-test("the status button opens the same sheet", async () => {
+test("the status line is plain text and openFor opens the same sheet", async () => {
   const ui = setup((call) => {
     if (call.path === "/api/team/servers") return { servers: [north] };
     if (call.path.endsWith("/seats")) return roster([selfSeat(), blue]);
@@ -1201,7 +1210,11 @@ test("the status button opens the same sheet", async () => {
   });
   ui.feature.select("node-1");
   await ui.feature.settled();
+  assert.equal(ui.status.listeners.size, 0);
   ui.status.click();
+  await ui.feature.settled();
+  assert.deepEqual(ui.opened, []);
+  ui.feature.openFor("node-1");
   await ui.feature.settled();
   assert.deepEqual(ui.opened, ["#sharesheet"]);
   assert.equal(ui.apply.textContent, "Save people");
@@ -1211,7 +1224,7 @@ test("destroy removes every listener", async () => {
   const ui = mount();
   let added = 0;
   let removed = 0;
-  for (const el of [ui.btn, ui.status, ui.sheet]) {
+  for (const el of [ui.sheet]) {
     const add = el.addEventListener.bind(el);
     const rem = el.removeEventListener.bind(el);
     el.addEventListener = (type, fn) => {
@@ -1232,10 +1245,11 @@ test("destroy removes every listener", async () => {
     now: () => 0,
   });
   feature.bind();
-  assert.equal(added, 4);
+  assert.equal(added, 2);
+  assert.equal(ui.status.listeners.size, 0);
   feature.destroy();
   assert.equal(removed, added);
-  ui.btn.click();
+  feature.openFor("node-1");
   ui.status.click();
   ui.sheet.click();
   assert.deepEqual(opened, []);
@@ -1275,7 +1289,7 @@ test("a save after the share ended elsewhere sends no put and shows the unshared
   });
   ui.feature.select("node-1");
   await ui.feature.settled();
-  ui.btn.click();
+  ui.feature.openFor("node-1");
   await ui.feature.settled();
   const row = selects(ui.body)[0];
   row.checked = false;
@@ -1313,7 +1327,7 @@ test("share chat sends no put when a tick already found the share", async () => 
   });
   ui.feature.select("node-1");
   await ui.feature.settled();
-  ui.btn.click();
+  ui.feature.openFor("node-1");
   await ui.feature.settled();
   assert.equal(ui.apply.textContent, "Share chat");
   shared = true;
@@ -1341,7 +1355,7 @@ test("save people sends no put when a tick finds the share lost", async () => {
   });
   ui.feature.select("node-1");
   await ui.feature.settled();
-  ui.btn.click();
+  ui.feature.openFor("node-1");
   await ui.feature.settled();
   const row = selects(ui.body)[0];
   row.checked = false;
@@ -1372,7 +1386,7 @@ test("the confirming stop sends no delete until the sheet is drawn again", async
   });
   ui.feature.select("node-1");
   await ui.feature.settled();
-  ui.btn.click();
+  ui.feature.openFor("node-1");
   await ui.feature.settled();
   state = "lost";
   ui.time.now = 10000;
@@ -1406,7 +1420,7 @@ test("share chat sends no put when the chosen server has left", async () => {
   });
   ui.feature.select("node-1");
   await ui.feature.settled();
-  ui.btn.click();
+  ui.feature.openFor("node-1");
   await ui.feature.settled();
   assert.equal(inputs(ui.body, "sh_server")[0].value, south.id);
   assert.equal(inputs(ui.body, "sh_server")[0].checked, true);
@@ -1436,7 +1450,7 @@ test("share chat with no joined server closes the sheet and a later share works"
   });
   ui.feature.select("node-1");
   await ui.feature.settled();
-  ui.btn.click();
+  ui.feature.openFor("node-1");
   await ui.feature.settled();
   servers = [];
   ui.time.now = 10000;
@@ -1452,8 +1466,8 @@ test("share chat with no joined server closes the sheet and a later share works"
   ui.time.now = 20000;
   ui.feature.tick();
   await ui.feature.settled();
-  assert.equal(ui.btn.hidden, false);
-  ui.btn.click();
+  assert.equal(ui.feature.hasServers(), true);
+  ui.feature.openFor("node-1");
   await ui.feature.settled();
   ui.apply.click();
   await ui.feature.settled();
@@ -1471,7 +1485,7 @@ test("a click on a sheet drawn for another node sends no put", async () => {
   });
   ui.feature.select("node-1");
   await ui.feature.settled();
-  ui.btn.click();
+  ui.feature.openFor("node-1");
   await ui.feature.settled();
   ui.feature.select("node-2");
   await ui.feature.settled();
@@ -1502,7 +1516,7 @@ test("a put answer for the previous chat is not painted on the next one", async 
   });
   ui.feature.select("node-1");
   await ui.feature.settled();
-  ui.btn.click();
+  ui.feature.openFor("node-1");
   await ui.feature.settled();
   ui.apply.click();
   ui.feature.select("node-2");
@@ -1512,7 +1526,7 @@ test("a put answer for the previous chat is not painted on the next one", async 
   await ui.feature.settled();
   assert.equal(ui.calls.some((call) => call.path === "/api/team/shares/node-2"), true);
   assert.equal(ui.status.hidden, true);
-  assert.equal(ui.btn.hidden, true);
+  assert.equal(ui.feature.hasServers(), true);
   assert.equal(ui.status.textContent, "");
   assert.equal(ui.live.textContent, "");
   assert.equal(ui.body.innerHTML, html);
@@ -1520,7 +1534,7 @@ test("a put answer for the previous chat is not painted on the next one", async 
   assert.equal(ui.calls.filter((call) => call.method === "PUT").length, 1);
   ui.feature.select("node-1");
   await ui.feature.settled();
-  assert.equal(ui.btn.hidden, false);
+  assert.equal(ui.feature.hasServers(), true);
   assert.equal(ui.status.textContent, shareStatusText(real, "North"));
 });
 
@@ -1542,7 +1556,7 @@ test("a delete answer of 204 for the previous chat closes nothing on the next on
   });
   ui.feature.select("node-1");
   await ui.feature.settled();
-  ui.btn.click();
+  ui.feature.openFor("node-1");
   await ui.feature.settled();
   ui.stop.click();
   ui.stop.click();
@@ -1555,11 +1569,11 @@ test("a delete answer of 204 for the previous chat closes nothing on the next on
   assert.equal(ui.closed.length, closed);
   assert.equal(ui.live.textContent, "");
   assert.equal(ui.status.hidden, true);
-  assert.equal(ui.btn.hidden, true);
+  assert.equal(ui.feature.hasServers(), true);
   assert.equal(ui.body.innerHTML, html);
   ui.feature.select("node-1");
   await ui.feature.settled();
-  assert.equal(ui.btn.hidden, false);
+  assert.equal(ui.feature.hasServers(), true);
   assert.equal(ui.status.textContent, shareStatusText(real, "North"));
 });
 
@@ -1581,7 +1595,7 @@ test("a delete answer of 202 for the previous chat is not painted on the next on
   });
   ui.feature.select("node-1");
   await ui.feature.settled();
-  ui.btn.click();
+  ui.feature.openFor("node-1");
   await ui.feature.settled();
   ui.stop.click();
   ui.stop.click();
@@ -1594,13 +1608,13 @@ test("a delete answer of 202 for the previous chat is not painted on the next on
   assert.equal(ui.calls.some((call) => call.path === "/api/team/shares/node-2"), true);
   assert.equal(ui.closed.length, closed);
   assert.equal(ui.status.hidden, true);
-  assert.equal(ui.btn.hidden, true);
+  assert.equal(ui.feature.hasServers(), true);
   assert.notEqual(ui.status.textContent, shareStatusText(viewOf({ state: "stopping" }), "North"));
   assert.equal(ui.body.innerHTML, html);
   assert.equal(ui.calls.filter((call) => call.path.endsWith("/seats")).length, seats);
   ui.feature.select("node-1");
   await ui.feature.settled();
-  assert.equal(ui.btn.hidden, false);
+  assert.equal(ui.feature.hasServers(), true);
   assert.equal(ui.status.textContent, shareStatusText(real, "North"));
 });
 
@@ -1608,13 +1622,17 @@ test("a late roster after stopping changes nothing and settled resolves", async 
   const seatsGate = deferred();
   const ui = setup((call) => {
     if (call.path === "/api/team/servers") return { servers: [north] };
-    if (call.path.endsWith("/seats")) return seatsGate.promise;
+    if (call.path.endsWith("/seats")) {
+      /* The first seats read is the header's name lookup; only the sheet's read is held. */
+      if (ui.calls.filter((item) => item.path.endsWith("/seats")).length === 1) return rejected(404, JSON.stringify({ error: "not_found" }));
+      return seatsGate.promise;
+    }
     if (call.method === "DELETE") return viewOf({ state: "stopping" });
     return viewOf();
   });
   ui.feature.select("node-1");
   await ui.feature.settled();
-  ui.btn.click();
+  ui.feature.openFor("node-1");
   await until(() => ui.calls.some((call) => call.path.endsWith("/seats")));
   ui.stop.click();
   ui.stop.click();
@@ -1638,7 +1656,7 @@ test("save people sends no put when the share was started again", async () => {
   });
   ui.feature.select("node-1");
   await ui.feature.settled();
-  ui.btn.click();
+  ui.feature.openFor("node-1");
   await ui.feature.settled();
   const row = selects(ui.body)[0];
   row.checked = false;
@@ -1673,7 +1691,7 @@ test("save people sends no put when only the scope differs", async () => {
   });
   ui.feature.select("node-1");
   await ui.feature.settled();
-  ui.btn.click();
+  ui.feature.openFor("node-1");
   await ui.feature.settled();
   const row = selects(ui.body)[0];
   row.checked = false;
@@ -1702,7 +1720,7 @@ test("save people sends no put when only the shared time differs", async () => {
   });
   ui.feature.select("node-1");
   await ui.feature.settled();
-  ui.btn.click();
+  ui.feature.openFor("node-1");
   await ui.feature.settled();
   const row = selects(ui.body)[0];
   row.checked = false;
@@ -1740,7 +1758,7 @@ test("save people detects concurrent membership changes", async () => {
   });
   ui.feature.select("node-1");
   await ui.feature.settled();
-  ui.btn.click();
+  ui.feature.openFor("node-1");
   await ui.feature.settled();
   const row = selects(ui.body)[0];
   row.checked = false;
@@ -1766,9 +1784,9 @@ test("phase 1: unavailable sharing retries on cadence and selection can recover"
   ui.feature.select("node-1"); await ui.feature.settled();
   online = true;
   ui.time.now = 9999; ui.feature.tick(); await ui.feature.settled();
-  assert.equal(ui.calls.length, 1);
+  assert.equal(ui.calls.length, 2);
   ui.time.now = 10000; ui.feature.tick(); await ui.feature.settled();
-  assert.equal(ui.btn.hidden, false);
+  assert.equal(ui.feature.hasServers(), true);
   assert.equal(ui.status.textContent, "Shared with 1 · North");
 });
 
@@ -1779,7 +1797,7 @@ test("phase 1: membership checkboxes preserve read and add write", async () => {
     if (call.method === "PUT") return viewOf({ members: call.body.members });
     return viewOf();
   });
-  ui.feature.select("node-1"); await ui.feature.settled(); ui.btn.click(); await ui.feature.settled();
+  ui.feature.select("node-1"); await ui.feature.settled(); ui.feature.openFor("node-1"); await ui.feature.settled();
   const choices = ui.body.querySelectorAll("input").filter(x => x.type === "checkbox");
   assert.equal(ui.body.querySelectorAll("select").length, 0);
   assert.deepEqual(choices.map(x => x.checked), [true, false]);
@@ -1794,7 +1812,7 @@ test("phase 1: failed roster cannot submit a destructive membership update", asy
     if (call.path.endsWith("/seats")) return rejected(502, "offline");
     return viewOf();
   });
-  ui.feature.select("node-1"); await ui.feature.settled(); ui.btn.click(); await ui.feature.settled();
+  ui.feature.select("node-1"); await ui.feature.settled(); ui.feature.openFor("node-1"); await ui.feature.settled();
   assert.equal(ui.apply.disabled, true); ui.apply.click();
   assert.equal(ui.calls.some(c => c.method === "PUT"), false);
 });
@@ -1806,7 +1824,7 @@ test("phase 1: malformed access is unchecked, removal and revert preserve Apply 
     if (call.method === "PUT") return viewOf({members:call.body.members});
     return viewOf({members:[{seat:blue.id,access:"read"},{seat:red.id,access:"invalid"},null]});
   });
-  ui.feature.select("node-1"); await ui.feature.settled(); ui.btn.click(); await ui.feature.settled();
+  ui.feature.select("node-1"); await ui.feature.settled(); ui.feature.openFor("node-1"); await ui.feature.settled();
   const rows = selects(ui.body);
   assert.deepEqual(rows.map(row => row.checked), [true,false]);
   assert.equal(ui.apply.disabled,true);
@@ -1823,7 +1841,7 @@ test("phase 1: a new share cannot submit while its roster fails or is malformed"
       if (call.path.endsWith("/seats")) return answer;
       return rejected(404,"not found");
     });
-    ui.feature.select("node-1"); await ui.feature.settled(); ui.btn.click(); await ui.feature.settled();
+    ui.feature.select("node-1"); await ui.feature.settled(); ui.feature.openFor("node-1"); await ui.feature.settled();
     assert.equal(ui.apply.disabled,true); ui.apply.click(); assert.equal(ui.calls.some(c => c.method === "PUT"),false);
   }
 });
@@ -1832,7 +1850,7 @@ test("phase 1: clearing selection cancels a pending header read", async () => {
   const gate = deferred(); const ui = setup(() => gate.promise);
   ui.feature.select("node-1"); ui.feature.select(""); gate.resolve({servers:[north]});
   await ui.feature.settled(); ui.time.now = 20000; ui.feature.tick(); await ui.feature.settled();
-  assert.equal(ui.calls.length,1); assert.equal(ui.btn.hidden,true);
+  assert.equal(ui.calls.length,2); assert.equal(ui.feature.hasServers(), true);
 });
 
 test("phase 1: null stored members still allow stopping without a false drift", async () => {
@@ -1842,7 +1860,7 @@ test("phase 1: null stored members still allow stopping without a false drift", 
     if (call.method === "DELETE") return "";
     return viewOf({members:null});
   });
-  ui.feature.select("node-1"); await ui.feature.settled(); ui.btn.click(); await ui.feature.settled();
+  ui.feature.select("node-1"); await ui.feature.settled(); ui.feature.openFor("node-1"); await ui.feature.settled();
   ui.stop.click(); ui.stop.click(); await ui.feature.settled();
   assert.equal(ui.calls.some(c=>c.method === "DELETE"),true);
 });
@@ -1853,11 +1871,11 @@ test("retired sharing feature cannot repaint the successor after a delayed heade
   ui.feature.select("node-1"); ui.feature.destroy();
   ui.btn.hidden = true; ui.status.hidden = false; ui.status.textContent = "successor";
   gate.resolve({servers:[north]}); await ui.feature.settled();
-  assert.equal(ui.btn.hidden,true); assert.equal(ui.status.textContent,"successor");
-  assert.equal(ui.calls.length,1);
+  assert.equal(ui.feature.hasServers(), false); assert.equal(ui.status.textContent,"successor");
+  assert.equal(ui.calls.length,2);
   ui.btn.innerHTML = "successor icon";
   ui.feature.select("node-2"); ui.feature.ensureSelected("node-3"); ui.time.now = 20000; ui.feature.tick(); ui.feature.bind(); ui.feature.destroy();
-  assert.equal(ui.calls.length,1); assert.equal(ui.btn.hidden,true); assert.equal(ui.btn.innerHTML,"successor icon");
+  assert.equal(ui.calls.length,2); assert.equal(ui.feature.hasServers(), false); assert.equal(ui.btn.innerHTML,"successor icon");
 });
 
 test("retirement prevents late share and roster reads from altering the successor", async () => {
@@ -1865,17 +1883,21 @@ test("retirement prevents late share and roster reads from altering the successo
     const gate = deferred();
     const ui = setup(call => {
       if (call.path === "/api/team/servers") return {servers:[north]};
-      if (call.path.endsWith("/seats")) return late === "roster" ? gate.promise : roster([selfSeat(),blue]);
+      /* The first seats read is the header's name lookup; only the sheet's read is held. */
+      if (call.path.endsWith("/seats")) {
+        if (ui.calls.filter(item => item.path.endsWith("/seats")).length === 1) return roster([selfSeat(),blue]);
+        return late === "roster" ? gate.promise : roster([selfSeat(),blue]);
+      }
       return late === "share" ? gate.promise : viewOf();
     });
     ui.feature.select("node-1");
     if (late === "share") await until(() => ui.calls.some(c=>c.path === "/api/team/shares/node-1"));
-    else { await ui.feature.settled(); ui.btn.click(); }
+    else { await ui.feature.settled(); ui.feature.openFor("node-1"); }
     ui.feature.destroy(); ui.btn.hidden = true; ui.status.textContent = "successor";
     if (late === "roster") peopleOf(ui.body).textContent = "successor people";
     gate.resolve(late === "share" ? viewOf() : roster([selfSeat(),blue]));
     await ui.feature.settled();
-    assert.equal(ui.btn.hidden,true); assert.equal(ui.status.textContent,"successor");
+    assert.equal(ui.feature.hasServers(), true); assert.equal(ui.status.textContent,"successor");
     if (late === "roster") assert.equal(peopleOf(ui.body).textContent,"successor people");
   }
 });
@@ -1889,7 +1911,7 @@ test("retirement prevents late share mutations from changing successor controls"
       if (call.method === method) return gate.promise;
       return viewOf();
     });
-    ui.feature.select("node-1"); await ui.feature.settled(); ui.btn.click(); await ui.feature.settled();
+    ui.feature.select("node-1"); await ui.feature.settled(); ui.feature.openFor("node-1"); await ui.feature.settled();
     if (method === "PUT") { const row=selects(ui.body)[0]; row.checked=false; row.emit("change"); ui.apply.click(); }
     else { ui.stop.click(); ui.stop.click(); }
     ui.feature.destroy();
@@ -1912,9 +1934,9 @@ test('reselect retains sharing controls while the real share refresh is pending'
   return viewOf();
  });
  ui.feature.select('node-1'); await ui.feature.settled();
- assert.equal(ui.btn.hidden,false); assert.equal(ui.status.hidden,false);
+ assert.equal(ui.feature.hasServers(), true); assert.equal(ui.status.hidden,false);
  hold=true; ui.feature.select('node-1');
- assert.equal(ui.btn.hidden,false); assert.equal(ui.status.hidden,false);
+ assert.equal(ui.feature.hasServers(), true); assert.equal(ui.status.hidden,false);
  release(viewOf()); await ui.feature.settled();
  assert.equal(ui.status.textContent,'Shared with 1 · North');
 });
@@ -1926,7 +1948,7 @@ test("membership-only save carries the viewed share identity and generation", as
     if (call.method === "PUT") return viewOf({generation:"generation-1",members:call.body.members});
     return viewOf({generation:"generation-1",members:[{seat:blue.id,access:"write"}]});
   });
-  ui.feature.select("node-1"); await ui.feature.settled();ui.btn.click();await ui.feature.settled();
+  ui.feature.select("node-1"); await ui.feature.settled();ui.feature.openFor("node-1");await ui.feature.settled();
   const choices=ui.body.querySelectorAll("input").filter(x=>x.type==="checkbox");
   choices[1].checked=true;choices[1].emit("change");ui.apply.click();await ui.feature.settled();
   const sent=ui.calls.find(c=>c.method==="PUT").body;
@@ -1940,7 +1962,7 @@ test("a stale generation conflict reports review without discarding choices", as
     if(call.method==="PUT") return rejected(409, JSON.stringify({error:"share_changed"}));
     return viewOf({generation:"generation-1"});
   });
-  ui.feature.select("node-1");await ui.feature.settled();ui.btn.click();await ui.feature.settled();
+  ui.feature.select("node-1");await ui.feature.settled();ui.feature.openFor("node-1");await ui.feature.settled();
   const choices=ui.body.querySelectorAll("input").filter(x=>x.type==="checkbox");
   choices[1].checked=true;choices[1].emit("change");ui.apply.click();await ui.feature.settled();
   assert.equal(ui.note.textContent,"Sharing changed. Close this sheet and review it again.");
@@ -1960,7 +1982,7 @@ test("stale write snapshot accepts current read returned by membership save", as
     }
     return viewOf({generation:"generation-1",members:current});
   });
-  ui.feature.select("node-1");await ui.feature.settled();ui.btn.click();await ui.feature.settled();
+  ui.feature.select("node-1");await ui.feature.settled();ui.feature.openFor("node-1");await ui.feature.settled();
   let choices=ui.body.querySelectorAll("input").filter(x=>x.type==="checkbox");
   current=[{seat:blue.id,access:"read"}];
   choices[1].checked=true;choices[1].emit("change");ui.apply.click();await ui.feature.settled();
@@ -1979,7 +2001,7 @@ test("generation change while a sheet is open requires review before saving", as
   if(call.method==="PUT")return viewOf({generation,members:call.body.members});
   return viewOf({generation});
  });
- ui.feature.select("node-1");await ui.feature.settled();ui.btn.click();await ui.feature.settled();
+ ui.feature.select("node-1");await ui.feature.settled();ui.feature.openFor("node-1");await ui.feature.settled();
  const choices=ui.body.querySelectorAll("input").filter(x=>x.type==="checkbox");
  choices[1].checked=true;choices[1].emit("change");
  generation="generation-2";ui.time.now=10000;ui.feature.tick();await ui.feature.settled();
@@ -2135,7 +2157,7 @@ test("a lane-owned chat offers the lane sheet and no member controls", async () 
   }, { laneFacts: () => ({ name: nasty, color: "#1a2b3c", open: 0, archived: [] }) });
   ui.feature.select("node-1");
   await ui.feature.settled();
-  ui.btn.click();
+  ui.feature.openFor("node-1");
   await ui.feature.settled();
   assert.match(ui.body.innerHTML, /Shared through lane &lt;img src=x onerror=1&gt;/);
   assert.doesNotMatch(ui.body.innerHTML, /<img/);
@@ -2294,7 +2316,7 @@ test("the sheet title follows the chat or the lane", async () => {
   const title = slot(ui.doc, "sh_title", "h3");
   ui.feature.select("node-1");
   await ui.feature.settled();
-  ui.btn.click();
+  ui.feature.openFor("node-1");
   await ui.feature.settled();
   assert.equal(title.textContent, "Share chat");
   ui.feature.openLane("north");
@@ -2312,7 +2334,7 @@ test("a lane-owned chat names the lane from the list when the page has no local 
   }, { laneFacts: () => ({ color: "#aabbcc", open: 0, archived: [] }) });
   ui.feature.select("node-1");
   await ui.feature.settled();
-  ui.btn.click();
+  ui.feature.openFor("node-1");
   await ui.feature.settled();
   assert.match(ui.body.innerHTML, /Shared through lane Listed/);
 });
@@ -2324,7 +2346,7 @@ test("a lane-owned chat with no lane list shows an empty name", async () => {
   });
   ui.feature.select("node-1");
   await ui.feature.settled();
-  ui.btn.click();
+  ui.feature.openFor("node-1");
   await ui.feature.settled();
   assert.match(ui.body.innerHTML, /Shared through lane <\/p>/);
   assert.equal(ui.body.querySelector("#sh_people"), null);
@@ -2406,4 +2428,414 @@ test("stopping a lane deletes that lane and a missing lane stays a note", async 
   await missed.feature.settled();
   assert.equal(missed.note.textContent, "This computer could not save the change. Try again.");
   assert.equal(missed.status.hidden, false);
+});
+
+/* Share from the card, names in the header, and the full list in chat details. */
+const lab = { id: "aaaa1111", name: "lab" };
+const LAB_SEATS = "/api/team/servers/aaaa1111/seats";
+const crew = ["Ada", "Ben", "Chen", "Dana", "Eli", "Fay", "Gus"].map((name) => ({ id: "seat-" + name.toLowerCase(), name }));
+const [ada, ben, chen, dana, eli] = crew;
+
+function labView(seats, over = {}) {
+  return viewOf({ server: lab.id, members: seats.map((seat) => ({ seat: seat.id, access: "read" })), ...over });
+}
+
+function labRoute(route = {}) {
+  return (call) => {
+    if (call.path === "/api/team/servers") return { servers: [lab] };
+    if (call.path === LAB_SEATS) return route.seats ? route.seats(call) : roster(crew);
+    if (call.path === "/api/team/shares/node-1") return route.share ? route.share(call) : labView([ben, chen]);
+    return rejected(404, JSON.stringify({ error: "not_found" }));
+  };
+}
+
+function labUI(route) {
+  return setup(labRoute(route));
+}
+
+function seatReads(ui) {
+  return ui.calls.filter((call) => call.path === LAB_SEATS).length;
+}
+
+test("hasServers follows bind's servers read and ignores an empty, malformed or failed one", async () => {
+  const answers = [
+    [() => ({ servers: [lab] }), true],
+    [() => ({ servers: [] }), false],
+    [() => ({ servers: "no" }), false],
+    [() => rejected(500, JSON.stringify({ error: "store_unavailable" })), false],
+  ];
+  for (const [answer, want] of answers) {
+    const ui = setup((call) => (call.path === "/api/team/servers" ? answer() : rejected(404, JSON.stringify({ error: "not_found" }))));
+    assert.equal(ui.feature.hasServers(), false);
+    await ui.feature.settled();
+    assert.equal(ui.feature.hasServers(), want);
+  }
+});
+
+test("a destroyed feature ignores the servers read", async () => {
+  const gate = deferred();
+  const ui = setup((call) => (call.path === "/api/team/servers" ? gate.promise : rejected(404, JSON.stringify({ error: "not_found" }))));
+  ui.feature.destroy();
+  gate.resolve({ servers: [lab] });
+  await ui.feature.settled();
+  assert.equal(ui.feature.hasServers(), false);
+});
+
+test("openFor opens at once for the open loaded chat, with that chat's view", async () => {
+  const ui = labUI({ share: () => labView([ben, chen]) });
+  ui.feature.select("node-1");
+  await ui.feature.settled();
+  ui.feature.openFor("node-1");
+  assert.deepEqual(ui.opened, ["#sharesheet"]);
+  assert.equal(ui.apply.textContent, "Save people");
+  await ui.feature.settled();
+});
+
+test("openFor before the load lands opens exactly once after it lands", async () => {
+  const gate = deferred();
+  const ui = labUI({ share: () => gate.promise });
+  ui.feature.select("node-1");
+  ui.feature.openFor("node-1");
+  await until(() => ui.calls.some((call) => call.path === "/api/team/shares/node-1"));
+  assert.deepEqual(ui.opened, []);
+  gate.resolve(labView([ben, chen]));
+  await ui.feature.settled();
+  assert.deepEqual(ui.opened, ["#sharesheet"]);
+  assert.equal(ui.apply.textContent, "Save people");
+});
+
+test("select of another chat before the load lands drops the open request", async () => {
+  const gate = deferred();
+  const ui = labUI({ share: () => gate.promise });
+  ui.feature.select("node-1");
+  ui.feature.openFor("node-1");
+  await until(() => ui.calls.some((call) => call.path === "/api/team/shares/node-1"));
+  ui.feature.select("node-2");
+  gate.resolve(labView([ben, chen]));
+  await ui.feature.settled();
+  assert.deepEqual(ui.opened, []);
+  assert.equal(ui.sheet.className.includes("open"), false);
+});
+
+test("the 404 path opens the sheet for a chat that is not shared yet, with no note", async () => {
+  const ui = labUI({ share: () => rejected(404, JSON.stringify({ error: "not_found" })) });
+  ui.feature.select("node-1");
+  ui.feature.openFor("node-1");
+  await ui.feature.settled();
+  assert.deepEqual(ui.opened, ["#sharesheet"]);
+  assert.equal(ui.apply.textContent, "Share chat");
+  assert.equal(ui.note.hidden, true);
+});
+
+test("a failed share read opens the sheet and shows the error note", async () => {
+  const ui = labUI({ share: () => rejected(500, JSON.stringify({ error: "unreachable" })) });
+  ui.feature.select("node-1");
+  ui.feature.openFor("node-1");
+  await ui.feature.settled();
+  assert.deepEqual(ui.opened, ["#sharesheet"]);
+  assert.equal(ui.note.hidden, false);
+  assert.equal(ui.note.textContent, "The server could not be reached.");
+});
+
+test("a stale load never opens the sheet, and the newest load opens it once", async () => {
+  const gates = [];
+  const ui = labUI({ share: () => { const gate = deferred(); gates.push(gate); return gate.promise; } });
+  ui.feature.select("node-1");
+  ui.feature.openFor("node-1");
+  await until(() => gates.length === 1);
+  ui.feature.select("node-1");
+  gates[0].resolve(labView([ben, chen]));
+  await until(() => gates.length === 2);
+  for (let i = 0; i < 8; i++) await Promise.resolve();
+  assert.deepEqual(ui.opened, []);
+  gates[1].resolve(labView([ben, chen]));
+  await ui.feature.settled();
+  assert.deepEqual(ui.opened, ["#sharesheet"]);
+});
+
+test("openFor does nothing with no chat selected or after destroy", async () => {
+  const ui = labUI({ share: () => labView([ben, chen]) });
+  ui.feature.openFor("");
+  assert.deepEqual(ui.opened, []);
+  ui.feature.select("node-1");
+  await ui.feature.settled();
+  ui.feature.destroy();
+  ui.feature.openFor("node-1");
+  assert.deepEqual(ui.opened, []);
+});
+
+test("the header button is never read and the status line has no click listener", async () => {
+  const ui = labUI({ share: () => labView([ben, chen]) });
+  ui.feature.select("node-1");
+  await ui.feature.settled();
+  ui.feature.openFor("node-1");
+  await ui.feature.settled();
+  ui.time.now = 10000;
+  ui.feature.tick();
+  await ui.feature.settled();
+  ui.feature.select("node-2");
+  await ui.feature.settled();
+  assert.equal(ui.doc.reads.includes("#sharebtn"), false);
+  assert.equal(ui.status.listeners.size, 0);
+});
+
+test("the header and the people list name the members from one seats read", async () => {
+  const ui = labUI({ share: () => labView([ben, chen]) });
+  ui.feature.select("node-1");
+  await ui.feature.settled();
+  assert.equal(ui.status.textContent, "Shared with Ben and Chen · lab");
+  assert.equal(ui.people.textContent, "Shared with (lab): Ben, Chen");
+  assert.equal(ui.people.hidden, false);
+  assert.equal(seatReads(ui), 1);
+  ui.time.now = 10000;
+  ui.feature.tick();
+  await ui.feature.settled();
+  assert.equal(ui.status.textContent, "Shared with Ben and Chen · lab");
+  assert.equal(seatReads(ui), 1);
+});
+
+test("a member whose seat is not yet known costs exactly one more seats read", async () => {
+  let known = [ben, chen];
+  const ui = labUI({ share: () => labView(known), seats: () => roster(known) });
+  ui.feature.select("node-1");
+  await ui.feature.settled();
+  assert.equal(seatReads(ui), 1);
+  known = [ben, chen, dana];
+  ui.time.now = 10000;
+  ui.feature.tick();
+  await ui.feature.settled();
+  assert.equal(seatReads(ui), 2);
+  assert.equal(ui.status.textContent, "Shared with Ben, Chen and Dana · lab");
+  ui.time.now = 20000;
+  ui.feature.tick();
+  await ui.feature.settled();
+  assert.equal(seatReads(ui), 2);
+});
+
+test("a failed or malformed seats read keeps the count and is not repeated on every poll", async () => {
+  const failures = [
+    () => rejected(500, JSON.stringify({ error: "unreachable" })),
+    () => ({ self: "", seats: [] }),
+  ];
+  for (const seats of failures) {
+    const ui = labUI({ share: () => labView([ben, chen]), seats });
+    ui.feature.select("node-1");
+    await ui.feature.settled();
+    assert.equal(ui.status.textContent, "Shared with 2 · lab");
+    assert.equal(ui.people.textContent, "Shared with (lab): 2 people");
+    assert.equal(seatReads(ui), 1);
+    ui.time.now = 10000;
+    ui.feature.tick();
+    await ui.feature.settled();
+    assert.equal(ui.status.textContent, "Shared with 2 · lab");
+    assert.equal(seatReads(ui), 1);
+  }
+  const one = labUI({ share: () => labView([ben]), seats: () => rejected(500, JSON.stringify({ error: "unreachable" })) });
+  one.feature.select("node-1");
+  await one.feature.settled();
+  assert.equal(one.status.textContent, "Shared with 1 · lab");
+  assert.equal(one.people.textContent, "Shared with (lab): 1 person");
+});
+
+test("the sheet's seats read fills the names, so no extra names read follows", async () => {
+  let reads = 0;
+  const ui = labUI({
+    share: () => labView([ben, chen]),
+    seats: () => {
+      reads += 1;
+      return reads === 1 ? rejected(500, JSON.stringify({ error: "unreachable" })) : roster(crew);
+    },
+  });
+  ui.feature.select("node-1");
+  await ui.feature.settled();
+  assert.equal(ui.status.textContent, "Shared with 2 · lab");
+  assert.equal(seatReads(ui), 1);
+  ui.feature.openFor("node-1");
+  await ui.feature.settled();
+  assert.equal(seatReads(ui), 2);
+  assert.equal(ui.status.textContent, "Shared with Ben and Chen · lab");
+  ui.time.now = 10000;
+  ui.feature.tick();
+  await ui.feature.settled();
+  assert.equal(seatReads(ui), 2);
+});
+
+test("a name with markup is text in the header and in the people list", async () => {
+  const img = { id: "seat-img", name: "<img src=x>" };
+  const ui = labUI({ share: () => labView([img]), seats: () => roster([img]) });
+  ui.feature.select("node-1");
+  await ui.feature.settled();
+  assert.equal(ui.status.textContent, "Shared with <img src=x> · lab");
+  assert.equal(ui.status.innerHTML, "Shared with &lt;img src=x&gt; · lab");
+  assert.equal(ui.people.textContent, "Shared with (lab): <img src=x>");
+  assert.equal(ui.people.innerHTML, "Shared with (lab): &lt;img src=x&gt;");
+  assert.doesNotMatch(ui.people.innerHTML, /<img/);
+});
+
+test("the people list names every member for 1, 4 and 7 people", async () => {
+  const rows = [
+    [[ben], "Shared with Ben · lab", "Shared with (lab): Ben"],
+    [[ben, chen, dana, eli], "Shared with Ben, Chen, Dana and 1 more · lab", "Shared with (lab): Ben, Chen, Dana, Eli"],
+    [crew, "Shared with Ada, Ben, Chen and 4 more · lab", "Shared with (lab): Ada, Ben, Chen, Dana, Eli, Fay, Gus"],
+  ];
+  for (const [seats, header, people] of rows) {
+    const ui = labUI({ share: () => labView(seats) });
+    ui.feature.select("node-1");
+    await ui.feature.settled();
+    assert.equal(ui.status.textContent, header);
+    assert.equal(ui.people.textContent, people);
+    assert.equal(ui.people.hidden, false);
+  }
+});
+
+test("a chat shared with nobody says zero", async () => {
+  const ui = labUI({ share: () => labView([]) });
+  ui.feature.select("node-1");
+  await ui.feature.settled();
+  assert.equal(ui.status.textContent, "Shared with 0 · lab");
+  assert.equal(ui.people.textContent, "Shared with (lab): 0 people");
+});
+
+test("the people list is hidden unless the chat is shared, and an offline chat still lists its people", async () => {
+  const hidden = [
+    () => rejected(404, JSON.stringify({ error: "not_found" })),
+    () => labView([ben, chen], { state: "stopping" }),
+    () => labView([ben, chen], { state: "lost" }),
+    () => labView([ben, chen], { state: "full" }),
+    () => labView([ben, chen], { delivery: "refused" }),
+    () => labView([ben, chen], { delivery: "changed" }),
+  ];
+  for (const share of hidden) {
+    const ui = labUI({ share });
+    ui.feature.select("node-1");
+    await ui.feature.settled();
+    assert.equal(ui.people.hidden, true);
+    assert.equal(ui.people.textContent, "");
+  }
+  const offline = labUI({ share: () => labView([ben, chen], { delivery: "offline" }) });
+  offline.feature.select("node-1");
+  await offline.feature.settled();
+  assert.equal(offline.status.textContent, "Shared with Ben and Chen · lab · offline, will retry");
+  assert.equal(offline.people.hidden, false);
+  assert.equal(offline.people.textContent, "Shared with (lab): Ben, Chen");
+});
+
+test("the people list follows the open chat: select of an unshared chat, of none, and back", async () => {
+  const ui = labUI({ share: () => labView([ben, chen]) });
+  ui.feature.select("node-1");
+  await ui.feature.settled();
+  assert.equal(ui.people.hidden, false);
+  ui.feature.select("node-2");
+  await ui.feature.settled();
+  assert.equal(ui.people.hidden, true);
+  ui.feature.select("node-1");
+  await ui.feature.settled();
+  assert.equal(ui.people.hidden, false);
+  ui.feature.select("");
+  await ui.feature.settled();
+  assert.equal(ui.people.hidden, true);
+});
+
+test("a lane-owned chat names its members the same way", async () => {
+  const ui = labUI({ share: () => labView([ben, chen], { lane: "lane-1" }) });
+  ui.feature.select("node-1");
+  await ui.feature.settled();
+  assert.equal(ui.status.textContent, "Shared with Ben and Chen · lab");
+  assert.equal(ui.people.textContent, "Shared with (lab): Ben, Chen");
+});
+
+test("a missing people element is skipped without an error", async () => {
+  const ui = labUI({ share: () => labView([ben, chen]) });
+  ui.doc.byId.delete("sharepeople");
+  ui.feature.select("node-1");
+  await ui.feature.settled();
+  assert.equal(ui.status.textContent, "Shared with Ben and Chen · lab");
+  ui.feature.select("");
+  await ui.feature.settled();
+  assert.equal(ui.status.hidden, true);
+});
+
+test("a names read that answers after another chat is selected only fills the cache", async () => {
+  const gate = deferred();
+  const ui = labUI({ share: () => labView([ben, chen]), seats: () => gate.promise });
+  ui.feature.select("node-1");
+  await until(() => seatReads(ui) === 1);
+  ui.feature.select("node-2");
+  await until(() => ui.calls.some((call) => call.path === "/api/team/shares/node-2"));
+  gate.resolve(roster(crew));
+  await ui.feature.settled();
+  assert.equal(ui.status.hidden, true);
+  assert.equal(ui.people.hidden, true);
+  ui.feature.select("node-1");
+  await ui.feature.settled();
+  assert.equal(seatReads(ui), 1);
+  assert.equal(ui.status.textContent, "Shared with Ben and Chen · lab");
+});
+
+test("destroy drops a names read that answers late", async () => {
+  const gate = deferred();
+  const ui = labUI({ share: () => labView([ben, chen]), seats: () => gate.promise });
+  ui.feature.select("node-1");
+  await until(() => seatReads(ui) === 1);
+  ui.feature.destroy();
+  gate.resolve(roster(crew));
+  await ui.feature.settled();
+  assert.equal(ui.status.textContent, "Shared with 2 · lab");
+});
+
+test("sharedWithText names up to three people, counts the rest, and falls back to the count", () => {
+  const seven = ["Gus", "Dana", "ben", "Fay", "Eli", "Chen", "Ada"];
+  const rows = [
+    [null, 2, "2"],
+    [[], 0, "0"],
+    [["ben"], 1, "ben"],
+    [["Chen", "ben"], 2, "ben and Chen"],
+    [["Dana", "Ben", "Chen"], 3, "Ben, Chen and Dana"],
+    [["Dana", "ben", "Chen", "Ada"], 4, "Ada, ben, Chen and 1 more"],
+    [seven, 7, "Ada, ben, Chen and 4 more"],
+    [["Ben"], 2, "2"],
+    [["Ben", "Chen"], 3, "3"],
+  ];
+  for (const [names, count, text] of rows) assert.equal(shareModule.sharedWithText(names, count), text, JSON.stringify(names));
+});
+
+test("shareStatusText names the members in every state and keeps the other wording", () => {
+  const names = ["Ben", "Chen", "Dana"];
+  const rows = [
+    [{ state: "active", delivery: "ok" }, "Shared with Ben, Chen and Dana · North", "Shared with 3 · North"],
+    [{ state: "active", delivery: "offline" }, "Shared with Ben, Chen and Dana · North · offline, will retry", "Shared with 3 · North · offline, will retry"],
+    [{ state: "active", delivery: "refused" }, "Sharing stopped · North ended this computer's access", "Sharing stopped · North ended this computer's access"],
+    [{ state: "active", delivery: "changed" }, "Sharing paused · North is not the same server", "Sharing paused · North is not the same server"],
+    [{ state: "stopping", delivery: "ok" }, "Stopping sharing…", "Stopping sharing…"],
+    [{ state: "lost", delivery: "ok" }, "Sharing ended on North", "Sharing ended on North"],
+    [{ state: "full", delivery: "ok" }, "Sharing paused · North is full", "Sharing paused · North is full"],
+  ];
+  for (const [base, named, counted] of rows) {
+    const view = { ...base, members: members(3) };
+    assert.equal(shareStatusText(view, "North", names), named, base.state + " " + base.delivery);
+    assert.equal(shareStatusText(view, "North"), counted, base.state + " " + base.delivery + " without names");
+  }
+});
+
+test("parseSeats returns the roster, and null for every invalid body", () => {
+  assert.deepEqual(
+    shareModule.parseSeats({ self: "seat-self", seats: [{ id: "seat-self", name: "Self", extra: 1 }, { id: "seat-ben", name: "Ben" }] }),
+    { self: "seat-self", seats: [{ id: "seat-self", name: "Self" }, { id: "seat-ben", name: "Ben" }] },
+  );
+  assert.deepEqual(shareModule.parseSeats({ self: "seat-self", seats: [] }), { self: "seat-self", seats: [] });
+  const invalid = [
+    undefined,
+    null,
+    "",
+    {},
+    { self: "seat-self" },
+    { self: "", seats: [] },
+    { self: 1, seats: [] },
+    { self: "seat-self", seats: "no" },
+    { self: "seat-self", seats: [null] },
+    { self: "seat-self", seats: [{ name: "Ben" }] },
+    { self: "seat-self", seats: [{ id: "", name: "Ben" }] },
+    { self: "seat-self", seats: [{ id: "seat-ben", name: 7 }] },
+  ];
+  for (const body of invalid) assert.equal(shareModule.parseSeats(body), null, JSON.stringify(body));
 });
