@@ -5561,3 +5561,11 @@ test("the reader runs without a #guestremove button", async () => {
   assert.equal(f.feature.tab.selected(), ""); assert.equal(f.doc.querySelector("#guestremove"), null);
   f.feature.destroy();
 });
+
+test("a tick after destroy starts no read", async () => {
+  let reads = 0;
+  const f = nativeViewFixture(async () => { reads++; return list([base]); });
+  f.feature.destroy();
+  f.feature.tick(); await f.feature.settled();
+  assert.equal(reads, 0);
+});
