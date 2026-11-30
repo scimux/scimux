@@ -167,10 +167,13 @@ async function pageFor(s,mode,label) {
 }
 async function screenshot(p,name) { assert.ok((await captureEvidencePage({page:p,destination:artifacts(name),register:captureRegistry.register})).ok,'screenshot capture failed');manifest.artifacts.push(name); }
 async function open(p,id) {await p.locator('[data-open="'+id+'"]').click({position:{x:20,y:12}});}
+/* #cards slides on a ~0.34s transform, so decide only once it has settled:
+   fully shown (left >= -1) or fully hidden (right <= 1). Mid-slide it is neither. */
 async function showCardList(page) {
+  await page.waitForFunction(()=>{const r=document.querySelector('#cards').getBoundingClientRect();return r.left>=-1||r.right<=1;},null,{timeout:30000});
   if(!await page.locator('#cards').evaluate(el=>el.getBoundingClientRect().right<=1))return;
   await page.locator('#chatback').click();
-  await page.waitForFunction(()=>document.querySelector('#cards').getBoundingClientRect().right>1,null,{timeout:30000});
+  await page.waitForFunction(()=>document.querySelector('#cards').getBoundingClientRect().left>=-1,null,{timeout:30000});
 }
 function cardOf(page,id) { return page.locator('.card:has([data-open="'+id+'"])'); }
 /* Card controls sit in an overlay that a user reveals: hover with a fine pointer,
