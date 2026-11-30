@@ -61,7 +61,7 @@ test('unknown shared and owner statuses remain visible through folds and local c
  assert.match(f.list.innerHTML,/data-title-input="a"/);assert.match(f.list.innerHTML,/Unread status unavailable/);
  await f.handlers.click({target:target('[data-activity-group]',{activityGroup:'owner/s/o'})});assert.match(f.list.innerHTML,/Unread status unavailable/);
  const archived=cardsFixture({nodes:[{id:'b',title:'Ended',ended_at:'t'}],archived:['b'],tab:'archived'});archived.feature.render();
- assert.match(archived.list.innerHTML,/aria-label="restore"/);assert.doesNotMatch(archived.list.innerHTML,/aria-label="close thread/);
+ assert.match(archived.list.innerHTML,/data-card-menu="b"/);assert.doesNotMatch(archived.list.innerHTML,/aria-label="close thread|data-exit/);
 });
 test('All uses local cards and grouped received cards while Shared omits owner copies',()=>{
  const mine=sub('s','self','copy',{access:'owner'}), other=sub('s','o','received',{unread:true});
@@ -395,4 +395,10 @@ test('received card: Leave refuses an owner id', () => {
  const f=cardsFixture({nodes:[{id:'n1',title:'Own'}]}); f.feature.render();
  f.handlers.click({target:{closest:sel=>sel==='[data-card-leave]'?{dataset:{cardLeave:'n1'}}:null}});
  assert.deepEqual(f.calls,[]);
+});
+
+test('open: a card selects its chat when the host has no isDesktop hook', () => {
+ const f=cardsFixture({nodes:[{id:'n1',title:'Own'}]}); f.feature.render();
+ f.handlers.click({target:{closest:sel=>sel==='[data-open]'?{dataset:{open:'n1'}}:null}});
+ assert.deepEqual(f.calls,[['local','n1']]);
 });

@@ -71,8 +71,13 @@ import {
 } from "./map-model.js";
 import { focusAtEnd } from "./caret.js";
 import { sharedActivityId, isSharedActivityId, sharedPinnedOrder, readActivityFolds, toggleActivityFold } from "./team-guest.js";
+import { createPopoverMenu, menuButtonHTML, menuSepHTML } from "./menu.js";
 
 export const CARD_TIME_SWAP_MS = 30000;
+export const LEAVE_LABEL_DEFAULT = "Leave shared chat and remove local copy";
+/* What a click on a ⋮ menu row may carry: the same data attributes the
+   overlay buttons had, so onListClick's existing branches do the work. */
+const CARD_MENU_ITEMS = "[data-card-share],[data-card-collapse],[data-exit],[data-arch-action],[data-trash]";
 
 /* ---------- pure card time / meta / config ---------- */
 
@@ -349,7 +354,7 @@ export function withCardEditsPreserved(root, editingDesc, render, {
   syncLanePicker,
 } = {}){
   if (!root) { render(); return; }
-  const focusable = [["activityGroup","activity-group"], ["attnfold","attnfold"], ["open","open"], ["x","x"], ["pinAction","pin-action"], ["saveDesc","save-desc"], ["exit","exit"], ["archAction","arch-action"], ["trash","trash"], ["startFirst","start-first"]];
+  const focusable = [["activityGroup","activity-group"], ["attnfold","attnfold"], ["open","open"], ["x","x"], ["pinAction","pin-action"], ["saveDesc","save-desc"], ["exit","exit"], ["archAction","arch-action"], ["trash","trash"], ["startFirst","start-first"], ["cardMenu","card-menu"]];
   const active = root.contains?.(doc?.activeElement) ? doc.activeElement : null;
   const focusAttr = active && focusable.find(([key]) => Object.prototype.hasOwnProperty.call(active.dataset || {}, key));
   const focusValue = focusAttr && active.dataset[focusAttr[0]];
@@ -392,6 +397,39 @@ export function withCardEditsPreserved(root, editingDesc, render, {
   }
 }
 
+/* ---------- card actions (pure) ---------- */
+
+/* Card buttons are icon-only. An owner card keeps pin and a ⋮ that opens the
+   menu; a received card keeps pin and Leave, since two actions need no menu
+   (plan D2). The lane wording only reaches aria-label and title. */
+export function cardActionsHTML(n, ctx = {}){
+  const icons = ctx.icons || {};
+  const pinned = !!ctx.pinned;
+  const pin = `<button class="pin" data-pin-action="${esc(n.id)}" aria-label="${pinned ? "unpin" : "pin"}">${pinned ? (icons.ICON_UNPIN || "") : (icons.ICON_PIN || "")}</button>`;
+  if (n.shared){
+    const label = esc(ctx.leaveLabel || LEAVE_LABEL_DEFAULT);
+    return `<div class="actions roundactions">${pin}<button class="leave" data-card-leave="${esc(n.id)}" aria-label="${label}" title="${label}">${icons.ICON_TRASH || ""}</button></div>`;
+  }
+  const expanded = ctx.menuOpen ? "true" : "false";
+  return `<div class="actions roundactions">${pin}<button class="more" data-card-menu="${esc(n.id)}" aria-label="More actions for ${esc(n.title)}" title="More actions" aria-haspopup="menu" aria-expanded="${expanded}">${icons.ICON_MENU_DOTS || ""}</button></div>`;
+}
+
+/* Rows of the ⋮ menu, in plan order (D5). Share is shown only with a team
+   server; End only while the chat is live; Delete is last and red. */
+export function cardMenuHTML(n, ctx = {}){
+  const icons = ctx.icons || {};
+  const id = esc(n.id);
+  const archived = !!ctx.archived;
+  let html = "";
+  if (ctx.canShare) html += menuButtonHTML({ attrs: `data-card-share="${id}"`, label: "Share…", icon: icons.SHARE_ICON || "" });
+  html += menuButtonHTML({ attrs: `data-card-collapse="${id}"`, label: "Collapse steps", icon: icons.ICON_FOLD || "" });
+  if (!n.ended_at) html += menuButtonHTML({ attrs: `data-exit="${id}"`, label: "End…", icon: icons.ICON_END || "" });
+  html += menuButtonHTML({ attrs: `data-arch-action="${id}"`, label: archived ? "Restore" : "Archive", icon: (archived ? icons.ICON_RESTORE : icons.ICON_ARCHIVE) || "" });
+  html += menuSepHTML();
+  html += menuButtonHTML({ attrs: `data-trash="${id}"`, label: "Delete…", icon: icons.ICON_TRASH || "", danger: true });
+  return html;
+}
+
 /* ---------- factory ---------- */
 
 export function createCardsFeature(deps){
@@ -412,6 +450,10 @@ export function createCardsFeature(deps){
   let activityFolds = readActivityFolds(d.storage);
   let lastRenderedTab = null;
   const cleanups = [];
+  /* The ⋮ menu is one popover in the panel, open for at most one card. */
+  let menuFor = "";
+  const popMenu = createPopoverMenu(doc);
+  const menuPanel = d.roots?.panel || list?.parentNode || null;
 
   const icons = d.icons || {};
   const escape = d.esc || esc;
@@ -466,10 +508,9 @@ export function createCardsFeature(deps){
       return `<div class="card shared-card ${selected ? "selected" : ""} ${g("actionCard", "") === n.id ? "actions-open" : ""}${indent}" ${g("cardTab", "current") === "pinned" ? 'draggable="true"' : ""} id="card-${escape(n.id)}">
         <span class="stripe"${laneBackground(n.laneColor)}></span><button class="go" data-open="${escape(n.id)}" aria-label="open ${escape(title)}"></button>
         <div class="row1"><span class="agent-logo" title="Shared activity">${icons.ICON_USERS || ""}</span><span class="title">${escape(title)}</span>${pinned ? `<span class="pinflag" aria-label="pinned">${icons.ICON_PIN || ""}</span>` : ""}${view.unread ? '<span class="activity-unread" aria-label="unread"></span>' : view.unreadUnknown ? '<span title="Unread status unavailable" aria-label="Unread status unavailable">?</span>' : ""}</div>
-        <div class="status">${escape(status)}</div><div class="actions roundactions"><button class="pin" data-pin-action="${escape(n.id)}" aria-label="${pinned ? "unpin" : "pin"}">${pinned ? (icons.ICON_UNPIN || "") : (icons.ICON_PIN || "")}</button></div></div>`;
+        <div class="status">${escape(status)}</div>${cardActionsHTML(n, { icons, pinned, leaveLabel: d.leaveLabel?.(n.id) })}</div>`;
     }
     const desc = n.description || n.prompt || "";
-    const archived = isArchived(n.id);
     const pinned = isPinned(n.id);
     const sel = g("sel", "");
     const expanded = g("expanded", new Set());
@@ -507,12 +548,7 @@ export function createCardsFeature(deps){
       </div>` : railboxHTML(n)}
       <div class="summary" data-desc="${escape(n.id)}">${desc ? markdown(desc) : "No description yet."}</div>
       <textarea class="descbox" data-desc-input="${escape(n.id)}">${escape(desc)}</textarea>
-      <div class="actions roundactions">
-        <button class="pin" data-pin-action="${escape(n.id)}" aria-label="${pinned ? "unpin" : "pin"}">${pinned ? (icons.ICON_UNPIN || "") : (icons.ICON_PIN || "")}</button>
-        ${n.ended_at ? "" : `<button class="endthread" data-exit="${escape(n.id)}" aria-label="close thread (mark ended)">${icons.ICON_END || ""}</button>`}
-        <button class="archive" data-arch-action="${escape(n.id)}" aria-label="${archived ? "restore" : "archive"}">${archived ? (icons.ICON_RESTORE || "") : (icons.ICON_ARCHIVE || "")}</button>
-        <button class="trash" data-trash="${escape(n.id)}" aria-label="remove">${icons.ICON_TRASH || ""}</button>
-      </div>
+      ${cardActionsHTML(n, { icons, pinned, menuOpen: menuFor === n.id })}
     </div>`;
   }
 
@@ -639,7 +675,13 @@ export function createCardsFeature(deps){
     updateCardAges();
   }
 
+  /* A rebuild can drop the ⋮ the menu is anchored to; close the menu then. */
   function renderCards(){
+    renderCardsNow();
+    syncMenuToCards();
+  }
+
+  function renderCardsNow(){
     if (pinDragging) return;
     let cardTab = g("cardTab", "current");
     const nextTab = resolvePinnedTabFallback(cardTab, pinnedCount());
@@ -765,6 +807,71 @@ export function createCardsFeature(deps){
     renderCards();
   }
 
+  /* Opening a card as a tap does; the ⋮ menu's Share, Collapse and Leave use
+     it first, so those act on the chat that is actually selected. */
+  function openCard(id){
+    set("actionCard", "");
+    set("editingDesc", "");
+    if (isSharedActivityId(id)) {
+      d.sharedTab?.open?.(id);
+      return;
+    }
+    if (typeof d.selectNode === "function") d.selectNode(id);
+    if (typeof d.isDesktop === "function" ? !d.isDesktop() : false) {
+      if (typeof d.setLevel === "function") d.setLevel(1);
+    }
+  }
+
+  function menuCtx(n){
+    return { icons, archived: isArchived(n.id), canShare: !!d.canShare?.() };
+  }
+
+  function openMenu(id){
+    const n = nodeById(id);
+    const trigger = list?.querySelector?.(`[data-card-menu="${CSSRef.escape(id)}"]`);
+    const menu = popMenu.open({
+      panel: menuPanel, anchor: trigger, trigger, offset: 150,
+      className: "popmenu cardmenu", html: cardMenuHTML(n, menuCtx(n)),
+      onClick: onMenuClick, onClose: onMenuClosed,
+    });
+    menu?.querySelector?.("button")?.focus?.();
+  }
+
+  /* Runs once per dismissal (Escape, outside tap, item, teardown). A replaced
+     menu clears menuFor first, so it never reaches here. */
+  function onMenuClosed(){
+    if (!menuFor) return;
+    const id = menuFor;
+    menuFor = "";
+    set("actionCard", "");
+    invalidate();
+    renderCards();
+    const active = doc?.activeElement;
+    if (!active || active === doc.body) {
+      list?.querySelector?.(`[data-card-menu="${CSSRef.escape(id)}"]`)?.focus?.();
+    }
+  }
+
+  /* An item closes the menu, then runs the same branch the overlay button ran. */
+  function onMenuClick(ev){
+    const item = ev.target?.closest?.(CARD_MENU_ITEMS);
+    if (!item) return;
+    ev.stopPropagation?.();
+    popMenu.close();
+    onListClick({ target: item });
+  }
+
+  function onDocClick(e){
+    if (popMenu.shouldCloseForClick(e.target, { exclude: "[data-card-menu]" })) popMenu.close();
+  }
+
+  function syncMenuToCards(){
+    if (!menuFor || list?.querySelector?.(`[data-card-menu="${CSSRef.escape(menuFor)}"]`)) return;
+    menuFor = "";
+    set("actionCard", "");
+    popMenu.close();
+  }
+
   async function onListClick(e){
 	const start = e.target.closest("[data-start-first]");
 	if (start){
@@ -826,6 +933,43 @@ export function createCardsFeature(deps){
       } catch (err) {
         if (typeof d.alert === "function") d.alert(err.message);
       }
+      return;
+    }
+    const moreBtn = e.target.closest("[data-card-menu]");
+    if (moreBtn){
+      const id = moreBtn.dataset.cardMenu;
+      if (menuFor === id){ popMenu.close(); return; }
+      menuFor = "";
+      popMenu.close();
+      menuFor = id;
+      set("actionCard", id);
+      invalidate();
+      renderCards();
+      openMenu(id);
+      return;
+    }
+    const shareBtn = e.target.closest("[data-card-share]");
+    if (shareBtn){
+      const id = shareBtn.dataset.cardShare;
+      if (isSharedActivityId(id)) return;
+      openCard(id);
+      if (typeof d.shareChat === "function") d.shareChat(id);
+      return;
+    }
+    const collapseBtn = e.target.closest("[data-card-collapse]");
+    if (collapseBtn){
+      const id = collapseBtn.dataset.cardCollapse;
+      if (isSharedActivityId(id)) return;
+      openCard(id);
+      if (typeof d.foldAllFor === "function") d.foldAllFor(id);
+      return;
+    }
+    const leaveBtn = e.target.closest("[data-card-leave]");
+    if (leaveBtn){
+      const id = leaveBtn.dataset.cardLeave;
+      if (!isSharedActivityId(id)) return;
+      openCard(id);
+      if (typeof d.leaveShared === "function") d.leaveShared(id);
       return;
     }
     const pinBtn = e.target.closest("[data-pin-action]");
@@ -919,18 +1063,7 @@ export function createCardsFeature(deps){
       return;
     }
     const go = e.target.closest("[data-open]");
-    if (go){
-      set("actionCard", "");
-      set("editingDesc", "");
-      if (isSharedActivityId(go.dataset.open)) {
-        d.sharedTab?.open?.(go.dataset.open);
-        return;
-      }
-      if (typeof d.selectNode === "function") d.selectNode(go.dataset.open);
-      if (typeof d.isDesktop === "function" ? !d.isDesktop() : false) {
-        if (typeof d.setLevel === "function") d.setLevel(1);
-      }
-    }
+    if (go) openCard(go.dataset.open);
   }
 
   function onTouchStart(e){
@@ -1042,6 +1175,12 @@ export function createCardsFeature(deps){
       });
       if (typeof summaryCleanup === "function") cleanups.push(summaryCleanup);
     }
+    doc?.addEventListener?.("click", onDocClick);
+    cleanups.push(() => {
+      doc?.removeEventListener?.("click", onDocClick);
+      menuFor = "";
+      popMenu.close();
+    });
     ageTimer = setIntervalFn(() => {
       cardTimeFlip++;
       updateCardAges(true);

@@ -2356,7 +2356,7 @@ test("card menu: Archive and Restore each run one uiMutate", () => {
   assert.deepEqual(h.effects.uiMutate, [{ k: "arch", id: "n1" }]);
   assert.equal(h.menu(), null);
 
-  const restore = cardsActionHarness({ icons: MENU_ICONS, archived: ["n1"] });
+  const restore = cardsActionHarness({ icons: MENU_ICONS, archived: ["n1"], cardTab: "archived" });
   restore.clickMenu(menuItem(openMenuOn(restore, "n1"), '[data-arch-action="n1"]'));
   assert.deepEqual(restore.effects.uiMutate, [{ k: "unarch", id: "n1" }]);
 });
@@ -2504,4 +2504,22 @@ test("card menu CSS: Leave uses the bad colour, the hit area reaches 44px, focus
   assert.match(cardsCssSrc, /\.card \.actions button::after\s*\{[^}]*inset:\s*-2px/);
   assert.match(cardsCssSrc, /:has\(:focus-visible\) \.actions\s*\{[^}]*display:\s*flex/);
   assert.match(cardsCssSrc, /\.popmenu\.cardmenu\s*\{[^}]*z-index/);
+});
+
+test("card renderers: with no icon set, glyphs are empty and the default context still renders", () => {
+  assert.equal(
+    cardsModule.cardActionsHTML({ id: "n1", title: "A" }),
+    '<div class="actions roundactions"><button class="pin" data-pin-action="n1" aria-label="pin"></button><button class="more" data-card-menu="n1" aria-label="More actions for A" title="More actions" aria-haspopup="menu" aria-expanded="false"></button></div>',
+  );
+  assert.equal(
+    cardsModule.cardActionsHTML({ id: "team/x", shared: {} }),
+    '<div class="actions roundactions"><button class="pin" data-pin-action="team/x" aria-label="pin"></button><button class="leave" data-card-leave="team/x" aria-label="Leave shared chat and remove local copy" title="Leave shared chat and remove local copy"></button></div>',
+  );
+  const archived = cardsModule.cardMenuHTML({ id: "n1" }, { canShare: true, archived: true });
+  assert.doesNotMatch(archived, /<svg/);
+  assert.equal(menuRows(archived).length, 6);
+  const live = cardsModule.cardMenuHTML({ id: "n1" });
+  assert.match(live, /data-card-collapse="n1"/);
+  assert.match(live, /data-trash="n1"/);
+  assert.doesNotMatch(live, /data-card-share/);
 });
