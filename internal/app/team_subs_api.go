@@ -823,7 +823,7 @@ func (h *teamHandler) subscriptionView(subs []team.Subscription, entries []team.
 		var copyInstance string
 		if peopleReady {
 			id := team.CopyID{Server: sub.Server, Owner: sub.Owner, Chat: sub.Chat, Generation: sub.Generation}
-			copyInstance, _ = team.EnsurePeopleCopyInstance(h.dataDir, id)
+			copyInstance, _ = listSubscriptionCopyInstance(h.dataDir, id)
 		}
 		if sub.Access == "owner" {
 			order := i
@@ -1545,6 +1545,9 @@ func (h *teamHandler) saveSubscriptionState(subs []team.Subscription) error {
 	}
 	return team.SaveSubs(h.dataDir, subs)
 }
+
+// listSubscriptionCopyInstance is a seam for listing tests.
+var listSubscriptionCopyInstance = team.ListedPeopleCopyInstance
 
 // removeSubscriptionCopy is a filesystem seam for removal tests.
 var removeSubscriptionCopy = team.RemoveCopy
