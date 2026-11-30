@@ -1557,8 +1557,9 @@ function cardsActionHarness(opts = {}){
   });
   let confirmImpl = opts.confirm !== undefined ? opts.confirm : () => true;
   const docEls = opts.docEls || {};
+  if (opts.listParent) list.parentNode = dom.panel;
   const feature = createCardsFeature({
-    roots: { tabs, list, panel: dom.panel },
+    roots: { tabs, list, ...(opts.noPanel ? {} : { panel: dom.panel }) },
     requireChatIdentity: !!opts.requireChatIdentity,
     document: Object.assign(dom.doc, {
       querySelector: (sel) => docEls[sel] || null,
@@ -2250,6 +2251,13 @@ function openMenuOn(h, id){
 const menuItem = (menu, selector) => menu.querySelectorAll(selector)[0];
 const flush = () => new Promise(resolve => setTimeout(resolve, 0));
 
+/* The fake DOM keeps buttons, not cards. So: the focused ⋮ is the one of
+   card `id`, and that card's markup carries .actions-open (its overlay is up). */
+function assertFocusInOpenCard(h, id){
+  assert.equal(h.dom.doc.activeElement, h.list.querySelector(`[data-card-menu="${id}"]`), "⋮ has focus");
+  assert.match(h.list.innerHTML, new RegExp(`<div class="card [^"]*actions-open[^"]*"[^>]*id="card-${id}"`));
+}
+
 test("card actions: owner card shows exactly a pin and a ⋮, both icon-only", () => {
   const html = cardsModule.cardActionsHTML({ id: "n1", title: "Alpha" }, { icons: MENU_ICONS });
   assert.equal(html, '<div class="actions roundactions"><button class="pin" data-pin-action="n1" aria-label="pin"><svg data-i="pin"></svg></button><button class="more" data-card-menu="n1" aria-label="More actions for Alpha" title="More actions" aria-haspopup="menu" aria-expanded="false"><svg data-i="dots"></svg></button></div>');
@@ -2408,13 +2416,24 @@ test("card menu: the card disappearing on a poll closes the menu", () => {
   assert.equal(h.state.actionCard, "");
 });
 
-test("card menu: Escape closes the menu and returns focus to the re-rendered ⋮", () => {
+test("card menu: Escape closes the menu, keeps the card's overlay up, and focuses its ⋮ inside it", () => {
   const h = cardsActionHarness({ icons: MENU_ICONS });
   openMenuOn(h, "n1");
   h.keydown({ key: "Escape" });
   assert.equal(h.menu(), null);
-  assert.equal(h.state.actionCard, "");
-  assert.equal(h.dom.doc.activeElement, h.list.querySelector('[data-card-menu="n1"]'));
+  assert.equal(h.state.actionCard, "n1");
+  assert.equal(h.list.querySelector('[data-card-menu="n1"]').attrs["aria-expanded"], "false");
+  assertFocusInOpenCard(h, "n1");
+});
+
+test("card menu: Escape leaves focus where the user moved it, with the overlay still up", () => {
+  const h = cardsActionHarness({ icons: MENU_ICONS });
+  openMenuOn(h, "n1");
+  h.dom.panel.focus();
+  h.keydown({ key: "Escape" });
+  assert.equal(h.menu(), null);
+  assert.equal(h.state.actionCard, "n1");
+  assert.equal(h.dom.doc.activeElement, h.dom.panel);
 });
 
 test("card menu: a tap outside closes it, while a tap on the same ⋮ does not", () => {
@@ -2425,6 +2444,31 @@ test("card menu: a tap outside closes it, while a tap on the same ⋮ does not",
   h.docClick({ closest: () => null });
   assert.equal(h.menu(), null);
   assert.equal(h.state.actionCard, "");
+  assert.doesNotMatch(h.list.innerHTML, /actions-open/);
+});
+
+test("card menu: every item closes the menu and the card overlay, a cancelled Delete included", () => {
+  for (const sel of ['[data-card-share="n1"]', '[data-card-collapse="n1"]', '[data-exit="n1"]', '[data-arch-action="n1"]', '[data-trash="n1"]']) {
+    const h = cardsActionHarness({ icons: MENU_ICONS, confirm: () => false });
+    h.clickMenu(menuItem(openMenuOn(h, "n1"), sel));
+    assert.equal(h.menu(), null, sel);
+    assert.equal(h.state.actionCard, "", sel);
+    assert.doesNotMatch(h.list.innerHTML, /actions-open/, sel);
+  }
+});
+
+test("card menu: without a roots.panel the menu goes in the list's parent", () => {
+  const h = cardsActionHarness({ icons: MENU_ICONS, noPanel: true, listParent: true });
+  const menu = openMenuOn(h, "n1");
+  assert.equal(h.dom.panel.kids[0], menu);
+});
+
+test("card menu: with neither a panel nor a list parent the menu opens detached", () => {
+  const h = cardsActionHarness({ icons: MENU_ICONS, noPanel: true });
+  h.feature.render();
+  h.clickList(h.list.querySelector('[data-card-menu="n1"]'));
+  assert.equal(h.dom.panel.kids.length, 0);
+  assert.equal(h.state.actionCard, "n1");
 });
 
 test("card menu: the same ⋮ again closes its menu", () => {
@@ -2504,6 +2548,10 @@ test("card menu CSS: Leave uses the bad colour, the hit area reaches 44px, focus
   assert.match(cardsCssSrc, /\.card \.actions button::after\s*\{[^}]*inset:\s*-2px/);
   assert.match(cardsCssSrc, /:has\(:focus-visible\) \.actions\s*\{[^}]*display:\s*flex/);
   assert.match(cardsCssSrc, /\.popmenu\.cardmenu\s*\{[^}]*z-index/);
+});
+
+test("card menu CSS: the rules for buttons that moved into the menu are gone", () => {
+  assert.doesNotMatch(cardsCssSrc, /\.card \.actions \.(endthread|archive|trash)\b/);
 });
 
 test("card renderers: with no icon set, glyphs are empty and the default context still renders", () => {
