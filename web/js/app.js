@@ -731,8 +731,8 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, document, win
        server then reports whether the stop actually happened (external / kill
        failure both keep the agent alive). */
     const prompt = n.adopted
-      ? `End "${n.title}"? Its saved history stays readable, but this retired external integration cannot accept input. The tmux session keeps running because scimux did not start it.`
-      : `End "${n.title}"? It stays on the map with a dead-end cap, and its running session/link is stopped.`;
+      ? `Close "${n.title}"? Its saved history stays readable, but this retired external integration cannot accept input. The tmux session keeps running because scimux did not start it.`
+      : `Close "${n.title}"? It stays on the map with a dead-end cap, and its running session/link is stopped.`;
     if (!confirm(prompt)) return;
     try {
       const res = await api(`/api/nodes/${encodeURIComponent(id)}/exit`, { method: "POST" });

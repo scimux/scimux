@@ -83,10 +83,11 @@ test("ICON_FOLD is the arrows-to-line glyph (plan D1)", () => {
   assert.doesNotMatch(icon, /M7 7l5 4 5-4/, "the old chevrons remain");
 });
 
-test("the End confirm says End, for adopted and owned chats (D4 wording)", () => {
-  assert.match(appJs, /`End "\$\{n\.title\}"\? Its saved history stays readable/);
-  assert.match(appJs, /`End "\$\{n\.title\}"\? It stays on the map with a dead-end cap/);
-  assert.doesNotMatch(appJs, /Close "\$\{n\.title\}"/);
+test("the exitThread confirm keeps the base Close wording, adopted and owned (plan §6)", () => {
+  /* exitThread is shared with the wall map's End button (D4), so its confirm text is frozen. */
+  assert.match(appJs, /`Close "\$\{n\.title\}"\? Its saved history stays readable/);
+  assert.match(appJs, /`Close "\$\{n\.title\}"\? It stays on the map with a dead-end cap/);
+  assert.doesNotMatch(appJs, /`End "\$\{n\.title\}"/);
 });
 
 test("card action buttons are icon-only for an owner card and a received card", () => {
