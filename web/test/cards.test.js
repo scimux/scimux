@@ -2545,9 +2545,28 @@ test("card menu: a rebuild keeps keyboard focus on the card's ⋮", () => {
 test("card menu CSS: Leave uses the bad colour, the hit area reaches 44px, focus reveals the actions, and the menu sits above the list", () => {
   assert.match(cardsCssSrc, /\.card \.actions \.more\s*\{[^}]*color:/);
   assert.match(cardsCssSrc, /\.card \.actions \.leave\s*\{[^}]*color:\s*var\(--bad\)/);
-  assert.match(cardsCssSrc, /\.card \.actions button::after\s*\{[^}]*inset:\s*-2px/);
+  assert.match(cardsCssSrc, /\.card \.actions button::after\s*\{[^}]*inset:\s*-3px/);
   assert.match(cardsCssSrc, /:has\(:focus-visible\) \.actions\s*\{[^}]*display:\s*flex/);
   assert.match(cardsCssSrc, /\.popmenu\.cardmenu\s*\{[^}]*z-index/);
+});
+
+test("card button hit ring reaches 44px: the 40px circle less its 1px border, plus the ring's inset on each side", () => {
+  /* The ring is absolute inside the button's padding box, so its size is the
+     border-box width minus both borders, grown by |inset| on each side. */
+  const base = readFileSync(join(__dirname, "../css/base.css"), "utf8");
+  const circle = base.match(/\.roundactions\s+button\s*\{([^}]+)\}/);
+  assert.ok(circle, ".roundactions button rule must exist");
+  assert.match(base, /\*\s*\{\s*box-sizing:\s*border-box/, "width includes the border");
+  const width = Number(circle[1].match(/width:\s*(\d+(?:\.\d+)?)px/)?.[1]);
+  const border = Number(circle[1].match(/border:\s*(\d+(?:\.\d+)?)px\s+solid/)?.[1]);
+  assert.ok(Number.isFinite(width) && Number.isFinite(border), "circle width and border are px values");
+  assert.match(cardsCssSrc, /\.card \.actions button\s*\{\s*position:\s*relative/, "the ring is measured from the button");
+  const ring = cardsCssSrc.match(/\.card \.actions button::after\s*\{([^}]+)\}/);
+  assert.ok(ring, ".card .actions button::after rule must exist");
+  const inset = Number(ring[1].match(/inset:\s*(-?\d+(?:\.\d+)?)px/)?.[1]);
+  assert.ok(Number.isFinite(inset) && inset <= 0, "the ring grows outward");
+  const hit = (width - 2 * border) - 2 * inset;
+  assert.ok(hit >= 44, `hit ring is ${hit}px wide, needs at least 44px`);
 });
 
 test("card menu CSS: the rules for buttons that moved into the menu are gone", () => {
