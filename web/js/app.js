@@ -893,6 +893,7 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, document, win
     nodes: () => nodes,
     sel: () => sel,
     ownerDiscussion: guestFeature.ownerSnapshots,
+    discussionRendered: () => guestFeature.restoreEditor(),
     canPreparePrompt: guestFeature.canPreparePrompt,
     preparePrompt: (capture, source) => composerFeature.preparePrompt(discloseQuoted(capture.text, capture), {...source, role:capture.role, prov:capture.prov}),
     onLogIdentity: (id, uid) => { if (sel !== id || (localLogIdentity.node === id && localLogIdentity.uid === uid)) return; localLogIdentity = {node:id,uid}; if (ownerShareUID && uid && ownerShareUID !== uid) { ownerExpected = false; ownerPending = false; } guestFeature.localIdentityChanged(); composerFeature.contextChanged(); },

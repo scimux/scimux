@@ -5781,6 +5781,8 @@ function editHarness({ owner = false, entries = [editOwn(1)], over = {}, extra =
     panel:{penIcon:"<i>pen</i>"}, bookmarks:() => [], uiMutate() {}, openSendTo() {}, ...extra });
   return { f, model, stubs, v, server, owner,
     rebuild: (next = entries) => {
+      /* #msgs is rewritten wholesale: the chip markup of the old timeline goes with it. */
+      f.get("msgs").innerHTML = "";
       const fresh = next.map(entry => editStub(entry, guestKey(v)));
       stubs.splice(0, stubs.length, ...fresh);
       turns.list = fresh.map(stub => stub.turn);
@@ -6204,7 +6206,9 @@ editTest("an open editor is re-mounted on the rebuilt turn with its draft, caret
   assert.match(markup, /data-edit-act="save"(?! disabled)/, "Save stays enabled for a changed draft");
   assert.equal(next.field.focused, 1, "focus returns to the field, which had fallen to nothing");
   assert.deepEqual(placed, [[3, 5]], "the caret is restored");
-  /* The restored editor is the live one: its Save sends the draft. */
+  /* The restored editor is the live one: its Save sends the draft. The stub does not parse the markup the browser
+     would, so the field takes the draft that markup carries. */
+  next.field.value = "draft v2";
   editActClick(h, 0, "save");
   await h.f.feature.settled();
   assert.equal(h.model.posts.length, 1);
@@ -6248,6 +6252,7 @@ editTest("a rebuild keeps the reason an editor shows when its chat can no longer
   await editOpen(h);
   editType(h, 0, "draft v2");
   h.v.state = "ended";
+  h.f.setTime(10000);
   h.f.feature.tick();
   await h.f.feature.settled();
   const next = h.rebuild()[0];

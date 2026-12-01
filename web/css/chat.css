@@ -118,7 +118,7 @@ body.cards-open #msgs { overflow: hidden; }
 .reaction-chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 7px; min-height: 0; }
 /* The edit body keeps the bubble's layout; its "edited" label is muted text, in the bubble's own colour on owner bubbles. */
 .gtext { display: contents; }
-.edited-label { color: var(--dim); font-size: 12px; }
+.edited-label { color: var(--dim); font-size: 0.8em; }
 .turn.user .edited-label { color: inherit; }
 /* The inline editor replaces a bubble's text: it keeps the bubble's width and font, and every control is a 44 px target. */
 .message-editor { display: flex; flex-direction: column; gap: 0.4em; min-width: 0; }

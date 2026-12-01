@@ -416,7 +416,7 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
     bubbleController.clear();
     const body = turn.querySelector("[data-edit-body]");
     const files = sharedAttachmentDescriptors(entry);
-    editor = {copy:current, seq:entry.seq, turn, body, bodyHTML:body.innerHTML, original, files:Boolean(files?.length), reason:""};
+    editor = {copy:current, seq:entry.seq, turn, body, bodyHTML:body.innerHTML, original, draft:original, files:Boolean(files?.length), reason:""};
     turn.dataset.editing = "";
     body.innerHTML = editorHTML({text:original, disabled:true});
     focusAtEnd(turn.querySelector("[data-edit-field]"));
@@ -484,6 +484,8 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
      (a newline). A key the editor takes never reaches the bubble, which would otherwise open its action row. */
   function editorKeydown(event) {
     if (!editor || !event.target.closest(".message-editor")) return false;
+    /* While an input method is composing, its keys are its own: Enter finishes the composition and Escape cancels it. */
+    if (event.isComposing || event.keyCode === 229) return true;
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
@@ -501,7 +503,10 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
     if (!event.target.closest) return false;
     const act = event.target.closest("[data-edit-act]");
     /* A click in the field itself is the editor's, not the bubble's: it must not toggle the action row. */
-    if (!act) return Boolean(event.target.closest(".message-editor"));
+    if (!act) {
+      trackField(event.target);
+      return Boolean(event.target.closest(".message-editor"));
+    }
     const kind = act.dataset.editAct;
     if (kind === "cancel") cancelEditor();
     else if (kind === "save") saveEditor();
@@ -510,15 +515,31 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
   }
   /* Save follows the field as the reader types. Input in any other field of the chat is not this editor's business. */
   function editInput(event) {
-    if (!editor || event.target !== editor.turn.querySelector("[data-edit-field]")) return;
-    const state = saveState(editor.original, event.target.value, editor.reason, editor.files);
+    if (!trackField(event.target)) return;
+    const state = saveState(editor.original, editor.draft, editor.reason, editor.files);
     editor.turn.querySelector('[data-edit-act="save"]').disabled = state.disabled;
+  }
+  /* The draft and the caret of the open field, kept as the reader types or moves, so a rebuild can put them back. */
+  function trackField(target) {
+    if (!editor || target !== editor.turn.querySelector("[data-edit-field]")) return false;
+    editor.draft = target.value;
+    editor.start = target.selectionStart;
+    editor.end = target.selectionEnd;
+    return true;
+  }
+  /* Keyboard and selection changes move the caret the rebuild restores; the event target is the field or it is nothing. */
+  function editCaret(event) {
+    trackField(event.target);
+  }
+  /* Why the open editor's Save is off for its message, or "" while the message can still be edited. */
+  function editorReason(current, entry) {
+    return editableEntry(current, entry) ? "" : "This chat can no longer be edited.";
   }
   /* An open editor follows its own message. When the message can no longer be edited, Save is disabled with the reason and
      the draft stays. The editor is redrawn only when the reason changes, and the draft is carried over. */
   function syncEditor(current) {
     if (!editor || editor.copy !== current) return;
-    const reason = editableEntry(current, current.entries.get("comments/" + editor.seq)) ? "" : "This chat can no longer be edited.";
+    const reason = editorReason(current, current.entries.get("comments/" + editor.seq));
     if (reason === editor.reason) return;
     editor.reason = reason;
     const field = editor.turn.querySelector("[data-edit-field]");
@@ -531,6 +552,29 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
   /* A copy that is left or dropped takes its editor and draft with it, silently. */
   function dropEditor(copy) {
     if (editor && editor.copy === copy) editor = null;
+  }
+  /* A timeline rebuild replaces the editor's turn. The editor is put back on the turn that now shows the same comment, with its
+     draft, reason and caret. Focus returns only when it had fallen to nothing. A comment that is no longer shown ends the editor silently. */
+  function restoreEditor() {
+    if (!editor) return;
+    const {copy, seq} = editor;
+    const turn = [...doc.querySelectorAll("#msgs [data-cseq]")].find(item => item.dataset.gkey === copy.key && item.dataset.cseq === String(seq));
+    const body = turn?.querySelector("[data-edit-body]");
+    const entry = copy.entries.get("comments/" + seq);
+    if (!body || !entry) {
+      editor = null;
+      return;
+    }
+    if (turn === editor.turn) return;
+    const reason = editorReason(copy, entry);
+    const state = saveState(editor.original, editor.draft, reason, editor.files);
+    Object.assign(editor, {turn, body, bodyHTML:body.innerHTML, reason});
+    turn.dataset.editing = "";
+    body.innerHTML = editorHTML({text:editor.draft, reason:state.reason, disabled:state.disabled});
+    if (doc.activeElement && doc.activeElement !== doc.body) return;
+    const field = turn.querySelector("[data-edit-field]");
+    field.focus();
+    if (typeof editor.start === "number") field.setSelectionRange(editor.start, editor.end);
   }
   /* Remembers each record once by sequence number; reactions and edits share this memory. */
   function rememberEvents(list, events) {
@@ -1490,6 +1534,8 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
     $("guestmore").addEventListener("click", more);
     removeBubbleListeners = bubbleController.listen($("msgs"), {click:sharedClick, keydown:panelKeydown});
     $("msgs").addEventListener("input", editInput);
+    $("msgs").addEventListener("keyup", editCaret);
+    $("msgs").addEventListener("select", editCaret);
     const messages = $("msgs");
     const reactionClick = event => reactionUI.handle(event);
     const reactionHover = event => reactionUI.hover(event);
@@ -1525,6 +1571,8 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
       removeBubbleListeners();
       removeBubbleListeners = null;
       $("msgs").removeEventListener("input", editInput);
+      $("msgs").removeEventListener("keyup", editCaret);
+      $("msgs").removeEventListener("select", editCaret);
       removeReactionListeners?.();
       removeReactionListeners = null;
       $("guestremove").removeEventListener("click", removeClick);
@@ -2127,7 +2175,7 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
     if (!resolved || anchor.getAttribute?.('href') !== resolved) return null;
     return {url:anchor.href || resolved, name:file.name};
   }
-  return { tick, refresh, refreshMarkers, bind, destroy, settled, selectActivity, setOwnerShare, localIdentityChanged, ownerSnapshot, ownerSnapshots, localReviewContexts, readRetainedPeoplePending, readRetainedPeopleTextPending, retirePeopleText, canPreparePrompt, capturePromptAuthority, sharedPreview, peopleContext, sendPeople, pendingPeople, pendingPeopleText, retryPeople, finishPeople, clearPeoplePending, fencePeoplePending, refreshPeopleRecovery, refreshRetainedPeopleRecovery, jumpToSource, loaded: () => hasAnswer, hasActivity: id => activities().some(view => "team/" + guestKey(view) === id), tab: { tabHTML, activities, groups, mineUnread, mineUnknown, ownerUnread, ownerUnreadStatus, open: openActivity, selected: selectedActivity } };
+  return { tick, refresh, refreshMarkers, bind, destroy, settled, selectActivity, setOwnerShare, localIdentityChanged, ownerSnapshot, ownerSnapshots, localReviewContexts, readRetainedPeoplePending, readRetainedPeopleTextPending, retirePeopleText, canPreparePrompt, capturePromptAuthority, sharedPreview, peopleContext, sendPeople, pendingPeople, pendingPeopleText, retryPeople, finishPeople, clearPeoplePending, fencePeoplePending, refreshPeopleRecovery, refreshRetainedPeopleRecovery, restoreEditor, jumpToSource, loaded: () => hasAnswer, hasActivity: id => activities().some(view => "team/" + guestKey(view) === id), tab: { tabHTML, activities, groups, mineUnread, mineUnknown, ownerUnread, ownerUnreadStatus, open: openActivity, selected: selectedActivity } };
 }
 
 export function guestStateText(view) {
