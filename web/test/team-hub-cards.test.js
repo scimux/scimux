@@ -251,3 +251,74 @@ test('rooms are not owner groups: sharedActivityGroups leaves them out', () => {
   assert.equal(chats.includes('0000000000000000'), false);
   assert.equal(chats.includes('chat-ben'), false);
 });
+
+// G6 C1: a hub card shows its entry's name, its status line and the icon's title.
+function cardOf(html, id) {
+  const start = html.indexOf('id="card-' + id + '"');
+  const end = html.indexOf('</div></div>', html.indexOf('roundactions', start));
+  return html.slice(start, end + 12);
+}
+
+test('C1: a person card shows the person, "Direct chat" and the person icon title, not "Untitled chat"', () => {
+  const f = cardsFixture({ views: [generalSub, benSub] });
+  f.feature.render();
+  const card = cardOf(f.html(), sharedActivityId(benSub));
+  assert.doesNotMatch(card, /Untitled chat/);
+  assert.match(card, /<span class="title">Ben<\/span>/);
+  assert.match(card, /<div class="status">Direct chat<\/div>/);
+  assert.match(card, /<span class="agent-logo" title="Direct chat">/);
+});
+
+test('C1: a group card shows its title, "Group · N members" and the group icon title', () => {
+  const f = cardsFixture({ views: [generalSub, seminarSub] });
+  f.feature.render();
+  const card = cardOf(f.html(), sharedActivityId(seminarSub));
+  assert.match(card, /<span class="title">seminar<\/span>/);
+  assert.match(card, /<div class="status">Group · 2 members<\/div>/);
+  assert.match(card, /<span class="agent-logo" title="Group">/);
+});
+
+test('C1: the general room reads "Everyone on <server>"', () => {
+  const f = cardsFixture({ views: [generalSub] });
+  f.feature.render();
+  const card = cardOf(f.html(), sharedActivityId(generalSub));
+  assert.match(card, /<span class="title">general<\/span>/);
+  assert.match(card, /<div class="status">Everyone on lab<\/div>/);
+});
+
+test('C1: the chat with yourself is named "<name> (you)"', () => {
+  const selfSub = base({ chat: 'chat-self', generation: 'g3', title: '', kind: 'direct', peer: { seat: ADA, name: 'Ada' } });
+  const f = cardsFixture({ views: [generalSub, selfSub] });
+  f.feature.render();
+  const card = cardOf(f.html(), sharedActivityId(selfSub));
+  assert.match(card, /<span class="title">Ada \(you\)<\/span>/);
+  assert.match(card, /<div class="status">Direct chat<\/div>/);
+});
+
+test('C1: an ended chat reads "Ended"', () => {
+  const ended = base({ chat: 'chat-chen', generation: 'g5', title: '', kind: 'direct', state: 'ended', peer: { seat: CHEN, name: 'Chen' } });
+  const f = cardsFixture({ views: [generalSub, ended] });
+  f.feature.render();
+  const card = cardOf(f.html(), sharedActivityId(ended));
+  assert.match(card, /<div class="status">Ended<\/div>/);
+});
+
+test('C1: a high or full room says so in its status line', () => {
+  const withUsage = (used) => JSON.parse(JSON.stringify(directory).replace('"chat":"seminar-chat","title":"seminar","kind":"group","member_count":2,"joined":true', '"chat":"seminar-chat","title":"seminar","kind":"group","member_count":2,"joined":true,"usage":{"log_bytes":' + used + ',"log_max":100,"blob_bytes":0,"blob_max":100,"blobs":0,"blobs_max":10}'));
+  const high = cardsFixture({ views: [generalSub, seminarSub], dirInput: withUsage(96) });
+  high.feature.render();
+  assert.match(cardOf(high.html(), sharedActivityId(seminarSub)), /<div class="status">Group · 2 members · 96 % full<\/div>/);
+  const full = cardsFixture({ views: [generalSub, seminarSub], dirInput: withUsage(100) });
+  full.feature.render();
+  assert.match(cardOf(full.html(), sharedActivityId(seminarSub)), /<div class="status">Group · 2 members · Full<\/div>/);
+});
+
+test('C1: an ordinary shared card keeps its own title and status', () => {
+  const ordinary = base({ owner: BEN, owner_name: 'Ben', chat: 'ben-chat', generation: 'x1', title: 'Ben chat', access: 'write' });
+  const f = cardsFixture({ views: [generalSub, ordinary] });
+  f.feature.render();
+  const card = cardOf(f.html(), sharedActivityId(ordinary));
+  assert.match(card, /<span class="title">Ben chat<\/span>/);
+  assert.match(card, /<div class="status">Can comment<\/div>/);
+  assert.match(card, /<span class="agent-logo" title="Shared activity">/);
+});

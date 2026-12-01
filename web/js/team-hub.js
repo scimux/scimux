@@ -224,3 +224,10 @@ export function roomActions(view) {
   }
   return { rename: false, leave: null };
 }
+
+// hubStatusText is the status line of a hub card: what the entry is, its
+// members or its server, and the limit words when the room is high or full
+// (G6, C1). G6 red stub.
+export function hubStatusText(section, entry) {
+  return "";
+}
