@@ -3109,7 +3109,8 @@ async function recipientLeave(mode,ownerSeat,readerSeat) {
   let failedDelete=0;
   const deleteRoute=url=>url.pathname==='/api/team/subscriptions/'+key;
   await page.route(deleteRoute,route=>{if(route.request().method()==='DELETE'){failedDelete++;return route.abort('failed');}return route.continue();});
-  page.once('dialog',dialog=>dialog.accept());await leaveFromCard(page,key);if(mode==='phone')await open(page,'team/'+key);await page.locator('#guestnote').getByText('That did not work. Try again.').waitFor({timeout:30000});
+  /* On phone the card's Leave already opens the chat (D6), so no extra open() here. */
+  page.once('dialog',dialog=>dialog.accept());await leaveFromCard(page,key);await page.locator('#guestnote').getByText('That did not work. Try again.').waitFor({timeout:30000});
   assertID('leave-error-retains-copy-'+mode,failedDelete===1&&await button.isEnabled()&&(await readerSeat.api('/api/team/subscriptions')).subscriptions.some(x=>x.chat===share.uid));
   await page.unroute(deleteRoute);
   page.once('dialog',dialog=>dialog.accept());await leaveFromCard(page,key);
