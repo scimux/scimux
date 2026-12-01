@@ -931,17 +931,25 @@ async function stage2ParticipantDisclosure(mode,s) {
   assertID('disclosure-local-override-escaped-'+mode,await reader.evaluate(()=>window.__disclosureXSS===undefined)&&await reader.locator('#msgs img[src="x"]').count()===0);
   const names=await serverNames();
   const views={owner:owner,reader:reader,observer:observer};
-  const rosterOf=async(page,n,emoji)=>{
-    const chip=msg(page,n).locator('[data-reaction="'+emoji+'"]');await chip.scrollIntoViewIfNeeded();
-    if(mode==='phone'){const probe=await tapProbe(chip,'.reaction-chip','reaction chip');await page.touchscreen.tap(probe.x,probe.y);}else await chip.click();
-    const panel=msg(page,n).locator('.reaction-disclosure:not(.reaction-hover)');await panel.waitFor({state:'visible',timeout:10000});
-    const items=await panel.locator('li').allInnerTexts();
-    await page.keyboard.press('Escape');await panel.waitFor({state:'detached',timeout:10000});
-    return items;
-  };
+  /* A timeline re-render can detach the chip mid-gesture (long owner timelines in the complete run); retry the whole gesture then. */
+  const rosterOf=async(page,n,emoji)=>until(async()=>{
+    try {
+      const chip=msg(page,n).locator('[data-reaction="'+emoji+'"]');await chip.scrollIntoViewIfNeeded({timeout:10000});
+      if(mode==='phone'){const probe=await tapProbe(chip,'.reaction-chip','reaction chip');await page.touchscreen.tap(probe.x,probe.y);}else await chip.click();
+      const panel=msg(page,n).locator('.reaction-disclosure:not(.reaction-hover)');await panel.waitFor({state:'visible',timeout:10000});
+      const items=await panel.locator('li').allInnerTexts();
+      await page.keyboard.press('Escape');await panel.waitFor({state:'detached',timeout:10000});
+      return items;
+    } catch(e) {
+      if(!/not attached to the DOM|detached/i.test(String(e&&e.message)))throw e;
+      await page.keyboard.press('Escape').catch(()=>{});return null;
+    }
+  },30000,'reaction roster '+emoji);
   // Three views, names accurate: the reader sees the local override for the observer and their own participation as You.
   assertID('disclosure-owner-view-names-'+mode,JSON.stringify(await rosterOf(owner,seq,'thumbs_up'))===JSON.stringify(['You'])&&JSON.stringify(await rosterOf(owner,seq,'heart'))===JSON.stringify([nameOf(names,readerSeat.self)]));
-  assertID('disclosure-reader-view-names-'+mode,JSON.stringify(await rosterOf(reader,seq,'thumbs_up'))===JSON.stringify([nameOf(names,ownerSeat.self)])&&JSON.stringify(await rosterOf(reader,seq,'heart'))===JSON.stringify(['You']));
+  /* The reader shows its own local name for a person when it has one; the complete run's conversationTrace renames the owner there. */
+  const readerNameOf=async seat=>((await readerSeat.api('/api/ui')).people||{})[key.split('/')[0]+'/'+seat]||nameOf(names,seat);
+  assertID('disclosure-reader-view-names-'+mode,JSON.stringify(await rosterOf(reader,seq,'thumbs_up'))===JSON.stringify([await readerNameOf(ownerSeat.self)])&&JSON.stringify(await rosterOf(reader,seq,'heart'))===JSON.stringify(['You']));
   assertID('disclosure-reader-local-override-'+mode,JSON.stringify(await rosterOf(reader,ownerSeq,'celebration'))===JSON.stringify([LOCAL]));
   assertID('disclosure-observer-own-message-names-'+mode,JSON.stringify(await rosterOf(observer,seq,'thumbs_up'))===JSON.stringify([nameOf(names,ownerSeat.self)])&&JSON.stringify(await rosterOf(observer,seq,'heart'))===JSON.stringify([nameOf(names,readerSeat.self)]));
   assertID('disclosure-observer-own-reaction-you-'+mode,JSON.stringify(await rosterOf(observer,ownerSeq,'celebration'))===JSON.stringify(['You']));
