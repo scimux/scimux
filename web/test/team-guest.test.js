@@ -5533,14 +5533,14 @@ test("cancelling a lane leave deletes nothing", async () => {
    checked on a turn stub that records every write the sync makes to a rendered bubble. */
 const editRecord = (seq, target, text, author = "ben", at = "t" + seq) => ({v:1, t:"edit", seq, key:"e/" + String(seq).padStart(16, "0"), target, text, at, author, mine:false});
 const editsAnswer = (entries, next, edits = [], more = false) => ({...commentsAnswer(entries, next, more), edits});
-function editTurnStub(cseq, gkey, extra = {}) {
+function editTurnStub(cseq, gkey, extra = {}, bodyDataset = {}) {
   const writes = {body:[], label:[], structure:[]};
-  const body = {dataset:{}, set innerHTML(value) { writes.body.push(value); }, get innerHTML() { return ""; }};
+  const body = {dataset:bodyDataset, set innerHTML(value) { writes.body.push(value); }, get innerHTML() { return ""; }};
   const label = {set innerHTML(value) { writes.label.push(value); }, get innerHTML() { return writes.label.at(-1) ?? ""; }};
   const bubble = {insertAdjacentHTML() { writes.structure.push("bubble-insert"); }, remove() { writes.structure.push("bubble-remove"); }};
   const control = {dataset:{}, remove() { writes.structure.push("control-remove"); }};
   const parts = {"[data-edit-body]":body, "[data-edit-label]":label, "[data-reaction-chips]":{innerHTML:""}, "[data-reaction-entry]":control, ".bubble":bubble};
-  return {writes, dataset:{cseq:String(cseq), gkey, ...extra}, querySelector: selector => parts[selector] ?? null,
+  return {writes, body, dataset:{cseq:String(cseq), gkey, ...extra}, querySelector: selector => parts[selector] ?? null,
     insertAdjacentHTML() { writes.structure.push("turn-insert"); }, remove() { writes.structure.push("turn-remove"); }};
 }
 
@@ -5561,7 +5561,7 @@ test("a People edit in the same page renders the current text, and a later page 
   assert.deepEqual(stub.writes.body, []);
   f.setTime(5000); f.feature.tick(); await f.feature.settled();
   assert.equal(polls, 2);
-  assert.deepEqual(stub.writes.body, ["draft v3"], "the latest valid edit replaces the text in the rendered node");
+  assert.deepEqual(stub.writes.body, ["<p>draft v3</p>"], "the latest valid edit replaces the text in the rendered node");
   assert.equal(stub.writes.label.at(-1), '<span class="edited-label" title="Edited t3">edited</span>');
   assert.deepEqual(stub.writes.structure, [], "the turn, its bubble, its controls and its chips keep their nodes");
   f.feature.destroy();
@@ -5588,7 +5588,7 @@ test("a turn whose editor is open is not touched by an incoming edit", async () 
       : editsAnswer([], 4, [editRecord(3, 1, "draft v2"), editRecord(4, 2, "draft v2b")]), undefined, {reactionTurns:[editing, idle]});
   f.feature.tick(); await f.feature.settled(); f.open(); await f.feature.settled();
   f.setTime(5000); f.feature.tick(); await f.feature.settled();
-  assert.deepEqual(idle.writes.body, ["draft v2b"], "an idle turn takes the edit");
+  assert.deepEqual(idle.writes.body, ["<p>draft v2b</p>"], "an idle turn takes the edit");
   assert.deepEqual(editing.writes, {body:[], label:[], structure:[]}, "an open editor's turn is left exactly as it was");
   f.feature.destroy();
 });
@@ -5622,6 +5622,18 @@ test("the edited label and the edit body are styled, with the label in the bubbl
   assert.match(css, /\.gtext\s*\{[^}]*display:\s*contents/);
   assert.match(css, /\.edited-label\s*\{[^}]*color:\s*var\(--dim\)/);
   assert.match(css, /\.turn\.user \.edited-label\s*\{[^}]*color:\s*inherit/);
+});
+
+test("an edit that no longer applies restores the original text of a rendered bubble", async () => {
+  const view = {...base, access:"write", comments_last:1, people_copy_instance:undefined};
+  const key = guestKey(view), stub = editTurnStub(1, key, {}, {editShown:"draft v2"});
+  const f = nativeViewFixture(async path => path === "/api/team/subscriptions" ? list([view], [{id:"s", delivery:"ok"}]) : readAnswer([], 0, false, view),
+    async () => editsAnswer([{seq:1, anchor:0, author:"ben", mine:false, text:"draft v1", at:"t1"}], 1), undefined, {reactionTurns:[stub]});
+  f.feature.tick(); await f.feature.settled(); f.open(); await f.feature.settled();
+  assert.deepEqual(stub.writes.body, ["<p>draft v1</p>"]);
+  assert.equal(stub.body.dataset.editShown, undefined, "the rendered edit marker is removed with the edit");
+  assert.deepEqual(stub.writes.structure, []);
+  f.feature.destroy();
 });
 
 test("an owner copy collects People edits, exposes their display state and changes its render when an edit arrives", async () => {
