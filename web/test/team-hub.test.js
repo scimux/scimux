@@ -459,3 +459,23 @@ test('C1: hubStatusText says what an entry is, with the limit words when high or
   assert.equal(hubStatusText(section, { kind: 'group', ended: false, memberCount: 2, usage: roomUsage({ log_bytes: 100, log_max: 100 }) }), 'Group · 2 members · Full');
   assert.equal(hubStatusText(section, { kind: 'group', ended: false, memberCount: 2, usage: roomUsage({ log_bytes: 80, log_max: 100 }) }), 'Group · 2 members', 'near is not shown in the status line');
 });
+
+// G6b (review-G6 B1, B2, B5): the compact entry's icon is sized like a card's
+// (the agent-logo class), counts are singular at one, and the server (+) is the
+// Activities plus button's round style.
+test('G6b B1: a compact entry carries the agent-logo class for its icon', () => {
+  const [btn] = buttons(hubEntryHTML({ kind: 'group', id: 'journal-chat', label: 'journal-club', joined: false, memberCount: 5, activityId: null }, { icons: ICONS }));
+  assert.match(btn.inner, /<span class="agent-logo">/);
+});
+
+test('G6b B2: one member is singular, several are plural, in the status and the join label', () => {
+  assert.equal(hubStatusText({ serverName: 'lab' }, { kind: 'group', ended: false, memberCount: 1, usage: roomUsage() }), 'Group · 1 member');
+  assert.equal(hubStatusText({ serverName: 'lab' }, { kind: 'group', ended: false, memberCount: 2, usage: roomUsage() }), 'Group · 2 members');
+  const [btn] = buttons(hubEntryHTML({ kind: 'group', id: 'journal-chat', label: 'journal-club', joined: false, memberCount: 1, activityId: null }, { icons: ICONS }));
+  assert.equal(attr(btn.attrs, 'aria-label'), 'Join journal-club, 1 member');
+});
+
+test('G6b B5: the server (+) carries the Activities plus class', () => {
+  const [, plus] = buttons(hubHeaderHTML({ key: 'server/' + SRV, server: SRV, serverName: 'lab', label: 'Server · lab', offline: false, unread: false, unreadUnknown: false, rooms: [], people: [] }, false, { icons: ICONS }));
+  assert.match(plus.attrs, /class="plus hub-new"/);
+});

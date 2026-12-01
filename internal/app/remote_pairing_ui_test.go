@@ -308,3 +308,36 @@ func TestSharedChatUsesUnifiedPanel(t *testing.T) {
 		t.Error("web/js/app.js does not wire guest random bytes")
 	}
 }
+
+// TestRoomSheetMarkup pins the room sheet's order and labels (G6b, review-G6 B4):
+// Cancel leads as the secondary button, the primary button trails, and the field
+// has a visible label.
+func TestRoomSheetMarkup(t *testing.T) {
+	html := readWebFile(t, "web/index.html")
+	start := strings.Index(html, `id="roomsheet"`)
+	end := strings.Index(html, `id="sharesheet"`)
+	if start < 0 || end < start {
+		t.Fatal("the room sheet is missing from the page")
+	}
+	sheet := html[start:end]
+	cancel := strings.Index(sheet, `id="roomsheetcancel"`)
+	primary := strings.Index(sheet, `id="roomsheetprimary"`)
+	if cancel < 0 || primary < cancel {
+		t.Error("Cancel must lead, and the primary button must trail it")
+	}
+	if !strings.Contains(sheet, `class="cta secondary" id="roomsheetcancel"`) {
+		t.Error("Cancel must be the secondary button")
+	}
+	if !strings.Contains(sheet, `class="cta" id="roomsheetprimary"`) {
+		t.Error("the primary button must keep the cta class")
+	}
+	if !strings.Contains(sheet, `<label for="roomsheettitle">Group name</label>`) {
+		t.Error("the field needs a visible label")
+	}
+	if strings.Contains(sheet, `class="sr-only" for="roomsheettitle"`) {
+		t.Error("the field label must not be hidden")
+	}
+	if !strings.Contains(sheet, `placeholder="`) {
+		t.Error("the field needs a placeholder")
+	}
+}

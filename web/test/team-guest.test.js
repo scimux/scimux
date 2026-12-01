@@ -5737,7 +5737,7 @@ test('G6: the status line shows the limit text when the room is high, and the sh
   const plain = roomView({ usage: { log_bytes: 10, log_max: 100, blob_bytes: 0, blob_max: 100, blobs: 0, blobs_max: 10 } });
   const g = roomFixture(async () => roomAnswer([plain]));
   await openRoom(g, plain);
-  assert.equal(g.get('gueststate').textContent, 'Can comment');
+  assert.equal(g.get('gueststate').textContent, '', 'a room below the limit shows no status line (B3)');
 });
 
 test('G6: the composer is off when the room is full, and on again when a later list shows it below full', async () => {
@@ -6159,4 +6159,62 @@ test('G6: room panel edge cases cover unnamed rooms, missing peers, undated rena
   click(c, 'roomsheetcancel');
   c.feature.roomSheetInput();
   assert.equal(c.get('roomsheetprimary').disabled, true, 'no sheet, nothing to create');
+});
+
+// G6b (review-G6 B3, B4, B6): the room panel shows no sharing disclosure, its
+// status line is the limit line only, a limit line at high or full is a warning,
+// and the sheet shows no error until the user types and submits on Enter.
+test('G6b B3: a room has no sharing disclosure in the header', async () => {
+  const v = roomView({});
+  const f = roomFixture(async () => roomAnswer([v]));
+  await openRoom(f, v);
+  assert.equal(f.get('chathead').children.length, 0, 'no sharing disclosure is added to the chat header');
+});
+
+test('G6b B6: the limit line is a warning at high and full only', async () => {
+  for (const [used, warn] of [[10, false], [85, false], [96, true], [100, true]]) {
+    const v = roomView({ usage: { log_bytes: used, log_max: 100, blob_bytes: 0, blob_max: 100, blobs: 0, blobs_max: 10 } });
+    const f = roomFixture(async () => roomAnswer([v]));
+    await openRoom(f, v);
+    assert.equal(((f.get('gueststate').className) || '').includes('warn'), warn, 'usage ' + used);
+  }
+});
+
+test('G6b B4: the sheet shows no error before the user types, and Enter submits a valid title', async () => {
+  const v = roomView({});
+  let makes = 0;
+  const api = async (path, opts) => {
+    if (path === '/api/team/subscriptions') return roomAnswer([v]);
+    if (opts && opts.method === 'POST') { makes++; return roomView({ chat: 'n', generation: 'n1', title: 'Journal' }); }
+  };
+  const f = roomFixture(api);
+  await openRoom(f, v);
+  f.feature.tab.hubNew(RS);
+  assert.equal(f.get('roomsheetnote').textContent, '', 'no error on an untouched field');
+  assert.equal(f.get('roomsheetprimary').disabled, true);
+  f.get('roomsheettitle').value = '';
+  f.get('roomsheettitle').listeners.get('input')();
+  assert.equal(f.get('roomsheetnote').textContent, 'Use 1–80 characters', 'the error shows after typing');
+  f.get('roomsheettitle').value = 'Journal';
+  f.get('roomsheettitle').listeners.get('input')();
+  assert.equal(f.get('roomsheetnote').textContent, '');
+  f.get('roomsheettitle').listeners.get('keydown')({ key: 'Enter' });
+  await f.feature.settled();
+  assert.equal(makes, 1, 'Enter submits a valid title');
+});
+
+test('G6b B4: Enter does nothing while the title is invalid', async () => {
+  const v = roomView({});
+  let makes = 0;
+  const api = async (path, opts) => {
+    if (path === '/api/team/subscriptions') return roomAnswer([v]);
+    if (opts && opts.method === 'POST') makes++;
+  };
+  const f = roomFixture(api);
+  await openRoom(f, v);
+  f.feature.tab.hubNew(RS);
+  f.get('roomsheettitle').value = '';
+  f.get('roomsheettitle').listeners.get('keydown')({ key: 'Enter' });
+  await f.feature.settled();
+  assert.equal(makes, 0);
 });
