@@ -27,6 +27,28 @@ func bindReactionCopyInstance(r *http.Request, op *peopleCopyOperation, instance
 	return nil
 }
 
+// readPeopleAnnotationTarget resolves the earlier comment that a reaction or
+// edit record annotates. Records of other kinds, and annotations whose target
+// is not a comment at a lower sequence, return ok=false. Only a failed target
+// read is an error.
+func readPeopleAnnotationTarget(dataDir string, id team.CopyID, record team.MirrorRecord) (string, team.MirrorRecord, bool, error) {
+	var body struct {
+		Type   string  `json:"t"`
+		Target *uint64 `json:"target"`
+	}
+	if json.Unmarshal(record.Body, &body) != nil || (body.Type != "reaction" && body.Type != "edit") || body.Target == nil || *body.Target == 0 || *body.Target >= record.Seq {
+		return "", team.MirrorRecord{}, false, nil
+	}
+	targets, _, err := readReactionCopy(dataDir, id, team.CommentsLog, *body.Target-1, 1, 4<<20)
+	if err != nil {
+		return "", team.MirrorRecord{}, false, err
+	}
+	if len(targets) != 1 || targets[0].Seq != *body.Target {
+		return "", team.MirrorRecord{}, false, nil
+	}
+	return body.Type, targets[0], true, nil
+}
+
 type reactionPageResponse struct {
 	Events       []team.ReactionEvent `json:"events"`
 	CopyInstance string               `json:"copy_instance"`

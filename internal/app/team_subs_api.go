@@ -1681,6 +1681,7 @@ func (h *teamHandler) removeSubscription(w http.ResponseWriter, r *http.Request,
 type commentReadResponse struct {
 	Entries   []map[string]any     `json:"entries"`
 	Reactions []team.ReactionEvent `json:"reactions"`
+	Edits     []team.EditEvent     `json:"edits"`
 	Names     map[string]string    `json:"names"`
 	Last      uint64               `json:"last"`
 	Next      uint64               `json:"next"`
@@ -1693,28 +1694,28 @@ func (h *teamHandler) answerComments(w http.ResponseWriter, r *http.Request, id 
 		writeTeamError(w, http.StatusInternalServerError, "identity_unavailable")
 		return
 	}
-	out := commentReadResponse{Entries: []map[string]any{}, Reactions: []team.ReactionEvent{}, Last: last, Next: after}
+	out := commentReadResponse{Entries: []map[string]any{}, Reactions: []team.ReactionEvent{}, Edits: []team.EditEvent{}, Last: last, Next: after}
 	if out.Next > last {
 		out.Next = last
 	}
 	textBytes := 0
 	for _, record := range records {
-		var reactionBody struct {
-			Target *uint64 `json:"target"`
+		kind, target, found, readErr := readPeopleAnnotationTarget(h.dataDir, id, record)
+		if readErr != nil {
+			writeTeamError(w, http.StatusInternalServerError, "copy_damaged")
+			return
 		}
-		var kind struct {
-			Type string `json:"t"`
-		}
-		if json.Unmarshal(record.Body, &kind) == nil && kind.Type == "reaction" && json.Unmarshal(record.Body, &reactionBody) == nil && reactionBody.Target != nil && *reactionBody.Target > 0 && *reactionBody.Target < record.Seq {
-			targets, _, readErr := team.ReadCopy(h.dataDir, id, team.CommentsLog, *reactionBody.Target-1, 1, 4<<20)
-			if readErr != nil {
-				writeTeamError(w, http.StatusInternalServerError, "copy_damaged")
-				return
-			}
-			if len(targets) == 1 && targets[0].Seq == *reactionBody.Target {
-				if event, valid := team.ParseReactionEvent(record, targets[0]); valid {
+		if found {
+			switch kind {
+			case "reaction":
+				if event, valid := team.ParseReactionEvent(record, target); valid {
 					event.Mine = event.Author == string(inst)
 					out.Reactions = append(out.Reactions, event)
+				}
+			case "edit":
+				if event, valid := team.ParseEditEvent(record, target); valid {
+					event.Mine = event.Author == string(inst)
+					out.Edits = append(out.Edits, event)
 				}
 			}
 		}
