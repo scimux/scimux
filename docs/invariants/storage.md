@@ -112,7 +112,7 @@ Claude lifecycle changes also require `docs/invariants/claude-hooks.md`.
   The current text is the latest valid edit by sequence number. Every original
   and earlier edit stays in the log and in each member's copy; no record is
   rewritten and no history UI is built. Edits are never comment entries, are
-  never forwarded to an agent, and do not change prompts already sent, forks or
+  never forwarded to an agent automatically, and do not change prompts already sent, forks or
   bookmarks created earlier. Reference captures of a file comment take the
   current text. Edits are unread-neutral and do not advance `/seen`, as
   reactions are, and they stay readable offline.
