@@ -865,7 +865,21 @@ async function tapProbe(locator,selector,label,options={}) {
   if(!probe.inTimeline||!probe.receives)throw Error(label+' is not tappable: '+JSON.stringify(probe));
   return probe;
 }
+/* A re-render of a long timeline (the owner's chat in the complete run) can close the open picker before the tap.
+   Only the steps before the emoji tap are retried; the tap itself, the write, happens exactly once. */
 async function chooseReactionFor(page,message,mode,emoji) {
+  for(let attempt=1;;attempt++){
+    const ready=await reactionChoiceReady(page,message,mode,emoji).catch(e=>{
+      if(attempt<3&&/not attached to the DOM|detached|reaction choice not visible/i.test(String(e&&e.message)))return null;
+      throw e;
+    });
+    if(!ready){await page.keyboard.press('Escape').catch(()=>{});continue;}
+    const {choice,choiceProbe,baseline}=ready;
+    if(mode==='phone')await page.touchscreen.tap(choiceProbe.x,choiceProbe.y);else await choice.click();
+    return {scrollBefore:baseline.top,fromEnd:baseline.fromEnd};
+  }
+}
+async function reactionChoiceReady(page,message,mode,emoji) {
   const trigger=message.locator('[data-reaction-open]');
   if(mode==='phone'){
     // Tapping a bubble toggles its selection, and the trigger is visible only while it is selected.
@@ -880,14 +894,14 @@ async function chooseReactionFor(page,message,mode,emoji) {
   await trigger.evaluate(el=>el.scrollIntoView({block:'center',inline:'nearest'}));
   const triggerProbe=await tapProbe(trigger,'[data-reaction-open]','reaction trigger');
   if(mode==='phone')await page.touchscreen.tap(triggerProbe.x,triggerProbe.y);else await trigger.click();
-  const choice=message.locator('[data-reaction-choice="'+emoji+'"]');await choice.waitFor({state:'visible',timeout:10000});
+  const choice=message.locator('[data-reaction-choice="'+emoji+'"]');
+  await choice.waitFor({state:'visible',timeout:10000}).catch(()=>{throw Error('reaction choice not visible');});
   // The choice keeps its existing reveal. The baseline comes after all intentional reveal scrolling and
   // immediately before the emoji gesture, so later comparisons measure only what the reaction itself did.
-  await choice.scrollIntoViewIfNeeded();
+  await choice.scrollIntoViewIfNeeded({timeout:10000});
   const choiceProbe=await tapProbe(choice,'[data-reaction-choice]','reaction choice');
   const baseline=await page.locator('#msgs').evaluate(el=>({top:el.scrollTop,fromEnd:el.scrollHeight-el.scrollTop-el.clientHeight}));
-  if(mode==='phone')await page.touchscreen.tap(choiceProbe.x,choiceProbe.y);else await choice.click();
-  return {scrollBefore:baseline.top,fromEnd:baseline.fromEnd};
+  return {choice,choiceProbe,baseline};
 }
 async function openTimeline(page,id,mode) {
   if(mode==='phone'&&await page.locator('#chatback').isVisible())await page.locator('#chatback').click();
