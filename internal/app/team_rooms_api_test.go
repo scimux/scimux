@@ -356,3 +356,67 @@ func TestRefusedServerEndsItsRoomsAndDropsNothingSilently(t *testing.T) {
 		t.Fatalf("the room ends, it is not dropped: %+v", sub)
 	}
 }
+
+// TestNeedsSeatsIgnoresRoomsButNotOrdinaryChannels: a room subscription never
+// asks for owner names; an ordinary channel from a seat still does (G2).
+func TestNeedsSeatsIgnoresRoomsButNotOrdinaryChannels(t *testing.T) {
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	room := team.Subscription{Server: teamServerID, Owner: teamServerID, Chat: roomChat, Access: "write"}
+	ordinary := team.Subscription{Server: teamServerID, Owner: subOwner, Chat: subChat, Access: "read"}
+	owned := team.Subscription{Server: teamServerID, Owner: teamServerID, Chat: subChat, Access: "owner"}
+	if needsSeats([]team.Subscription{room}, teamServerID, subAsk{}, now) {
+		t.Fatal("a room asks for owner names")
+	}
+	if !needsSeats([]team.Subscription{room, ordinary}, teamServerID, subAsk{}, now) {
+		t.Fatal("an ordinary channel from a seat still asks for names")
+	}
+	if needsSeats([]team.Subscription{owned}, teamServerID, subAsk{}, now) {
+		t.Fatal("an owned channel never asks for names")
+	}
+}
+
+// baseSubscription and baseSubsFile are the base seat's persisted types, copied
+// from 3b2db83 (internal/team/subs.go). A strict decode proves that a file
+// written with room subscriptions adds no field the base does not know (§2.5).
+type baseSubscription struct {
+	Server        string          `json:"server"`
+	Owner         string          `json:"owner"`
+	Chat          string          `json:"chat"`
+	Generation    string          `json:"generation"`
+	ServerName    string          `json:"server_name"`
+	OwnerName     string          `json:"owner_name"`
+	Title         string          `json:"title"`
+	Access        string          `json:"access"`
+	State         string          `json:"state"`
+	MirrorLast    uint64          `json:"mirror_last"`
+	SeenMirror    uint64          `json:"seen_mirror"`
+	CommentsLast  uint64          `json:"comments_last"`
+	SeenComments  uint64          `json:"seen_comments"`
+	FirstSeen     string          `json:"first_seen"`
+	OwnerFrontier json.RawMessage `json:"owner_frontier,omitempty"`
+}
+
+type baseSubsFile struct {
+	V             int                `json:"v"`
+	Subscriptions []baseSubscription `json:"subscriptions"`
+}
+
+func TestRoomSubscriptionsDecodeWithTheBaseStruct(t *testing.T) {
+	script := roomsScript(roomChannel(roomChat, "Synthetic room", "group", member(subOwner, "write"), `{"log_bytes":1,"log_max":2,"blob_bytes":0,"blob_max":2,"blobs":0,"blobs_max":1}`, subOwner, 0))
+	h, dir, _ := subSurface(t, script)
+	holdClock(t, h)
+	readSubList(t, h)
+	raw, err := os.ReadFile(filepath.Join(dir, team.SubsFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dec := json.NewDecoder(strings.NewReader(string(raw)))
+	dec.DisallowUnknownFields()
+	var file baseSubsFile
+	if err := dec.Decode(&file); err != nil {
+		t.Fatalf("the base struct refuses the file: %v: %s", err, raw)
+	}
+	if len(file.Subscriptions) == 0 || file.Subscriptions[0].Chat != roomChat {
+		t.Fatalf("the room is not in the file: %s", raw)
+	}
+}

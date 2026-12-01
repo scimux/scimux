@@ -25,6 +25,8 @@ const (
 	subListCap    = 4096
 	subAskWindow  = 10 * time.Second
 	subSeatsEvery = 10 * time.Minute
+	// subDirEvery is the clock of the rooms directory's roster read (G2).
+	subDirEvery = time.Minute
 )
 
 // subAsk is one server's refresh clock in this process.
@@ -41,6 +43,15 @@ type subAsk struct {
 	peopleBinding string
 	peopleStarted time.Time
 	peopleProbe   uint64
+	// Rooms (G2): the last hello's capability, the room objects of the last
+	// channels answer, the last GET /v1/rooms answer and its roster.
+	rooms      bool
+	roomList   map[subKey]team.Channel
+	dirRooms   []team.RoomEntry
+	dirCapable []string
+	dirStale   bool
+	dirSeats   []team.Seat
+	dirRoster  time.Time
 }
 
 type subOutcome struct {
@@ -51,6 +62,14 @@ type subOutcome struct {
 	err         error
 	peopleFiles string
 	peopleProbe uint64
+	// helloOK is set once the hello matched the server; rooms is its
+	// capability. roomsAsked is set when GET /v1/rooms was sent, and
+	// rooms holds its answer only when it was answered (roomsOK).
+	helloOK    bool
+	rooms      bool
+	roomsAsked bool
+	roomsOK    bool
+	roomsAns   team.RoomsAnswer
 }
 
 type seatOutcome struct {
@@ -85,6 +104,44 @@ type subscriptionView struct {
 	LocalFrontier      *team.OwnerFrontier `json:"local_frontier,omitempty"`
 	PeopleCopyInstance string              `json:"people_copy_instance,omitempty"`
 	Lane               *sharedLane         `json:"lane,omitempty"`
+	// Room fields (G2), set only for a room; see applyRoomFieldsLocked.
+	Kind          string          `json:"kind,omitempty"`
+	Members       []roomMember    `json:"members,omitempty"`
+	Usage         *team.RoomUsage `json:"usage,omitempty"`
+	RenamedBy     string          `json:"renamed_by,omitempty"`
+	RenamedByName string          `json:"renamed_by_name,omitempty"`
+	RenamedAt     string          `json:"renamed_at,omitempty"`
+}
+
+// roomMember is one member of a room, named from the server's roster cache.
+type roomMember struct {
+	Seat   string `json:"seat"`
+	Name   string `json:"name"`
+	Access string `json:"access"`
+}
+
+// directoryRoom and directoryEntry are the rooms directory (G2, plan §2.3).
+type directoryRoom struct {
+	Chat        string          `json:"chat"`
+	Title       string          `json:"title"`
+	Kind        string          `json:"kind"`
+	MemberCount int             `json:"member_count"`
+	Joined      bool            `json:"joined"`
+	Usage       *team.RoomUsage `json:"usage,omitempty"`
+}
+
+type directorySeat struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+type directoryEntry struct {
+	Server       string          `json:"server"`
+	Self         string          `json:"self"`
+	Rooms        []directoryRoom `json:"rooms"`
+	Seats        []directorySeat `json:"seats"`
+	CapableSeats []string        `json:"capable_seats,omitempty"`
+	Stale        bool            `json:"stale,omitempty"`
 }
 
 type sharedLane struct {
@@ -117,6 +174,7 @@ type subListResponse struct {
 	Servers           []subscriptionServerView      `json:"servers"`
 	Truncated         bool                          `json:"truncated"`
 	PeopleAttachments *peopleAttachmentCapabilities `json:"people_attachments,omitempty"`
+	Directory         []directoryEntry              `json:"directory,omitempty"`
 }
 
 // serveSubscriptions handles /api/team/subscriptions and paths below it.
@@ -305,7 +363,7 @@ func (h *teamHandler) attachLanes(r *http.Request, view *subListResponse) {
 	entries, _ := h.readServers()
 	for i := range view.Subscriptions {
 		sub := &view.Subscriptions[i]
-		if !strings.HasPrefix(sub.Title, "Shared lane · ") {
+		if !strings.HasPrefix(sub.Title, "Shared lane · ") || sub.Owner == sub.Server {
 			continue
 		}
 		id := team.CopyID{Server: sub.Server, Owner: sub.Owner, Chat: sub.Chat, Generation: sub.Generation}
@@ -431,7 +489,8 @@ func (h *teamHandler) askChannels(ctx context.Context, entry team.Entry) subOutc
 		out.delivery = "changed"
 		return out
 	}
-	channels, err := h.client.Channels(ctx, entry.URL, entry.Token, true)
+	out.helloOK, out.rooms = true, hello.Rooms
+	channels, err := h.client.ChannelsRooms(ctx, entry.URL, entry.Token, true, hello.Rooms)
 	if err != nil {
 		out.err = err
 		switch {
@@ -451,6 +510,13 @@ func (h *teamHandler) askChannels(ctx context.Context, entry team.Entry) subOutc
 		out.peopleFiles = "unsupported"
 	}
 	out.channels = channels
+	if hello.Rooms {
+		// A failure here keeps the channels and marks the directory stale;
+		// it does not change delivery.
+		out.roomsAsked = true
+		answer, err := h.client.Rooms(ctx, entry.URL, entry.Token)
+		out.roomsOK, out.roomsAns = err == nil, answer
+	}
 	return out
 }
 
@@ -493,6 +559,8 @@ func (h *teamHandler) planSeats(inst string, outcomes []subOutcome, now time.Tim
 			continue
 		}
 		h.subAsks[outcome.entry.ID] = bindRoster(h.subAsks[outcome.entry.ID], outcome.entry)
+		// The capability is known before the directory clock is read (G2).
+		rememberRooms(h.subAsks, outcome, now)
 		newUnnamed := false
 		for _, sub := range subs {
 			if sub.Server == outcome.entry.ID && sub.OwnerName == "" && !known[team.CopyID{Server: sub.Server, Owner: sub.Owner, Chat: sub.Chat, Generation: sub.Generation}] {
@@ -500,8 +568,17 @@ func (h *teamHandler) planSeats(inst string, outcomes []subOutcome, now time.Tim
 				break
 			}
 		}
-		if newUnnamed || needsSeats(subs, outcome.entry.ID, h.subAsks[outcome.entry.ID], now) {
-			h.rememberSeats(outcome.entry.ID, now)
+		ask := h.subAsks[outcome.entry.ID]
+		ownerDue := newUnnamed || needsSeats(subs, outcome.entry.ID, ask, now)
+		dirDue := ask.rooms && (ask.dirRoster.IsZero() || now.Sub(ask.dirRoster) >= subDirEvery)
+		if ownerDue {
+			ask.seats = now
+		}
+		if dirDue {
+			ask.dirRoster = now
+		}
+		if ownerDue || dirDue {
+			h.subAsks[outcome.entry.ID] = ask
 			due = append(due, outcome.entry)
 		}
 	}
@@ -539,6 +616,7 @@ func (h *teamHandler) commitSubs(inst string, outcomes []subOutcome, seats []sea
 			continue
 		}
 		h.remember(outcome.entry.ID, outcome.delivery)
+		rememberRooms(h.subAsks, outcome, now)
 		ask := h.subAsks[outcome.entry.ID]
 		if (outcome.peopleProbe != 0 && outcome.peopleProbe > ask.peopleProbe) || (outcome.peopleProbe == 0 && !outcome.started.Before(ask.peopleStarted)) {
 			ask.peopleFiles = outcome.peopleFiles
@@ -567,6 +645,9 @@ func (h *teamHandler) commitSubs(inst string, outcomes []subOutcome, seats []sea
 		if seat.err != nil {
 			continue
 		}
+		ask := h.subAsks[seat.id]
+		ask.dirSeats = seat.seats
+		h.subAsks[seat.id] = ask
 		if applySeatNames(subs, seat.id, seat.seats) {
 			changed = true
 		}
@@ -584,7 +665,40 @@ func (h *teamHandler) commitSubs(inst string, outcomes []subOutcome, seats []sea
 	for _, entry := range entries {
 		truncated = truncated || h.subAsks[entry.ID].truncated
 	}
-	return h.subscriptionView(subs, entries, truncated), nil
+	view := h.subscriptionView(subs, entries, truncated)
+	view.Directory = h.directoryLocked(inst, entries)
+	return view, nil
+}
+
+// rememberRooms keeps the rooms of one answered server in memory (G2). A
+// hello that did not match leaves everything as it was; so does an offline
+// server, whose last directory stays. The caller holds h.mu.
+func rememberRooms(asks map[string]subAsk, outcome subOutcome, now time.Time) {
+	if !outcome.helloOK {
+		return
+	}
+	ask := asks[outcome.entry.ID]
+	ask.rooms = outcome.rooms
+	if !outcome.rooms {
+		ask.roomList, ask.dirRooms, ask.dirCapable, ask.dirStale = nil, nil, nil, false
+		asks[outcome.entry.ID] = ask
+		return
+	}
+	if outcome.delivery == "ok" {
+		ask.roomList = map[subKey]team.Channel{}
+		for _, channel := range outcome.channels {
+			if channel.Kind != "" {
+				ask.roomList[subKey{owner: channel.Owner, chat: channel.Chat, gen: channel.Generation}] = channel
+			}
+		}
+	}
+	if outcome.roomsAsked && outcome.delivery == "ok" {
+		ask.dirStale = !outcome.roomsOK
+		if outcome.roomsOK {
+			ask.dirRooms, ask.dirCapable = outcome.roomsAns.Rooms, outcome.roomsAns.CapableSeats
+		}
+	}
+	asks[outcome.entry.ID] = ask
 }
 
 func (h *teamHandler) loadSubState() ([]team.Entry, []team.Subscription, error) {
@@ -624,10 +738,8 @@ func needsSeats(subs []team.Subscription, server string, ask subAsk, now time.Ti
 		return false
 	}
 	for _, sub := range subs {
-		if sub.Server == server {
-			if sub.Access != "owner" {
-				return true
-			}
+		if sub.Server == server && sub.Access != "owner" && team.KindOf(server, sub.Owner, sub.Chat) == "" {
+			return true
 		}
 	}
 	return false
@@ -719,6 +831,10 @@ func applyChannels(subs []team.Subscription, outcome subOutcome, inst string, no
 					changed = true
 				}
 			}
+			if channel.Owner == id && subs[idx].OwnerName != outcome.entry.Name {
+				subs[idx].OwnerName = outcome.entry.Name
+				changed = true
+			}
 			continue
 		}
 		if len(subs) >= subListCap {
@@ -734,6 +850,9 @@ func applyChannels(subs []team.Subscription, outcome subOutcome, inst string, no
 		}
 		if channel.Access == "owner" {
 			ownerName = outcome.entry.SeatName
+		}
+		if channel.Owner == id {
+			ownerName = outcome.entry.Name
 		}
 		subs = append(subs, team.Subscription{
 			Server: id, Owner: channel.Owner, Chat: channel.Chat, Generation: channel.Generation,
@@ -819,6 +938,8 @@ func (h *teamHandler) subscriptionView(subs []team.Subscription, entries []team.
 	peopleReady := h.peopleCapabilitiesReady
 	views := make([]subscriptionView, 0, len(subs))
 	for i, sub := range subs {
+		var room subscriptionView
+		h.applyRoomFieldsLocked(&room, sub)
 		var localOrder *int
 		var copyInstance string
 		if peopleReady {
@@ -834,6 +955,7 @@ func (h *teamHandler) subscriptionView(subs []team.Subscription, entries []team.
 			Chat: sub.Chat, Generation: sub.Generation, Title: sub.Title, Access: sub.Access, State: sub.State,
 			MirrorLast: sub.MirrorLast, SeenMirror: sub.SeenMirror, CommentsLast: sub.CommentsLast, SeenComments: sub.SeenComments, Unread: subUnread(sub),
 			FirstSeen: sub.FirstSeen, LocalNode: h.localOwnerNode(sub), LocalOrder: localOrder, LocalFrontier: h.localOwnerFrontier(sub), PeopleCopyInstance: copyInstance,
+			Kind: room.Kind, Members: room.Members, Usage: room.Usage, RenamedBy: room.RenamedBy, RenamedByName: room.RenamedByName, RenamedAt: room.RenamedAt,
 		})
 	}
 	sort.Slice(views, func(i, j int) bool { return subLess(views[i], views[j]) })
@@ -856,6 +978,49 @@ func (h *teamHandler) subscriptionView(subs []team.Subscription, entries []team.
 		result.PeopleAttachments = &peopleAttachmentCapabilities{Version: 1, MaxFileBytes: 4194304, MaxFiles: 16, MaxTotalBytes: 16777216}
 	}
 	return result
+}
+
+// applyRoomFieldsLocked sets the room fields of a view from the last listing.
+// An ordinary channel has none. The caller holds h.mu.
+func (h *teamHandler) applyRoomFieldsLocked(view *subscriptionView, sub team.Subscription) {
+	view.Kind = team.KindOf(sub.Server, sub.Owner, sub.Chat)
+	if view.Kind == "" {
+		return
+	}
+	ask := h.subAsks[sub.Server]
+	channel, ok := ask.roomList[subKey{owner: sub.Owner, chat: sub.Chat, gen: sub.Generation}]
+	if !ok {
+		return
+	}
+	for _, member := range channel.Members {
+		view.Members = append(view.Members, roomMember{Seat: member.Seat, Name: ask.names[member.Seat], Access: member.Access})
+	}
+	view.Usage = channel.Usage
+	view.RenamedBy = channel.RenamedBy
+	view.RenamedByName = ask.names[channel.RenamedBy]
+	view.RenamedAt = channel.RenamedAt
+}
+
+// directoryLocked is the rooms directory: one entry per joined server whose
+// last hello had the rooms capability, in the order of the server list. The
+// caller holds h.mu.
+func (h *teamHandler) directoryLocked(inst string, entries []team.Entry) []directoryEntry {
+	var out []directoryEntry
+	for _, entry := range entries {
+		ask := h.subAsks[entry.ID]
+		if !ask.rooms {
+			continue
+		}
+		dir := directoryEntry{Server: entry.ID, Self: inst, Rooms: []directoryRoom{}, Seats: []directorySeat{}, CapableSeats: ask.dirCapable, Stale: ask.dirStale}
+		for _, room := range ask.dirRooms {
+			dir.Rooms = append(dir.Rooms, directoryRoom{Chat: room.Chat, Title: room.Title, Kind: room.Kind, MemberCount: room.MemberCount, Joined: room.Joined, Usage: room.Usage})
+		}
+		for _, seat := range ask.dirSeats {
+			dir.Seats = append(dir.Seats, directorySeat{ID: seat.ID, Name: seat.Name})
+		}
+		out = append(out, dir)
+	}
+	return out
 }
 
 // localOwnerNode verifies a retained mapping against the current log identity.
@@ -1104,7 +1269,9 @@ func (h *teamHandler) readSubscriptionLog(w http.ResponseWriter, r *http.Request
 	delivery := "ok"
 	stopped := false
 	full := false
-	if sub.State == "live" && joined {
+	// A room's mirror is never fetched: its copy answers (G2, protocol §10).
+	roomMirror := !comments && team.KindOf(id.Server, id.Owner, id.Chat) != ""
+	if sub.State == "live" && joined && !roomMirror {
 		err = h.confirmed(r.Context(), server)
 		if err == nil {
 			for pageNo := 0; pageNo < 8; pageNo++ {
@@ -1227,6 +1394,9 @@ func (h *teamHandler) readSubscriptionLog(w http.ResponseWriter, r *http.Request
 	if h.peopleCapabilitiesReady {
 		out.View.PeopleCopyInstance, _ = team.ReadPeopleCopyInstance(h.dataDir, id)
 	}
+	h.mu.Lock()
+	h.applyRoomFieldsLocked(&out.View.subscriptionView, sub)
+	h.mu.Unlock()
 	out.View.Delivery = delivery
 	out.Last = last
 	out.Entries = []map[string]any{}
