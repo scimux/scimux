@@ -227,7 +227,14 @@ export function roomActions(view) {
 
 // hubStatusText is the status line of a hub card: what the entry is, its
 // members or its server, and the limit words when the room is high or full
-// (G6, C1). G6 red stub.
+// (G6, C1).
 export function hubStatusText(section, entry) {
-  return "";
+  let text;
+  if (entry.ended) text = "Ended";
+  else if (entry.kind === "direct") text = "Direct chat";
+  else if (entry.kind === "general") text = "Everyone on " + section.serverName;
+  else text = "Group · " + entry.memberCount + " members";
+  if (entry.usage && entry.usage.level === "high") text += " · " + entry.usage.percent + " % full";
+  if (entry.usage && entry.usage.level === "full") text += " · Full";
+  return text;
 }
