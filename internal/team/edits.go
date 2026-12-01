@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
-	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -44,11 +43,11 @@ func ParseEditEvent(record, target MirrorRecord) (EditEvent, bool) {
 	var body editBody
 	dec := json.NewDecoder(bytes.NewReader(record.Body))
 	dec.DisallowUnknownFields()
-	if dec.Decode(&body) != nil || body.Version == nil || *body.Version != 1 || body.Type == nil || *body.Type != "edit" || body.Target == nil || *body.Target != target.Seq || body.Text == nil || duplicateField(record.Body) {
+	if dec.Decode(&body) != nil || body.Version == nil || *body.Version != 1 || body.Type == nil || *body.Type != "edit" || body.Target == nil || *body.Target != target.Seq || body.Text == nil {
 		return EditEvent{}, false
 	}
 	var extra json.RawMessage
-	if dec.Decode(&extra) != io.EOF || loneSurrogate(record.Body) {
+	if dec.Decode(&extra) != io.EOF {
 		return EditEvent{}, false
 	}
 	text := *body.Text
@@ -89,63 +88,4 @@ func peopleCommentHasFiles(raw []byte) bool {
 	var body peopleCommentBody
 	_ = json.Unmarshal(raw, &body)
 	return len(body.Attachments) > 0
-}
-
-// duplicateField reports whether a top-level JSON object repeats a field
-// name. encoding/json keeps the last value without error, so the raw object
-// is scanned. It runs only after the body has decoded as an object.
-func duplicateField(raw []byte) bool {
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	_, _ = dec.Token() // opening brace
-	seen := make(map[string]bool)
-	for dec.More() {
-		token, _ := dec.Token()
-		name, _ := token.(string)
-		if seen[name] {
-			return true
-		}
-		seen[name] = true
-		var skip json.RawMessage
-		_ = dec.Decode(&skip)
-	}
-	return false
-}
-
-// loneSurrogate reports whether a string escape in raw is an unpaired UTF-16
-// surrogate. encoding/json replaces such escapes with U+FFFD, which would
-// hide invalid text, so the escapes are checked in the raw body.
-func loneSurrogate(raw []byte) bool {
-	for i := 0; i+6 <= len(raw); i++ {
-		if raw[i] != '\\' {
-			continue
-		}
-		if raw[i+1] == '\\' {
-			i++
-			continue
-		}
-		if raw[i+1] != 'u' {
-			continue
-		}
-		unit := hex4(raw[i+2 : i+6])
-		switch {
-		case unit >= 0xdc00 && unit <= 0xdfff:
-			return true
-		case unit >= 0xd800 && unit <= 0xdbff:
-			if len(raw) < i+12 || raw[i+6] != '\\' || raw[i+7] != 'u' {
-				return true
-			}
-			if low := hex4(raw[i+8 : i+12]); low < 0xdc00 || low > 0xdfff {
-				return true
-			}
-			i += 11
-		}
-	}
-	return false
-}
-
-// hex4 decodes four hex digits. Callers pass only bytes of a body that
-// already decoded as JSON, so every \u escape has four valid digits.
-func hex4(digits []byte) uint16 {
-	value, _ := strconv.ParseUint(string(digits), 16, 16)
-	return uint16(value)
 }
