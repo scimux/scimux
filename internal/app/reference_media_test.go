@@ -567,3 +567,64 @@ func TestReferenceMediaErrorStatusMapping(t *testing.T) {
 		}
 	}
 }
+
+func TestReferenceMediaTeamCaptureUsesCurrentEditedText(t *testing.T) {
+	script := &subScript{channelsBody: channelsOf(guestChannel(subOwner, subChat, "Synthetic chat", subGen, "write", 0))}
+	srv := httptest.NewServer(script)
+	defer srv.Close()
+	h, dir := testTeamSurface(t, clientFor(srv))
+	joinLab(t, dir, teamServerID, srv.URL)
+	readSubList(t, h)
+	a := newTestApp(t, &fakeTmux{})
+	a.teamHandler = h
+	id := team.CopyID{Server: teamServerID, Owner: subOwner, Chat: subChat, Generation: subGen}
+	var raster bytes.Buffer
+	if err := png.Encode(&raster, image.NewRGBA(image.Rect(0, 0, 1, 1))); err != nil {
+		t.Fatal(err)
+	}
+	data := raster.Bytes()
+	sum := sha256.Sum256(data)
+	hash := hex.EncodeToString(sum[:])
+	fileComment := func(seq uint64, text, stageID string) team.MirrorRecord {
+		body, _ := json.Marshal(map[string]any{"v": 1, "t": "comment", "text": text + "\n" + peopleAttachmentNotice, "content_text": text, "anchor": 0, "people_attachments_version": 1, "people_attachments": []peopleAttachmentDescriptor{{ID: stageID, SHA256: hash, Name: "synthetic.png", MIME: "image/png", Size: int64(len(data))}}})
+		return team.MirrorRecord{Seq: seq, Key: fmt.Sprintf("c/%016x", seq), Author: subOwner, At: "2026-01-01T00:00:00.000Z", Body: body}
+	}
+	for seq, stageID := range map[uint64]string{1: "0123456789abcdef", 2: "fedcba9876543210"} {
+		stage := team.PeopleStage{ID: stageID, Hash: hash, Name: "synthetic.png", MIME: "image/png", ConfigHash: strings.Repeat("a", 64), Data: data}
+		if err := team.SavePeoplePublished(dir, id, seq, stage); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows := []team.MirrorRecord{
+		fileComment(1, "draft v1", "0123456789abcdef"),
+		fileComment(2, "second", "fedcba9876543210"),
+		editRecord(3, subOwner, 1, "draft v2"),
+		editRecord(4, subOwner, 1, "draft v3"),
+		editRecord(5, strings.Repeat("b", 32), 1, "hijack"),
+	}
+	if err := team.AppendCopy(dir, id, team.CommentsLog, rows); err != nil {
+		t.Fatal(err)
+	}
+	capture := func(seq uint64, stageID string) string {
+		t.Helper()
+		source := map[string]any{"team": map[string]any{"server": id.Server, "owner": id.Owner, "chat": id.Chat, "generation": id.Generation, "log": "comments", "seq": seq, "attachment_ids": []string{stageID}}}
+		raw, _ := json.Marshal(map[string]any{"source": source})
+		response := postReferenceCapture(t, a, string(raw))
+		if response.Code != http.StatusOK {
+			t.Fatalf("capture %d: %d %s", seq, response.Code, response.Body.String())
+		}
+		var out struct {
+			Text string `json:"text"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out.Text
+	}
+	if got := capture(1, "0123456789abcdef"); got != "draft v3" {
+		t.Fatalf("edited comment captured %q, want the latest valid edit", got)
+	}
+	if got := capture(2, "fedcba9876543210"); got != "second" {
+		t.Fatalf("unedited comment captured %q, want its original text", got)
+	}
+}
