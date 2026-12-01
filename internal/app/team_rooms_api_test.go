@@ -191,7 +191,7 @@ func TestDirectoryListsTheRoomsOfACapableServer(t *testing.T) {
 	if len(d.Rooms) != 2 || d.Rooms[0].Kind != "general" || d.Rooms[1].Kind != "group" || d.Rooms[1].MemberCount != 1 || !d.Rooms[1].Joined {
 		t.Fatalf("rooms %+v", d.Rooms)
 	}
-	if len(d.CapableSeats) != 1 || d.CapableSeats[0] != subOwner {
+	if d.CapableSeats == nil || len(*d.CapableSeats) != 1 || (*d.CapableSeats)[0] != subOwner {
 		t.Fatalf("capable seats %v", d.CapableSeats)
 	}
 	if len(d.Seats) != 2 || d.Seats[0] != (subSeat{ID: subOwnerB, Name: "Ben"}) || d.Seats[1] != (subSeat{ID: subOwner, Name: "Ada"}) {
@@ -199,6 +199,37 @@ func TestDirectoryListsTheRoomsOfACapableServer(t *testing.T) {
 	}
 	if d.Stale {
 		t.Fatal("a directory that was just answered is not stale")
+	}
+}
+
+// D2 (G9a, review-G8): an answer with no capable seats is an empty list, which
+// the page reads as "every other seat needs to update". A directory that has no
+// answer yet has no capable_seats at all, so the page shows no hint.
+func TestDirectoryKeepsAnEmptyCapableListApartFromAbsent(t *testing.T) {
+	script := roomsScript(roomChannel(roomChat, "Synthetic room", "group", member(subOwner, "write"), "", "", 0))
+	script.roomsBody = roomsAnswer()
+	h, _, _ := subSurface(t, script)
+	holdClock(t, h)
+	list, _ := readSubList(t, h)
+	if len(list.Directory) != 1 {
+		t.Fatalf("directory %+v", list.Directory)
+	}
+	if d := list.Directory[0]; d.CapableSeats == nil || len(*d.CapableSeats) != 0 {
+		t.Fatalf("an answer with no capable seats is an empty list, not absent: %v", d.CapableSeats)
+	}
+}
+
+func TestDirectoryWithNoAnswerHasNoCapableList(t *testing.T) {
+	script := roomsScript(roomChannel(roomChat, "Synthetic room", "group", member(subOwner, "write"), "", "", 0))
+	script.roomsStatus = http.StatusInternalServerError
+	h, _, _ := subSurface(t, script)
+	holdClock(t, h)
+	list, _ := readSubList(t, h)
+	if len(list.Directory) != 1 || !list.Directory[0].Stale {
+		t.Fatalf("the directory is stale: %+v", list.Directory)
+	}
+	if list.Directory[0].CapableSeats != nil {
+		t.Fatalf("a directory with no answer has no capable_seats: %v", *list.Directory[0].CapableSeats)
 	}
 }
 

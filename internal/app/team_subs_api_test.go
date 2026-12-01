@@ -321,7 +321,7 @@ type subDirectory struct {
 	Self         string       `json:"self"`
 	Rooms        []subDirRoom `json:"rooms"`
 	Seats        []subSeat    `json:"seats"`
-	CapableSeats []string     `json:"capable_seats,omitempty"`
+	CapableSeats *[]string    `json:"capable_seats,omitempty"`
 	Stale        bool         `json:"stale,omitempty"`
 }
 
