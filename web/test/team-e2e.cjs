@@ -501,13 +501,13 @@ async function stage1Unread(mode,ownerSeat,readerSeat) {
   let release,ready,released=false;const held=new Promise(resolve=>release=resolve),requested=new Promise(resolve=>ready=resolve);heldReleases.add(release);
   await owner.route('**/api/team/subscriptions/'+ownerKey+'/comments',async route=>{try{const response=await route.fetch();ready();await held;if(!owner.isClosed())await route.fulfill({response});}catch(e){if(!released&&!shutting&&!owner.isClosed())throw e;}});
   try {
-    await owner.locator('#prompt').fill('Own pending '+mode);await owner.locator('#sendbtn').click();
-    await Promise.race([requested,delay(20000).then(()=>{throw Error('own comment not posted');})]);
-    if(mode==='phone')await owner.locator('#chatback').click();await open(owner,ownerSeat.node.id);if(mode==='phone')await owner.locator('#chatback').click();
     const classified=owner.waitForResponse(async response=>{
       if(!response.url().includes('/api/team/subscriptions/'+ownerKey+'/comments?after=0')||response.status()!==200)return false;
       try{return (await response.json()).entries.some(entry=>entry.mine===true&&entry.text==='Own pending '+mode);}catch{return false;}
-    },{timeout:40000});
+    },{timeout:90000});classified.catch(()=>{});
+    await owner.locator('#prompt').fill('Own pending '+mode);await owner.locator('#sendbtn').click();
+    await Promise.race([requested,delay(20000).then(()=>{throw Error('own comment not posted');})]);
+    if(mode==='phone')await owner.locator('#chatback').click();await open(owner,ownerSeat.node.id);if(mode==='phone')await owner.locator('#chatback').click();
     released=true;release();heldReleases.delete(release);await owner.unrouteAll({behavior:'wait'});
     await until(async()=>{const v=(await ownerSeat.api('/api/team/subscriptions')).subscriptions.find(x=>x.chat===third.share.uid&&x.access==='owner');return v?.comments_last===1&&v.seen_comments===0;},40000,'own publication without read advance');
     await classified;
@@ -1142,11 +1142,13 @@ async function messageEdits(mode,s) {
 
   // The peer and the reader see the new text and the label; the owner, on their own chat, sees it too.
   await go(peer,receivedB);await until(()=>seenEdit(bySeq(peer,seq),changed),40000,'peer sees the edit');
-  await go(reader,receivedR);await until(()=>seenEdit(bySeq(reader,seq),changed),40000,'reader sees the edit');
+  /* In the complete default run the read-only seat is the legacy client: it knows no edit records and keeps the original (checked below). */
+  const readerIsLegacy=Boolean(legacyScimux&&R.binary===legacyScimux);
+  await go(reader,receivedR);if(!readerIsLegacy)await until(()=>seenEdit(bySeq(reader,seq),changed),40000,'reader sees the edit');
   await until(()=>seenEdit(bySeq(owner,seq),changed),40000,'owner sees the edit');
 
   // The peer and the reader have no edit control on A's message; their rows still open (positive control).
-  for(const [name,page] of [['peer',peer],['reader',reader]]){
+  for(const [name,page] of readerIsLegacy?[['peer',peer]]:[['peer',peer],['reader',reader]]){
     await selectTurn(page,seq);const row=page.locator('#msgs [data-gactions]');await row.waitFor({state:'visible',timeout:10000});
     assertID('edit-row-no-control-'+name+'-'+mode,(await row.locator('[data-gact]').count())>0&&(await row.locator('[data-gact=edit]').count())===0);
   }
@@ -1197,7 +1199,13 @@ async function messageEdits(mode,s) {
   assertID('edit-unread-card-present-'+mode,(await card.count())===1);
   assertID('edit-does-not-unread-card-'+mode,(await card.locator('.activity-unread').count())===0&&(await ownerSub())?.unread===false);
   assertID('edit-author-writes-once-'+mode,gates.author.bodies.length===1&&gates.peer.bodies.length===1);
-  manifest['message-edits-'+mode]={seq,peerSeq,ownSeq,writes:{author:gates.author.bodies.length,peer:gates.peer.bodies.length}};
+  if(readerIsLegacy){
+    /* The peer's later message proves the legacy copy synced past A's edit record. */
+    await reader.locator('#msgs .gmsg').filter({hasText:peerText}).first().waitFor({timeout:40000});
+    const legacyTurn=bySeq(reader,seq),legacyText=await legacyTurn.innerText();
+    assertID('edit-legacy-reader-keeps-original-'+mode,legacyText.includes(original)&&!legacyText.includes(changed)&&(await labelOf(legacyTurn))===null);
+  }
+  manifest['message-edits-'+mode]={seq,peerSeq,ownSeq,readerIsLegacy,writes:{author:gates.author.bodies.length,peer:gates.peer.bodies.length}};
   await screenshot(reader,'message-edit-reader-'+mode+'.png');
 }
 async function stage2InstantReactions(mode,s) {
@@ -3972,7 +3980,7 @@ async function run() {
  for(const mode of ['desktop','phone'])await runCompletedCase(()=>heldChatLoading(mode,a));
  for(const mode of ['desktop','phone'])await runCompletedCase(()=>receivedOfflineRetry(mode,a,r));
  for(const mode of ['desktop','phone']){await runCompletedCase(()=>stage1Scanner(mode,a,r));await runCompletedCase(()=>stage1Unread(mode,a,r));await runCompletedCase(()=>stage1OwnerFiles(mode,a,r));}
- for(const mode of ['desktop','phone'])await runCompletedCase(()=>stage2SharedActions(mode,a,b,r));
+ for(const mode of ['desktop','phone'])await runCompletedCase(()=>stage2SharedActions(mode,a,b,r,observer));
  for(const mode of ['desktop','phone'])await runCompletedCase(()=>peopleFiles(mode,a,r));
  for(const mode of ['desktop','phone'])await runCompletedCase(()=>peopleUncertainRetry(mode,a,r));
  for(const mode of ['desktop','phone'])await runCompletedCase(()=>peopleStageCompetition(mode,a,r));
