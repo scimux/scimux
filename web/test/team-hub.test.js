@@ -150,7 +150,7 @@ test('header: two sibling buttons, fold with aria-expanded and data-activity-gro
   assert.equal(attr(open[1].attrs, 'data-hub-new'), SRV);
   assert.equal(attr(open[1].attrs, 'aria-label'), 'New group on lab');
   assert.equal(attr(open[1].attrs, 'title'), 'New group on lab');
-  assert.match(open[1].attrs, /class="hub-new"/);
+  assert.match(open[1].attrs, /class="plus hub-new"/);
   assert.equal(open[1].attrs.includes('disabled'), false);
   assert.match(open[1].inner, /data-icon="plus"/);
 });
@@ -226,7 +226,7 @@ test('entry: hostile labels are escaped in text and in the aria label', () => {
   const html = hubEntryHTML(hostile, { icons: ICONS });
   assert.equal(html.includes('<b '), false);
   assert.match(html, /&lt;b onclick=&quot;x&quot;&gt;&quot;q&quot;/);
-  assert.match(html, /aria-label="Join &lt;b onclick=&quot;x&quot;&gt;&quot;q&quot;, 1 members"/);
+  assert.match(html, /aria-label="Join &lt;b onclick=&quot;x&quot;&gt;&quot;q&quot;, 1 member"/);
 });
 
 test('validRoomTitle: each error word in the server order, and a valid title', () => {

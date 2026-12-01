@@ -427,7 +427,7 @@ function nativeViewFixture(api, commentsApi = async () => ({ entries: [], names:
   const docListeners = new Map();
   const doc = { activeElement: null, querySelector: selector => elements.get(selector) || null,
     addEventListener(type,listener) { docListeners.set(type,listener); }, removeEventListener(type) { docListeners.delete(type); } };
-  const ids = ["cardlist", "cardtabs", "chattitle", "chatmission", "gueststate", "msgs", "guestmore", "guestnote", "guestremove", "roomrename", "roomsheet", "roomsheettitle", "roomsheetnote", "roomsheetprimary", "roomsheetcancel", "chatmembers", "chatdetails"];
+  const ids = ["cardlist", "cardtabs", "chattitle", "chatmission", "gueststate", "msgs", "guestmore", "guestnote", "guestremove", "roomrename", "roomsheet", "roomsheet_title", "roomsheettitle", "roomsheetnote", "roomsheetprimary", "roomsheetcancel", "chatmembers", "chatdetails"];
   if (!extra.omitChatHead) ids.push("chathead");
   for (const id of ids) {
     const listeners = new Map();
