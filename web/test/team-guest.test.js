@@ -6220,8 +6220,9 @@ test('G6b B4: Enter does nothing while the title is invalid', async () => {
 });
 
 // G7 pins (else-less if arms the branch gate cannot see).
-// The false arm of the list's reset of roomFullByPost: a list that still shows the
-// room full keeps the composer closed, and a later list below full reopens it.
+// Each list resets roomFullByPost (G9a D4: an unconditional reset). A list that still
+// shows the room full keeps the composer closed through the level, and a later list
+// below full reopens it.
 test('G7 pin: a list that still shows the room full keeps the composer closed, and one below full reopens it', async () => {
   const v = roomView({});
   const full = { log_bytes: 100, log_max: 100, blob_bytes: 0, blob_max: 100, blobs: 0, blobs_max: 10 };

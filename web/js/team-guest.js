@@ -658,7 +658,7 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
           clearDisclosure();
           panel.removed();
         } else {
-          if (roomUsage(listed.usage).level !== "full") open.roomFullByPost = false;
+          open.roomFullByPost = false;
           open.view = listed;
           header(listed);
         }
