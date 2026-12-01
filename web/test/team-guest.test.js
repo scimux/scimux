@@ -6129,3 +6129,31 @@ test('G6: the sheet sends nothing with no sheet open or an invalid title', async
   await f.feature.settled();
   assert.equal(writes, 0);
 });
+
+// G6: the room panel's edge cases: a direct chat whose server is not in the
+// directory, a direct chat with no peer, an unnamed group at the limit, a rename
+// with no date, and a sheet opened or checked with no directory entry.
+test('G6: room panel edge cases cover unnamed rooms, missing peers, undated renames and sheets without a directory', async () => {
+  const dm = roomView({ chat: 'chat-x', generation: 'x1', title: '', kind: 'direct', peer: { seat: RBEN, name: 'Ben' } });
+  const a = roomFixture(async () => roomAnswer([dm], []));
+  await openRoom(a, dm);
+  assert.equal(a.get('chattitle').textContent, 'Ben');
+
+  const nopeer = roomView({ chat: 'chat-np', generation: 'x2', title: '', kind: 'direct' });
+  const b = roomFixture(async () => roomAnswer([nopeer]));
+  await openRoom(b, nopeer);
+  assert.equal(b.get('chattitle').textContent, 'Someone');
+
+  const unnamed = roomView({ title: '', usage: { log_bytes: 96, log_max: 100, blob_bytes: 0, blob_max: 100, blobs: 0, blobs_max: 10 }, renamed_by: RBEN, renamed_by_name: 'Ben' });
+  const c = roomFixture(async () => roomAnswer([unnamed]));
+  await openRoom(c, unnamed);
+  assert.equal(c.get('chattitle').textContent, 'Untitled chat');
+  assert.equal(c.get('gueststate').textContent, 'Untitled chat is 96 % full (messages) — ask the server operator');
+  assert.match(c.get('chatmembers').innerHTML, /Renamed by Ben<\/li>/);
+  click(c, 'roomrename');
+  assert.equal(c.get('roomsheettitle').value, '');
+  c.feature.tab.hubNew('dddddddddddddddddddddddddddddddd');
+  assert.equal(c.sheets.at(-1), '#roomsheet');
+  c.feature.roomSheetInput();
+  assert.equal(c.get('roomsheetprimary').disabled, true);
+});
