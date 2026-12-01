@@ -803,9 +803,9 @@ async function stage2SharedActions(mode,ownerSeat,otherSeat,readerSeat,observerS
    either continues to the real local server, is held until the test decides, or
    is answered synthetically (403 read_only or an aborted connection). A synthetic
    answer replaces only the browser request, never the relay record. */
-async function gateReactionWrites(page) {
+async function gateReactionWrites(page,pattern='**/reactions?*') {
   const gate={plan:{hold:false,outcome:'continue'},bodies:[],held:null,arrived:null};
-  await page.route('**/reactions?*',async route=>{
+  await page.route(pattern,async route=>{
     try {
       if(route.request().method()!=='POST')return await route.fallback();
       gate.bodies.push(route.request().postData());
@@ -1063,6 +1063,140 @@ async function stage2ParticipantDisclosure(mode,s) {
   manifest['disclosure-'+mode]={seq:'synthetic-target',ownerSeq:'synthetic-owner-comment',participants:Object.keys(names).length};
 }
 
+/* People message edits (G7). Real composer, action-row and editor input on desktop and phone; API reads only confirm
+   what each page must show. One fresh chat per viewport: the owner shares it with A (write, the author), B (write, the
+   peer) and R (read-only). Covers the prefilled editor, the held "Saving…" state, the plain "edited" label, the
+   author-only control, the discard paths, blank and unchanged saves, the owner's own edit, and the edit-only unread check. */
+async function messageEdits(mode,s) {
+  const {ownerSeat:o,authorSeat:A,peerSeat:B,readerSeat:R}=s;
+  const ownNode=await node(o,'codex','Edit chat '+mode,'Synthetic edit prompt');
+  const elsewhere=await node(o,'codex','Edit elsewhere '+mode,'Synthetic elsewhere prompt');
+  await o.api('/api/team/shares/'+ownNode.id,'PUT',{server:o.serverID,scope:'all',members:[{seat:A.self,access:'write'},{seat:B.self,access:'write'},{seat:R.self,access:'read'}]});
+  const share=await o.api('/api/team/shares/'+ownNode.id);
+  const memberKey=async seat=>{const sub=await until(async()=>(await seat.api('/api/team/subscriptions')).subscriptions.find(x=>x.owner===o.self&&x.chat===share.uid&&x.generation===share.generation&&x.access!=='owner'),30000,'edit member subscription');return 'team/'+[sub.server,sub.owner,sub.chat,sub.generation].join('/');};
+  const receivedA=await memberKey(A),receivedB=await memberKey(B),receivedR=await memberKey(R);
+  const ownerSub=async()=>(await o.api('/api/team/subscriptions')).subscriptions.find(x=>x.access==='owner'&&x.chat===share.uid);
+  const owner=await pageFor(o,mode,'edit-owner-'+mode),author=await pageFor(A,mode,'edit-author-'+mode),peer=await pageFor(B,mode,'edit-peer-'+mode),reader=await pageFor(R,mode,'edit-reader-'+mode);
+  const gates={author:await gateReactionWrites(author,'**/edits?*'),peer:await gateReactionWrites(peer,'**/edits?*')};
+  const bySeq=(page,seq)=>page.locator('#msgs .gmsg[data-cseq="'+seq+'"]');
+  const labelOf=async turn=>{
+    if(!(await turn.locator('.edited-label').count()))return null;
+    return turn.locator('.edited-label').first().evaluate(el=>({text:el.textContent,tabIndex:el.tabIndex,role:el.getAttribute('role'),tag:el.tagName}));
+  };
+  const seenEdit=async(turn,text)=>{const label=await labelOf(turn);return !!label&&label.text==='edited'&&(await turn.innerText()).includes(text);};
+  const selectTurn=async(page,seq)=>{const turn=bySeq(page,seq);if(!(await turn.evaluate(el=>el.classList.contains('bubble-selected'))))await turn.locator('.bubble').click();return turn;};
+  const sizeOK=async locator=>{const box=await locator.boundingBox();return !!box&&box.width>=44&&box.height>=44;};
+  const openEditor=async(page,seq)=>{
+    const turn=bySeq(page,seq),edit=page.locator('#msgs [data-gact=edit]');
+    if(!(await edit.isVisible())){if(await turn.evaluate(el=>el.classList.contains('bubble-selected')))await turn.locator('.bubble').click();await turn.locator('.bubble').click();}
+    await edit.waitFor({state:'visible',timeout:10000});const rowOK=await sizeOK(edit);
+    await edit.click();await turn.locator('[data-edit-field]').waitFor({timeout:10000});
+    return {turn,rowOK};
+  };
+  const go=async(page,id)=>{if(await page.locator('#chatback').isVisible())await page.locator('#chatback').click();await open(page,id);};
+  const EDIT_HINT="Earlier text stays in everyone's copy of this chat.";
+
+  // A posts through the composer; the owner, on another chat, becomes unread (positive control for the unread check).
+  await go(owner,elsewhere.id);
+  await go(author,receivedA);await author.locator('#prompt[contenteditable=true]').waitFor({timeout:30000});
+  const original='Edit target '+mode;
+  await author.locator('#prompt').fill(original);await author.locator('#sendbtn').click();
+  const authorTurn=author.locator('#msgs .gmsg').filter({hasText:original}).last();await authorTurn.waitFor({timeout:30000});
+  const seq=Number(await authorTurn.getAttribute('data-cseq'));
+  await until(async()=>(await ownerSub())?.unread===true,40000,'owner unread from a People message');
+  await go(owner,ownNode.id);
+  await until(async()=>(await ownerSub())?.unread===false,30000,'owner reads the shared chat');
+
+  // The owner posts a People message of their own, then A opens the editor on the original text.
+  await owner.locator('#destinationpeople').click();
+  const ownText='Owner People note '+mode;
+  await owner.locator('#prompt').fill(ownText);await owner.locator('#sendbtn').click();
+  const ownTurn=owner.locator('#msgs .gmsg').filter({hasText:ownText}).last();await ownTurn.waitFor({timeout:30000});
+  const ownSeq=Number(await ownTurn.getAttribute('data-cseq'));
+
+  const opened=await openEditor(author,seq);
+  const field=opened.turn.locator('[data-edit-field]'),save=opened.turn.locator('[data-edit-act=save]'),cancel=opened.turn.locator('[data-edit-act=cancel]');
+  assertID('edit-row-control-44-'+mode,opened.rowOK);
+  assertID('edit-prefilled-'+mode,(await field.inputValue())===original);
+  assertID('edit-hint-'+mode,(await opened.turn.locator('.message-edit-hint').innerText())===EDIT_HINT);
+  assertID('edit-save-disabled-unchanged-open-'+mode,await save.isDisabled());
+  assertID('edit-editor-controls-44-'+mode,await sizeOK(save)&&await sizeOK(cancel));
+  if(mode==='phone'){const vp=author.viewportSize(),box=await opened.turn.locator('.message-editor').boundingBox();assertID('edit-editor-visible-phone',!!box&&box.x>=0&&box.y>=0&&box.x+box.width<=vp.width&&box.y+box.height<=vp.height);}
+  await screenshot(author,'message-edit-open-'+mode+'.png');
+
+  // The first save is held so the pending state is visible; the result is the new text with a plain "edited" label.
+  const changed='Edited '+mode+' draft v2';
+  await field.fill(changed);
+  assertID('edit-save-enabled-changed-'+mode,!(await save.isDisabled()));
+  const arrived=gates.author.hold();
+  if(mode==='desktop')await field.press('Enter');else await save.click();
+  await arrived;
+  assertID('edit-saving-shown-'+mode,(await bySeq(author,seq).locator('.edited-saving').innerText())==='Saving…');
+  await gates.author.release('continue');
+  await until(()=>seenEdit(bySeq(author,seq),changed),30000,'author sees its edit');
+  const authorLabel=await labelOf(bySeq(author,seq));
+  assertID('edit-label-plain-'+mode,authorLabel.text==='edited'&&authorLabel.role===null&&authorLabel.tabIndex===-1&&authorLabel.tag==='SPAN');
+
+  // The peer and the reader see the new text and the label; the owner, on their own chat, sees it too.
+  await go(peer,receivedB);await until(()=>seenEdit(bySeq(peer,seq),changed),40000,'peer sees the edit');
+  await go(reader,receivedR);await until(()=>seenEdit(bySeq(reader,seq),changed),40000,'reader sees the edit');
+  await until(()=>seenEdit(bySeq(owner,seq),changed),40000,'owner sees the edit');
+
+  // The peer and the reader have no edit control on A's message; their rows still open (positive control).
+  for(const [name,page] of [['peer',peer],['reader',reader]]){
+    await selectTurn(page,seq);const row=page.locator('#msgs [data-gactions]');await row.waitFor({state:'visible',timeout:10000});
+    assertID('edit-row-no-control-'+name+'-'+mode,(await row.locator('[data-gact]').count())>0&&(await row.locator('[data-gact=edit]').count())===0);
+  }
+
+  // Discard paths: Escape on desktop and Cancel on both. Neither writes; the saved text stays.
+  const writesBefore=gates.author.bodies.length;
+  for(const via of mode==='desktop'?['escape','cancel']:['cancel']){
+    const ed=await openEditor(author,seq),input=ed.turn.locator('[data-edit-field]');
+    await input.fill('Discarded draft '+via+' '+mode);
+    if(via==='escape')await input.press('Escape');else await ed.turn.locator('[data-edit-act=cancel]').click();
+    await until(async()=>(await bySeq(author,seq).locator('.message-editor').count())===0,10000,'editor closed by '+via);
+    assertID('edit-discard-'+via+'-'+mode,(await bySeq(author,seq).locator('[data-edit-body]').innerText()).includes(changed)&&gates.author.bodies.length===writesBefore);
+  }
+  // Blank and unchanged drafts keep Save disabled; cancelling leaves the saved text.
+  const blank=await openEditor(author,seq),blankField=blank.turn.locator('[data-edit-field]'),blankSave=blank.turn.locator('[data-edit-act=save]');
+  await blankField.fill('');assertID('edit-save-disabled-blank-'+mode,await blankSave.isDisabled());
+  await blankField.fill('   ');assertID('edit-save-disabled-spaces-'+mode,await blankSave.isDisabled());
+  await blankField.fill(changed);assertID('edit-save-disabled-unchanged-'+mode,await blankSave.isDisabled());
+  await blank.turn.locator('[data-edit-act=cancel]').click();
+  assertID('edit-no-extra-write-'+mode,gates.author.bodies.length===writesBefore);
+
+  // The owner edits their own People message: the control is there, the draft is prefilled, and Cancel discards it.
+  const own=await openEditor(owner,ownSeq);
+  assertID('edit-owner-own-control-'+mode,own.rowOK&&(await own.turn.locator('[data-edit-field]').inputValue())===ownText);
+  await own.turn.locator('[data-edit-act=cancel]').click();
+  assertID('edit-owner-cancel-'+mode,(await own.turn.locator('.message-editor').count())===0&&(await labelOf(bySeq(owner,ownSeq)))===null);
+
+  // Edit-only unread check: the peer posts (the owner becomes unread), the owner reads the chat, then the peer edits its
+  // own message while the owner is elsewhere. The owner's card must stay read.
+  await go(owner,elsewhere.id);
+  const peerText='Peer note '+mode;
+  await go(peer,receivedB);await peer.locator('#prompt[contenteditable=true]').waitFor({timeout:30000});
+  await peer.locator('#prompt').fill(peerText);await peer.locator('#sendbtn').click();
+  const peerTurn=peer.locator('#msgs .gmsg').filter({hasText:peerText}).last();await peerTurn.waitFor({timeout:30000});
+  const peerSeq=Number(await peerTurn.getAttribute('data-cseq'));
+  await until(async()=>(await ownerSub())?.unread===true,40000,'owner unread from the peer message');
+  await go(owner,ownNode.id);
+  await until(async()=>(await ownerSub())?.unread===false,30000,'owner reads the chat before the edit-only change');
+  await go(owner,elsewhere.id);
+  if(mode==='phone'&&await owner.locator('#chatback').isVisible())await owner.locator('#chatback').click();
+  const peerEdited='Peer note edited '+mode;
+  const pe=await openEditor(peer,peerSeq);
+  await pe.turn.locator('[data-edit-field]').fill(peerEdited);
+  if(mode==='desktop')await pe.turn.locator('[data-edit-field]').press('Enter');else await pe.turn.locator('[data-edit-act=save]').click();
+  await until(()=>seenEdit(bySeq(peer,peerSeq),peerEdited),30000,'peer sees its own edit');
+  await delay(3000);
+  const card=owner.locator('#card-'+ownNode.id);
+  assertID('edit-unread-card-present-'+mode,(await card.count())===1);
+  assertID('edit-does-not-unread-card-'+mode,(await card.locator('.activity-unread').count())===0&&(await ownerSub())?.unread===false);
+  assertID('edit-author-writes-once-'+mode,gates.author.bodies.length===1&&gates.peer.bodies.length===1);
+  manifest['message-edits-'+mode]={seq,peerSeq,ownSeq,writes:{author:gates.author.bodies.length,peer:gates.peer.bodies.length}};
+  await screenshot(reader,'message-edit-reader-'+mode+'.png');
+}
 async function stage2InstantReactions(mode,s) {
   const {ownerSeat,observerSeat,readerSeat,otherSeat,share,key,owner,observer,reader}=s;
   await ownerSeat.api('/api/team/shares/'+ownerSeat.node.id,'PUT',{server:ownerSeat.serverID,scope:'all',members:[{seat:readerSeat.self,access:'write'},{seat:observerSeat.self,access:'write'},{seat:otherSeat.self,access:'read'}]});
@@ -3528,6 +3662,7 @@ async function run() {
  if(selected==='stage1-owner-files'){for(const mode of ['desktop','phone'])await stage1OwnerFiles(mode,a,r);return;}
  if(selected==='stage2-shared-actions'){await r.api('/api/nodes/'+r.node.id,'PATCH',{title:'Synthetic renamed recipient'});for(const mode of ['desktop','phone'])await stage2SharedActions(mode,a,b,r,observer);return;}
  if(selected==='stage2-bookmark-pages'){for(const mode of ['desktop','phone'])await stage2BookmarkPages(mode,a,r);return;}
+ if(selected==='message-edits'){for(const mode of ['desktop','phone'])await messageEdits(mode,{ownerSeat:a,authorSeat:r,peerSeat:observer,readerSeat:b});return;}
  if(selected==='recreated-chat-isolation'){for(const mode of ['desktop','phone'])await recreatedChatIsolation(mode,a,r);return;}
  if(selected==='bubble-selection'){const before=counts(a),sh=await a.api('/api/team/shares/'+a.node.id);const sub=await until(async()=>(await a.api('/api/team/subscriptions')).subscriptions.find(x=>x.chat===sh.uid&&x.access==='owner'),30000,'selection seed');const key=[sub.server,sub.owner,sub.chat,sub.generation].join('/');for(let i=0;i<40;i++)await a.api('/api/team/subscriptions/'+key+'/comments','POST',{key:i.toString(16).padStart(16,'0'),anchor:0,text:'Synthetic selection history '+i});assertID('bubble-selection-seed-zero-dispatch',JSON.stringify(before)===JSON.stringify(counts(a)));for(const mode of ['desktop','phone'])await bubbleSelection(mode,a,r);return;}
  if(selected==='draft-recovery'){for(const mode of ['desktop','phone'])await draftRecovery(mode,a);return;}
@@ -3847,6 +3982,7 @@ async function run() {
  for(const mode of ['desktop','phone'])await runCompletedCase(()=>peopleRealTunnel(mode,a,r));
  for(const mode of ['desktop','phone'])await runCompletedCase(()=>legacyReaderFiles(mode,a));
  for(const mode of ['desktop','phone'])await runCompletedCase(()=>oldRelayFiles(mode));
+ for(const mode of ['desktop','phone'])await runCompletedCase(()=>messageEdits(mode,{ownerSeat:a,authorSeat:r,peerSeat:observer,readerSeat:b}));
  for(const mode of ['desktop','phone'])await runCompletedCase(()=>stage2BookmarkPages(mode,a,r));
  for(const mode of ['desktop','phone'])await runCompletedCase(()=>recreatedChatIsolation(mode,a,r));
  for(const mode of ['desktop','phone'])await runCompletedCase(()=>bubbleSelection(mode,a,r));
