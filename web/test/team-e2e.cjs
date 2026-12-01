@@ -3696,7 +3696,9 @@ async function run() {
  if(selected==='conversation-native'){for(const mode of ['desktop','phone'])await nativeTrace(mode,a,r);return;}
  if(selected==='conversation-refusal'){for(const mode of ['desktop','phone']){await refusalTrace(mode,a,r,false);await refusalTrace(mode,a,r,true);}return;}
  if(selected!=='default')return;
- const subscriptions=await until(async()=>{const list=(await r.api('/api/team/subscriptions')).subscriptions.filter(x=>x.access!=='owner');return list.length===2?list:null;},40000,'two shares');
+ // D1 (G9a): with the rooms relay every seat has room subscriptions (kind is set only for
+ // rooms), so the share count ignores them. Only ordinary shares are counted here.
+ const subscriptions=await until(async()=>{const list=(await r.api('/api/team/subscriptions')).subscriptions.filter(x=>x.access!=='owner'&&!x.kind);return list.length===2?list:null;},40000,'two shares');
  assertID('two-sharers-and-recipient-local',subscriptions.length===2 && !!r.node.id);
  const shared=subscriptions.find(x=>x.owner===a.self);assert.ok(shared);
  const received='team/'+[shared.server,shared.owner,shared.chat,shared.generation].join('/');
@@ -3804,7 +3806,8 @@ async function run() {
   await p.context().setOffline(true);await delay(3000);await p.context().setOffline(false);await delay(3000);
   assertID('fold-reconnect-'+mode,(await p.locator('[data-activity-group="'+groupA+'"]').getAttribute('aria-expanded'))==='false');
   await p.locator('[data-tab=shared]').click();
-  assertID('shared-excludes-own-'+mode,await p.locator('[data-activity-group=mine]').count()===0&&await p.locator('[data-open="'+r.node.id+'"]').count()===0&&await p.locator('[data-activity-group]').count()===2);
+  assertID('shared-excludes-own-'+mode,await p.locator('[data-activity-group=mine]').count()===0&&await p.locator('[data-open="'+r.node.id+'"]').count()===0&&await p.locator('[data-activity-group^="owner/"]').count()===2);
+  // D1 (G9a): the rooms section header is data-activity-group="server/<id>" and is not a shared group, so only owner groups are counted.
   await screenshot(p,'groups-shared-'+mode+'.png');
   await p.locator('[data-activity-group="'+groupA+'"]').click();
   await open(p,received);await p.locator('#msgs').getByText('Unread folded '+mode,{exact:true}).waitFor({timeout:30000});await delay(2500);await goBack();
