@@ -191,3 +191,12 @@ func (c *Client) roomWrite(ctx context.Context, method, baseURL, path, token str
 	}
 	return ch, nil
 }
+
+// ValidRoomTitle reports whether a room title is allowed (protocol §10): 1 to
+// 80 bytes of UTF-8, no control character, no leading or trailing space.
+// G3 red stub: always false until the green commit.
+func ValidRoomTitle(title string) bool { return false }
+
+// ValidRoomChat reports whether a chat ID has the shape of a room's (16
+// lower-case hex digits). G3 red stub.
+func ValidRoomChat(chat string) bool { return false }

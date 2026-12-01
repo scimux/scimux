@@ -41,6 +41,7 @@ type subCall struct {
 	path   string
 	auth   string
 	query  string
+	body   string
 }
 
 type subScript struct {
@@ -58,14 +59,29 @@ type subScript struct {
 	roomsHeader bool
 	roomsStatus int
 	roomsBody   string
-	hellosLeft  int
-	dropPath    string
-	calls       []subCall
+	// replies answers "METHOD path" before the built-in routes (G3 room routes).
+	replies    map[string]subReply
+	hellosLeft int
+	dropPath   string
+	calls      []subCall
+}
+
+// subReply is one scripted answer of the fake.
+type subReply struct {
+	status int
+	body   string
 }
 
 func (s *subScript) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	raw, _ := io.ReadAll(r.Body)
 	s.mu.Lock()
-	s.calls = append(s.calls, subCall{method: r.Method, path: r.URL.Path, auth: r.Header.Get("Authorization"), query: r.URL.RawQuery})
+	s.calls = append(s.calls, subCall{method: r.Method, path: r.URL.Path, auth: r.Header.Get("Authorization"), query: r.URL.RawQuery, body: string(raw)})
+	if rep, ok := s.replies[r.Method+" "+r.URL.Path]; ok {
+		s.mu.Unlock()
+		w.WriteHeader(rep.status)
+		_, _ = io.WriteString(w, rep.body)
+		return
+	}
 	drop := s.dropPath != "" && r.URL.Path == s.dropPath
 	helloStatus, helloID := s.helloStatus, s.helloID
 	if r.URL.Path == "/v1/hello" && s.hellosLeft > 0 {
