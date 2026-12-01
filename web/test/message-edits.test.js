@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   EDIT_HINT, acceptedEditEvents, currentEdits, editEligible, projectEditIntent, settledEditKeys,
-  editedLabelHTML, editorHTML, editActionHTML, saveState, newEditKey,
+  editedLabelHTML, editorHTML, editActionHTML, saveState, newEditKey, definiteEditRefusal, editRefusalText,
 } from "../js/message-edits.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -259,4 +259,23 @@ test("newEditKey returns 16 lowercase hex digits from the injected random source
   assert.ok(seen instanceof Uint8Array);
   assert.equal(seen.length, 8);
   assert.match(newEditKey(), /^[0-9a-f]{16}$/);
+});
+
+test("only the statuses the relay answers for certain are definite refusals; a dropped or 5xx answer is uncertain", () => {
+  for (const status of [400, 403, 404, 409, 413, 507]) assert.equal(definiteEditRefusal(status), true, String(status));
+  for (const status of [undefined, 0, 500, 502, 503]) assert.equal(definiteEditRefusal(status), false, String(status));
+});
+
+test("each refusal code has plain words for the reader, and an unknown code falls back to a general line", () => {
+  assert.equal(editRefusalText("not_author"), "only the author can edit this message");
+  assert.equal(editRefusalText("read_only"), "this chat is read-only for you");
+  assert.equal(editRefusalText("not_active"), "this chat has ended");
+  assert.equal(editRefusalText("copy_changed"), "the chat changed; reopen it");
+  assert.equal(editRefusalText("copy_instance_required"), "the chat changed; reopen it");
+  assert.equal(editRefusalText("not_found"), "this message is no longer available");
+  assert.equal(editRefusalText("too_large"), "the text is too long");
+  assert.equal(editRefusalText("server_full"), "the server is full");
+  assert.equal(editRefusalText("bad_request"), "the edit was refused");
+  assert.equal(editRefusalText("unexpected"), "the server refused the edit");
+  assert.equal(editRefusalText(""), "the server refused the edit");
 });
