@@ -6061,3 +6061,27 @@ test('G6: a rename answered after the selection moved on is dropped', async () =
   assert.equal(f.counts.closes, 0, 'the sheet is not closed for a chat that is no longer open');
   assert.notEqual(f.get('chattitle').textContent, 'Moved on');
 });
+
+// G6: a rename or create that fails without a readable code, or with the server unreachable.
+test('G6: a sheet answer with no readable code, or an unreachable server, says so inline', async () => {
+  const v = roomView({});
+  let mode = 'plain';
+  const api = async (path, opts) => {
+    if (path === '/api/team/subscriptions') return roomAnswer([v]);
+    if (opts && opts.method === 'PUT' && mode === 'plain') throw Object.assign(new Error('not json'), { status: 500 });
+    if (opts && opts.method === 'PUT') throw Object.assign(new Error('{"error":"unreachable"}'), { status: 502 });
+  };
+  const f = roomFixture(api);
+  await openRoom(f, v);
+  click(f, 'roomrename');
+  f.get('roomsheettitle').value = 'Other';
+  f.feature.roomSheetInput();
+  click(f, 'roomsheetprimary');
+  await f.feature.settled();
+  assert.equal(f.get('roomsheetnote').textContent, 'That did not work. Try again.');
+  mode = 'unreachable';
+  click(f, 'roomsheetprimary');
+  await f.feature.settled();
+  assert.equal(f.get('roomsheetnote').textContent, 'The server could not be reached. Try again later.');
+  assert.equal(f.counts.closes, 0);
+});
