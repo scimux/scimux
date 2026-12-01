@@ -3426,6 +3426,23 @@ test('D6c: a 507 storage_full on a People file upload is the seat\'s own disk, n
   }
 });
 
+// D6c pins (coverage of the code-check arms): a body that is not JSON is not a room refusal, and
+// a 507 for a room that is not open does not close the open room.
+test('D6c pin: a non-JSON 507 body is not a room refusal, and a refusal for another room leaves the open room open', async () => {
+  assert.equal(guestModule.isRoomRefusal('synthetic text'), false);
+  assert.equal(guestModule.isRoomRefusal('{"error":"server_full"}'), true);
+  const x = await pendingFenceFixture({room:true});
+  try {
+    const wrapped = refusalWatchingFetch(async () => new Response('{"error":"server_full"}', {status:507}), x.f.feature);
+    const response = await wrapped('/api/team/subscriptions/' + ['f'.repeat(32), 'e'.repeat(32), 'd'.repeat(16), 'c'.repeat(16)].join('/') + '/attachments?stage_id=0123456789abcdef', {method:'POST'});
+    assert.equal(response.status, 507, 'the answer passes through unchanged');
+    assert.equal(x.f.feature.peopleContext().writable, true, 'another room\'s refusal does not close the open room');
+  } finally {
+    x.posts.forEach(post => post.reject(Error('fixture cleanup')));
+    x.f.feature.destroy();
+  }
+});
+
 test('D6c: a room whose People file upload answers 507 is the room-full state, through the composer', async () => {
   const x = await pendingFenceFixture({room:true});
   const f = x.f;
