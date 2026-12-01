@@ -566,7 +566,7 @@ test("native reader teardown drops pending data and removes native listeners", a
   const held = deferred();
   const f = nativeViewFixture(async path => path === "/api/team/subscriptions" ? list([base]) : held.promise);
   f.feature.tick(); await f.feature.settled(); f.open();
-  assert.deepEqual([...f.get("msgs").listeners.keys()].sort(), ["click", "input", "keydown", "pointerdown", "pointermove"], "the editor adds the one input listener the bubbles delegate to");
+  assert.deepEqual([...f.get("msgs").listeners.keys()].sort(), ["click", "input", "keydown", "keyup", "pointerdown", "pointermove", "select"], "the editor adds the input, keyup and select listeners the bubbles delegate to");
   assert.equal(f.get("guestmore").listeners.size, 1);
   assert.equal(f.get("guestremove").listeners.size, 1);
   f.feature.destroy();
@@ -5774,10 +5774,18 @@ function editHarness({ owner = false, entries = [editOwn(1)], over = {}, extra =
     edits:model.edits.filter(e => e.seq > cursor(path) && e.seq <= model.visible)});
   const reactionsApi = path => Promise.resolve({copy_instance:v.people_copy_instance, events:model.reactions.filter(e => e.seq > cursor(path) && e.seq <= model.visible), last:model.visible, next:model.visible, more:false});
   const stubs = entries.map(entry => editStub(entry, guestKey(v)));
+  /* The turns #msgs holds now. A rebuild replaces them with freshly rendered turns for the same entries. */
+  const turns = {list:stubs.map(stub => stub.turn)};
   const f = nativeViewFixture(api, commentsApi, n => Uint8Array.from({length:n}, (_, i) => (++counter + i) & 255), {
-    reactionTurns:stubs.map(stub => stub.turn), reactionsApi, selectedNode:() => node, selectedUID:() => "c",
+    get reactionTurns() { return turns.list; }, reactionsApi, selectedNode:() => node, selectedUID:() => "c",
     panel:{penIcon:"<i>pen</i>"}, bookmarks:() => [], uiMutate() {}, openSendTo() {}, ...extra });
   return { f, model, stubs, v, server, owner,
+    rebuild: (next = entries) => {
+      const fresh = next.map(entry => editStub(entry, guestKey(v)));
+      stubs.splice(0, stubs.length, ...fresh);
+      turns.list = fresh.map(stub => stub.turn);
+      return fresh;
+    },
     setNode: n => { node = n; },
     hold: on => { model.hold = on; },
     release: () => { model.hold = false; for (const record of model.held.splice(0)) publish(record); },
@@ -6172,6 +6180,145 @@ editTest("switching chats discards the editor and its draft without a write, and
   assert.equal(h.model.posts.length, 0);
   assert.equal(s.writes.body.length, writes, "no write after the switch");
   h.f.feature.destroy();
+});
+
+/* A timeline rebuild replaces #msgs with freshly rendered turns. The editor is put back on the turn that shows the
+   same comment, with its draft, reason, caret and focus. */
+editTest("an open editor is re-mounted on the rebuilt turn with its draft, caret and focus", async owner => {
+  const h = editHarness({owner});
+  await editStart(h);
+  await editOpen(h);
+  editType(h, 0, "draft v2");
+  const old = h.stubs[0];
+  old.field.selectionStart = 3;
+  old.field.selectionEnd = 5;
+  h.f.get("msgs").listeners.get("keyup")({target:old.field});
+  const next = h.rebuild()[0];
+  const placed = [];
+  next.field.setSelectionRange = (start, end) => placed.push([start, end]);
+  h.f.doc.activeElement = null;
+  h.f.feature.restoreEditor();
+  assert.equal(next.turn.dataset.editing, "", "the rebuilt turn is in edit mode");
+  const markup = next.writes.body.at(-1);
+  assert.match(markup, /<textarea data-edit-field[^>]*>draft v2<\/textarea>/, "the draft is carried over");
+  assert.match(markup, /data-edit-act="save"(?! disabled)/, "Save stays enabled for a changed draft");
+  assert.equal(next.field.focused, 1, "focus returns to the field, which had fallen to nothing");
+  assert.deepEqual(placed, [[3, 5]], "the caret is restored");
+  /* The restored editor is the live one: its Save sends the draft. */
+  editActClick(h, 0, "save");
+  await h.f.feature.settled();
+  assert.equal(h.model.posts.length, 1);
+  assert.equal(JSON.parse(h.model.posts[0].body).text, "draft v2");
+  h.f.feature.destroy();
+});
+
+editTest("a rebuild does not take focus from wherever the reader has put it", async owner => {
+  const h = editHarness({owner});
+  await editStart(h);
+  await editOpen(h);
+  editType(h, 0, "draft v2");
+  const elsewhere = {focused:0, focus() { this.focused++; }};
+  h.f.doc.activeElement = elsewhere;
+  const next = h.rebuild()[0];
+  h.f.feature.restoreEditor();
+  assert.match(next.writes.body.at(-1), /draft v2/, "the draft is still re-mounted");
+  assert.equal(next.field.focused, 0);
+  assert.equal(h.f.doc.activeElement, elsewhere);
+  h.f.feature.destroy();
+});
+
+editTest("a rebuild with no caret reported restores focus only", async owner => {
+  const h = editHarness({owner});
+  await editStart(h);
+  await editOpen(h);
+  editType(h, 0, "draft v2");
+  const placed = [];
+  const next = h.rebuild()[0];
+  next.field.setSelectionRange = (start, end) => placed.push([start, end]);
+  h.f.doc.activeElement = null;
+  h.f.feature.restoreEditor();
+  assert.equal(next.field.focused, 1);
+  assert.deepEqual(placed, [], "no selection is written when none was reported");
+  h.f.feature.destroy();
+});
+
+editTest("a rebuild keeps the reason an editor shows when its chat can no longer be edited", async owner => {
+  const h = editHarness({owner});
+  await editStart(h);
+  await editOpen(h);
+  editType(h, 0, "draft v2");
+  h.v.state = "ended";
+  h.f.feature.tick();
+  await h.f.feature.settled();
+  const next = h.rebuild()[0];
+  h.f.doc.activeElement = null;
+  h.f.feature.restoreEditor();
+  const markup = next.writes.body.at(-1);
+  assert.match(markup, /This chat can no longer be edited\./);
+  assert.match(markup, /data-edit-act="save" disabled/, "Save is disabled while the reason stands");
+  assert.match(markup, /<textarea data-edit-field[^>]*>draft v2<\/textarea>/, "the draft stays");
+  h.f.feature.destroy();
+});
+
+editTest("a rebuild that no longer shows the message ends the editor without a word", async owner => {
+  const h = editHarness({owner});
+  await editStart(h);
+  await editOpen(h);
+  editType(h, 0, "draft v2");
+  const old = h.stubs[0];
+  const writes = old.writes.body.length;
+  h.rebuild([]);
+  assert.doesNotThrow(() => h.f.feature.restoreEditor());
+  /* With the editor gone, Save on the old field has nothing to send. */
+  h.f.get("msgs").listeners.get("click")({target:editActTarget(old, "save")});
+  await h.f.feature.settled();
+  assert.equal(h.model.posts.length, 0);
+  assert.equal(old.writes.body.length, writes);
+  h.f.feature.destroy();
+});
+
+editTest("restoreEditor leaves an editor whose turn is still shown alone, and does nothing without an editor", async owner => {
+  const h = editHarness({owner});
+  await editStart(h);
+  assert.doesNotThrow(() => h.f.feature.restoreEditor(), "no editor is open");
+  await editOpen(h);
+  editType(h, 0, "draft v2");
+  const shown = h.stubs[0];
+  const writes = shown.writes.body.length, focused = shown.field.focused;
+  h.f.doc.activeElement = null;
+  h.f.feature.restoreEditor();
+  assert.equal(shown.writes.body.length, writes, "the turn is not rewritten");
+  assert.equal(shown.field.focused, focused, "focus is not moved");
+  h.f.feature.destroy();
+});
+
+/* Enter is the editor's send key, but while an input method is composing it finishes the composition. */
+editTest("an Enter that an input method composition owns neither saves nor is prevented", async owner => {
+  const h = editHarness({owner});
+  await editStart(h);
+  await editOpen(h);
+  editType(h, 0, "draft v2");
+  const field = h.stubs[0].field;
+  for (const mods of [{isComposing:true}, {keyCode:229}]) {
+    const event = editKeyEvent(field, "Enter", mods);
+    editKeydown(h, event);
+    assert.equal(event.prevented, false, JSON.stringify(mods));
+    assert.equal(event.stopped, false, JSON.stringify(mods));
+  }
+  await h.f.feature.settled();
+  assert.equal(h.model.posts.length, 0, "the composing Enter does not save");
+  const send = editKeyEvent(field, "Enter");
+  editKeydown(h, send);
+  assert.equal(send.prevented, true, "a plain Enter still saves (control)");
+  await h.f.feature.settled();
+  assert.equal(h.model.posts.length, 1);
+  h.f.feature.destroy();
+});
+
+test("the edited label is sized relative to its bubble text, not in fixed pixels", () => {
+  const css = readFileSync(new URL("../css/chat.css", import.meta.url), "utf8");
+  assert.match(css, /\.edited-label\s*\{[^}]*font-size:\s*[\d.]+em/);
+  assert.doesNotMatch(css, /\.edited-label\s*\{[^}]*font-size:\s*\d+px/);
 });
 
 test("the editor is sized for the bubble, its controls keep 44 px targets, and nothing animates", () => {

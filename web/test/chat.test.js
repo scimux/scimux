@@ -2822,6 +2822,20 @@ test("refreshChat builds bubbles, signature-skips rebuild, preserves empty/loadi
   feature.destroy();
 });
 
+test("refreshChat calls discussionRendered once per timeline rebuild and never on a skipped render", async () => {
+  let rendered = 0;
+  const { feature, roots } = makeFeature({ deps: { discussionRendered: () => { rendered++; } } });
+  feature.bind();
+  await feature.render();
+  assert.equal(rendered, 1, "the first render builds the timeline");
+  await feature.render(); // same signature: the timeline stands
+  assert.equal(rendered, 1, "a skipped render does not rebuild, so it does not call back");
+  firstListener(roots.termtoggle, "click")();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(rendered, 2, "one rebuild, one call");
+  feature.destroy();
+});
+
 /* ---------- P2: conditional chat poll (If-None-Match / 304) ---------- */
 
 test("P2 refreshChat omits If-None-Match on first poll, then sends validator", async () => {
