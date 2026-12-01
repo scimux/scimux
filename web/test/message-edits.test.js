@@ -115,7 +115,7 @@ test("currentEdits keeps the latest accepted edit per target and ignores out-of-
 });
 
 test("currentEdits keeps unrelated targets independent and reports whether the edit is the viewer's", () => {
-  const current = currentEdits([edit(3, 1, "first", {mine:true}), edit(4, 2, "second")], COMMENTS());
+  const current = currentEdits([edit(3, 1, "first", {mine:true}), edit(4, 2, "second", {author:"Ben"})], COMMENTS());
   assert.deepEqual(current.get(1), {text:"first", at:"tick-03", seq:3, mine:true, key:KEY});
   assert.deepEqual(current.get(2), {text:"second", at:"tick-04", seq:4, mine:false, key:KEY});
   assert.deepEqual(currentEdits([], COMMENTS()), new Map());
