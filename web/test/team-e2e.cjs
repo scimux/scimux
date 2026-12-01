@@ -3567,6 +3567,9 @@ async function run() {
  relay=await launchRelay();
  for(const name of ['owner-a','owner-b','recipient','observer']) await makeSeat(name,false,name==='owner-b'&&legacyScimux?legacyScimux:scimux);
  const [a,b,r,observer]=seats;
+ // The pre-graduation compatibility client gates Team on its settings flag (head has no switch). Without it the default run
+ // cannot reach the phone UI join on owner-b.
+ if(selected==='default'&&legacyScimux&&b.binary===legacyScimux)await b.api('/api/settings','PUT',{experimental_feature_team:true});
  for(const s of seats)s.node=await node(s,'codex',s.name+' chat','Synthetic initial request');
  if(selected==='native-start-failure'){
   browser=await launchBrowser();
