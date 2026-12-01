@@ -41,6 +41,62 @@ func TestWorkflowTestJobsInstallReleaseUploadTools(t *testing.T) {
 	}
 }
 
+// Most Go test time is fsync in temporary directories. On the shared
+// self-hosted runner that made whole packages exceed their timeout when its
+// disk slowed down. A RAM-backed /tmp keeps the short socket-safe path; exec
+// is required because go test runs its binaries from there.
+func TestSelfHostedTestJobsKeepTempInRAM(t *testing.T) {
+	tmpfs := regexp.MustCompile(`(?m)^\s*options:.*(?:^|\s)--tmpfs /tmp:([^\s]+)`)
+	for _, lane := range []struct{ file, job string }{
+		{"build.yml", "build-and-test:"},
+		{"offline.yml", "offline-tests:"},
+		{"release-worker.yml", "build-and-test:"},
+	} {
+		t.Run(lane.file, func(t *testing.T) {
+			src := stripYAMLComments(mustReadFile(t, filepath.Join(repoRootFromTest(t), ".github/workflows", lane.file)))
+			match := tmpfs.FindStringSubmatch(workflowJobBlock(t, src, lane.job))
+			if match == nil {
+				t.Fatal("test container must mount /tmp as tmpfs")
+			}
+			opts := map[string]bool{}
+			for _, opt := range strings.Split(match[1], ",") {
+				opts[opt] = true
+			}
+			for _, want := range []string{"rw", "exec", "nosuid", "size=4g"} {
+				if !opts[want] {
+					t.Errorf("tmpfs /tmp options %q lack %s", match[1], want)
+				}
+			}
+			if opts["noexec"] {
+				t.Error("tmpfs /tmp must allow go test to execute its binaries")
+			}
+		})
+	}
+}
+
+// Go's default 10-minute package timeout is shorter than the reviewed CI
+// budget. Every Go test command states its bound explicitly.
+func TestWorkflowGoTestsStateTheirTimeout(t *testing.T) {
+	commands := 0
+	for _, rel := range allWorkflows {
+		src := stripYAMLComments(mustReadFile(t, filepath.Join(repoRootFromTest(t), rel)))
+		for _, block := range workflowRunBlocks(src) {
+			for _, line := range strings.Split(block, "\n") {
+				if !strings.Contains(line, "go test ") {
+					continue
+				}
+				commands++
+				if !strings.Contains(line, "go test -timeout 20m ") {
+					t.Errorf("%s: Go test command lacks -timeout 20m: %s", rel, strings.TrimSpace(line))
+				}
+			}
+		}
+	}
+	if commands == 0 {
+		t.Fatal("no workflow Go test commands found")
+	}
+}
+
 func TestWorkflowJobsUsePinnedContainersAndCleanWorkspaces(t *testing.T) {
 	lanes := []struct{ file, job string }{
 		{"build.yml", "build-and-test:"},

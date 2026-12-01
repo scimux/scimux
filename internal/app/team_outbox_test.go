@@ -1764,6 +1764,22 @@ func TestOutboxRereadsAShorterLog(t *testing.T) {
 	}
 }
 
+// removeKeepingIdentity unlinks path but holds the file open until the test
+// ends. Its inode stays allocated, so a file created at path next has a
+// different identity on every filesystem. Without the hold, tmpfs or ext4
+// may give the freed inode number straight to the replacement.
+func removeKeepingIdentity(t *testing.T, path string) {
+	t.Helper()
+	held, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = held.Close() })
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestOutboxRereadsAReplacedLog(t *testing.T) {
 	script := &outboxScript{}
 	box, dir, calls, _ := newShareBox(t, script)
@@ -1777,9 +1793,7 @@ func TestOutboxRereadsAReplacedLog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Remove(chatLogPath(dir, shareNode)); err != nil {
-		t.Fatal(err)
-	}
+	removeKeepingIdentity(t, chatLogPath(dir, shareNode))
 	appendOutbox(t, dir, sessionlog.Event{T: "meta", Time: "2026-11-12T09:30:00Z", Meta: &sessionlog.MetaEvent{Node: shareNode, UID: shareUID, Agent: "claude", Created: "2026-11-12T09:30:00Z"}})
 	appendOutbox(t, dir, sessionlog.Event{T: "user", Time: "2026-11-12T09:31:00Z", Text: "one"})
 	appendOutbox(t, dir, sessionlog.Event{T: "user", Time: "2026-11-12T09:32:00Z", Text: "extra"})
@@ -2399,9 +2413,7 @@ func TestOutboxReplacedLogWithAnotherUIDStopsTheShare(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Remove(chatLogPath(dir, shareNode)); err != nil {
-		t.Fatal(err)
-	}
+	removeKeepingIdentity(t, chatLogPath(dir, shareNode))
 	writeChatLog(t, dir, shareNode, shareUIDB, 2)
 	second, err := os.Stat(chatLogPath(dir, shareNode))
 	if err != nil {
@@ -4035,4 +4047,158 @@ func laneRead(reads []string, node string) bool {
 		}
 	}
 	return false
+}
+
+// truncateKeepingIdentity empties path in place. A file rewritten this way
+// keeps its device and inode, as a replacement does when a filesystem reuses
+// a freed inode number.
+func truncateKeepingIdentity(t *testing.T, path string) os.FileInfo {
+	t.Helper()
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	return before
+}
+
+func requireSameGrownFile(t *testing.T, before os.FileInfo, path string) os.FileInfo {
+	t.Helper()
+	after, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(before, after) || after.Size() <= before.Size() {
+		t.Fatal("rewrite did not keep the identity and grow")
+	}
+	return after
+}
+
+func TestOutboxRewrittenLogWithAnotherUIDUnderTheSameIdentityStopsTheShare(t *testing.T) {
+	script := &outboxScript{}
+	box, dir, calls, inst := newShareBox(t, script)
+	appendNode(t, dir, shareNode, "North")
+	seedOneUser(t, dir)
+	saveResumeShare(t, dir)
+	reads := countLogReads(box)
+	box.tick(context.Background())
+	path := chatLogPath(dir, shareNode)
+	first := truncateKeepingIdentity(t, path)
+	writeChatLog(t, dir, shareNode, shareUIDB, 3)
+	second := requireSameGrownFile(t, first, path)
+	n := len(*reads)
+	sent := len(snapshotCalls(calls))
+	box.tick(context.Background())
+	fresh := snapshotCalls(calls)[sent:]
+	if len(fresh) != 1 || fresh[0].method != http.MethodDelete || fresh[0].path != channelBase(inst, shareUID) {
+		t.Fatalf("another chat's log reached the share: calls = %+v", fresh)
+	}
+	if len(*reads) != n+1 || (*reads)[n].offset != 0 || (*reads)[n].n != int(second.Size()) {
+		t.Fatalf("rewritten log was not read from the start: %+v", (*reads)[n:])
+	}
+	assertNoStoredShare(t, dir, shareUID)
+}
+
+func TestOutboxRewrittenLogUnderTheSameIdentityIsReadFromTheStart(t *testing.T) {
+	script := &outboxScript{}
+	box, dir, calls, _ := newShareBox(t, script)
+	appendNode(t, dir, shareNode, "North")
+	seedOneUser(t, dir)
+	saveResumeShare(t, dir)
+	offsets := watchLogReads(box)
+	box.tick(context.Background())
+	path := chatLogPath(dir, shareNode)
+	first := truncateKeepingIdentity(t, path)
+	appendOutbox(t, dir, sessionlog.Event{T: "meta", Time: "2026-11-12T09:30:00Z", Meta: &sessionlog.MetaEvent{Node: shareNode, UID: shareUID, Agent: "claude", Created: "2026-11-12T09:30:00Z"}})
+	appendOutbox(t, dir, sessionlog.Event{T: "user", Time: "2026-11-12T09:31:00Z", Text: "uno"})
+	appendOutbox(t, dir, sessionlog.Event{T: "user", Time: "2026-11-12T09:32:00Z", Text: "extra"})
+	requireSameGrownFile(t, first, path)
+	mark := len(snapshotCalls(calls))
+	box.tick(context.Background())
+	if !reflect.DeepEqual(*offsets, []int64{0, 0}) {
+		t.Fatalf("offsets = %v", *offsets)
+	}
+	want, _, _ := mirrorBatch(storedBeforeNext(t, dir, 2), sessionlog.ReadEvents(path))
+	got := mirrorEntries(t, snapshotCalls(calls)[mark:])
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("entries = %s\nwant %s", entryKeys(got), entryKeys(want))
+	}
+}
+
+func TestOutboxUnverifiableLogHeadIsReadFromTheStart(t *testing.T) {
+	script := &outboxScript{}
+	box, dir, _, _ := newShareBox(t, script)
+	appendNode(t, dir, shareNode, "North")
+	seedOneUser(t, dir)
+	saveResumeShare(t, dir)
+	offsets := watchLogReads(box)
+	box.tick(context.Background())
+	box.readHead = func(string, int) ([]byte, error) { return nil, errors.New("synthetic head read failure") }
+	appendOutbox(t, dir, sessionlog.Event{T: "user", Time: "2026-11-12T09:32:00Z", Text: "extra"})
+	box.tick(context.Background())
+	if !reflect.DeepEqual(*offsets, []int64{0, 0}) {
+		t.Fatalf("offsets = %v", *offsets)
+	}
+	if _, ok := storedShare(t, dir, shareUID); !ok {
+		t.Fatal("an unreadable head stopped the share")
+	}
+}
+
+func TestOutboxLargeLogKeepsABoundedHeadAndReadsItsTail(t *testing.T) {
+	script := &outboxScript{}
+	box, dir, _, _ := newShareBox(t, script)
+	appendNode(t, dir, shareNode, "North")
+	writeChatLog(t, dir, shareNode, shareUID, 64)
+	saveResumeShare(t, dir)
+	offsets := watchLogReads(box)
+	for range 16 {
+		if box.looks[shareUID].done {
+			break
+		}
+		box.tick(context.Background())
+	}
+	if !box.looks[shareUID].done {
+		t.Fatal("synthetic log was not fully mirrored")
+	}
+	info, err := os.Stat(chatLogPath(dir, shareNode))
+	if err != nil || info.Size() <= logHeadBytes {
+		t.Fatalf("synthetic log is not larger than the head: %v", err)
+	}
+	if got := len(box.looks[shareUID].head); got != logHeadBytes {
+		t.Fatalf("head = %d bytes", got)
+	}
+	*offsets = (*offsets)[:0]
+	appendOutbox(t, dir, sessionlog.Event{T: "user", Time: "2026-11-12T09:32:00Z", Text: "extra"})
+	box.tick(context.Background())
+	if !reflect.DeepEqual(*offsets, []int64{info.Size()}) {
+		t.Fatalf("offsets = %v want [%d]", *offsets, info.Size())
+	}
+}
+
+func TestOutboxLogVanishingBeforeItsHeadCheckSendsNothing(t *testing.T) {
+	script := &outboxScript{}
+	box, dir, calls, _ := newShareBox(t, script)
+	appendNode(t, dir, shareNode, "North")
+	seedOneUser(t, dir)
+	saveResumeShare(t, dir)
+	box.tick(context.Background())
+	appendOutbox(t, dir, sessionlog.Event{T: "user", Time: "2026-11-12T09:32:00Z", Text: "extra"})
+	path := chatLogPath(dir, shareNode)
+	box.statLog = func(p string) (os.FileInfo, error) {
+		info, err := os.Stat(p)
+		if err == nil {
+			removeKeepingIdentity(t, p)
+		}
+		return info, err
+	}
+	sent := len(snapshotCalls(calls))
+	box.tick(context.Background())
+	if fresh := snapshotCalls(calls)[sent:]; len(fresh) != 0 {
+		t.Fatalf("calls = %+v", fresh)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("log still present: %v", err)
+	}
 }
