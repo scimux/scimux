@@ -440,3 +440,62 @@ func TestTeamCommentsReadReportsDamagedEditTarget(t *testing.T) {
 	rec := doTeam(h, http.MethodGet, subReadPath()+"/comments?after=0", "")
 	assertAPIError(t, rec, http.StatusInternalServerError, "copy_damaged")
 }
+
+func TestTeamCommentsReadOmitsInvalidAnnotations(t *testing.T) {
+	h, dir := testTeamSurface(t, team.NewClient())
+	seedSub(t, dir, baseSub())
+	id := team.CopyID{Server: teamServerID, Owner: subOwner, Chat: subChat, Generation: subGen}
+	viewer, err := identity.LoadInstallation(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := team.EnsurePeopleCopyInstance(dir, id); err != nil {
+		t.Fatal(err)
+	}
+	rows := []team.MirrorRecord{
+		{Seq: 1, Key: "c/0000000000000001", Author: subOwner, At: "2026-11-14T09:30:00.000Z", Body: json.RawMessage(`{"v":1,"t":"comment","text":"hello","anchor":0}`)},
+		{Seq: 2, Key: "r/0000000000000002", Author: subOwner, At: "2026-11-14T09:31:00.000Z", Body: json.RawMessage(`{"v":1,"t":"reaction","target":1,"emoji":"thumbs_up","active":true}`)},
+		editRecord(3, string(viewer), 1, "not the author"),
+	}
+	if err := team.AppendCopy(dir, id, team.CommentsLog, rows); err != nil {
+		t.Fatal(err)
+	}
+	rec := doTeam(h, http.MethodGet, subReadPath()+"/comments?after=0", "")
+	var got struct {
+		Entries   []map[string]any     `json:"entries"`
+		Edits     []team.EditEvent     `json:"edits"`
+		Reactions []team.ReactionEvent `json:"reactions"`
+	}
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &got) != nil {
+		t.Fatalf("comments read = %d %s", rec.Code, rec.Body.String())
+	}
+	if len(got.Edits) != 0 || len(got.Reactions) != 0 || len(got.Entries) != 1 {
+		t.Fatalf("invalid annotations were not omitted: edits=%+v reactions=%+v entries=%d", got.Edits, got.Reactions, len(got.Entries))
+	}
+}
+
+func TestTeamCommentsReadDoesNotTrustAWrongTargetRecord(t *testing.T) {
+	h, dir := testTeamSurface(t, team.NewClient())
+	seedSub(t, dir, baseSub())
+	id := team.CopyID{Server: teamServerID, Owner: subOwner, Chat: subChat, Generation: subGen}
+	viewer, err := identity.LoadInstallation(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedReactionTarget(t, dir, id, string(viewer))
+	if err := team.AppendCopy(dir, id, team.CommentsLog, []team.MirrorRecord{editRecord(2, string(viewer), 1, "draft v2")}); err != nil {
+		t.Fatal(err)
+	}
+	originalRead := readReactionCopy
+	t.Cleanup(func() { readReactionCopy = originalRead })
+	readReactionCopy = func(string, team.CopyID, string, uint64, int, int) ([]team.MirrorRecord, uint64, error) {
+		return []team.MirrorRecord{{Seq: 9, Key: "c/0000000000000009", Author: string(viewer), Body: json.RawMessage(`{"v":1,"t":"comment","text":"other","anchor":0}`)}}, 9, nil
+	}
+	rec := doTeam(h, http.MethodGet, subReadPath()+"/comments?after=0", "")
+	var got struct {
+		Edits []team.EditEvent `json:"edits"`
+	}
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &got) != nil || len(got.Edits) != 0 {
+		t.Fatalf("a target record at another sequence was trusted: %d %s", rec.Code, rec.Body.String())
+	}
+}
