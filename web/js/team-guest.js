@@ -1955,6 +1955,14 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
       return onConfirmed(result);
     } finally { peopleFileFlights.delete(flight); }
   }
+  // D6c: a room's post or upload answered 507 (plan §2.4). The room stays full until a list
+  // shows it below high; the header and the composer follow.
+  function refuseRoom(key) {
+    if (open?.key !== key || !open.view.kind) return;
+    open.roomFullByPost = true;
+    panel.changed();
+    roomHeader(open.view);
+  }
   function postCommentRequest(key, pending) {
     return api(LIST + "/" + key + "/comments", { method: "POST", body: JSON.stringify(pending) }).catch(error => {
       if (error.status === 507 && open?.key === key) { open.roomFullByPost = true; panel.changed(); }
@@ -1991,11 +1999,21 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
       peopleDurablePending.set(scope, [snapshot]);
       check(); admission.onPrepared(snapshot); check();
       const suffix = "?copy_instance=" + encodeURIComponent(context.copyInstance) + (instance ? "&chat_instance=" + encodeURIComponent(instance) : "");
-      return postPeopleFile(LIST + "/" + key + "/comments" + suffix, JSON.stringify(pending.request), snapshot, result => {
-        if (open === current) { current.lastRead = 0; startRead(); }
-        if (owner === current) { current.lastRead = 0; startOwnerRead(); }
-        return {...result, peoplePending:snapshot};
-      });
+      try {
+        return await postPeopleFile(LIST + "/" + key + "/comments" + suffix, JSON.stringify(pending.request), snapshot, result => {
+          if (open === current) { current.lastRead = 0; startRead(); }
+          if (owner === current) { current.lastRead = 0; startOwnerRead(); }
+          return {...result, peoplePending:snapshot};
+        });
+      } catch (error) {
+        if (error.status !== 507 || open?.key !== key || !open.view.kind) throw error;
+        // D6c: a room that answers 507 to a file publish stored nothing. Retire the file publication
+        // (its files stay staged in the composer) and report the room as full.
+        await peopleFileStore.decidePeoplePublication({scope, publication:snapshot.publication, expected:snapshot, proof:{state:"locally_discarded"}, current:admission.current});
+        peopleDurablePending.set(scope, (peopleDurablePending.get(scope) || []).filter(item => item.publication !== snapshot.publication));
+        refuseRoom(key);
+        throw Object.assign(new Error(ROOM_FULL_TEXT), {code:"ROOM_FULL"});
+      }
     }
     const native = context.owner ? (localNodes().find(item => item.id === selectedNode())?.instance_id || "") : "";
     const scope = peopleRecoveryScope(context, native);
