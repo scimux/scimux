@@ -5527,3 +5527,174 @@ test("cancelling a lane leave deletes nothing", async () => {
   assert.equal(f.doc.activeElement, f.get("guestremove"));
   f.feature.destroy();
 });
+
+/* G4: People edits — rendering, in-place updates, owner copies, classification and D7 captures.
+   Synthetic fixtures only (Ada, Ben, Chen). The fake DOM is string-based, so in-place updates are
+   checked on a turn stub that records every write the sync makes to a rendered bubble. */
+const editRecord = (seq, target, text, author = "ben", at = "t" + seq) => ({v:1, t:"edit", seq, key:"e/" + String(seq).padStart(16, "0"), target, text, at, author, mine:false});
+const editsAnswer = (entries, next, edits = [], more = false) => ({...commentsAnswer(entries, next, more), edits});
+function editTurnStub(cseq, gkey, extra = {}) {
+  const writes = {body:[], label:[], structure:[]};
+  const body = {dataset:{}, set innerHTML(value) { writes.body.push(value); }, get innerHTML() { return ""; }};
+  const label = {set innerHTML(value) { writes.label.push(value); }, get innerHTML() { return writes.label.at(-1) ?? ""; }};
+  const bubble = {insertAdjacentHTML() { writes.structure.push("bubble-insert"); }, remove() { writes.structure.push("bubble-remove"); }};
+  const control = {dataset:{}, remove() { writes.structure.push("control-remove"); }};
+  const parts = {"[data-edit-body]":body, "[data-edit-label]":label, "[data-reaction-chips]":{innerHTML:""}, "[data-reaction-entry]":control, ".bubble":bubble};
+  return {writes, dataset:{cseq:String(cseq), gkey, ...extra}, querySelector: selector => parts[selector] ?? null,
+    insertAdjacentHTML() { writes.structure.push("turn-insert"); }, remove() { writes.structure.push("turn-remove"); }};
+}
+
+test("a People edit in the same page renders the current text, and a later page updates the rendered bubble in place", async () => {
+  const view = {...base, access:"write", comments_last:3, people_copy_instance:undefined};
+  const key = guestKey(view), stub = editTurnStub(1, key);
+  let polls = 0;
+  const f = nativeViewFixture(async path => path === "/api/team/subscriptions" ? list([view], [{id:"s", delivery:"ok"}]) : readAnswer([], 0, false, view),
+    async path => {
+      const after = new URL(path, "http://scimux").searchParams.get("after");
+      polls++;
+      if (after === "0") return editsAnswer([{seq:1, anchor:0, author:"ben", mine:false, text:"draft v1", at:"t1"}], 1);
+      return editsAnswer([], 3, [editRecord(2, 1, "draft v2"), editRecord(3, 1, "draft v3")]);
+    }, undefined, {reactionTurns:[stub]});
+  f.feature.tick(); await f.feature.settled(); f.open(); await f.feature.settled();
+  assert.equal(polls, 1);
+  assert.match(f.get("msgs").innerHTML, /<div class="gtext" data-edit-body><p>draft v1<\/p><\/div>/);
+  assert.deepEqual(stub.writes.body, []);
+  f.setTime(5000); f.feature.tick(); await f.feature.settled();
+  assert.equal(polls, 2);
+  assert.deepEqual(stub.writes.body, ["draft v3"], "the latest valid edit replaces the text in the rendered node");
+  assert.equal(stub.writes.label.at(-1), '<span class="edited-label" title="Edited t3">edited</span>');
+  assert.deepEqual(stub.writes.structure, [], "the turn, its bubble, its controls and its chips keep their nodes");
+  f.feature.destroy();
+});
+
+test("a People edit in the same page renders edited at once, and an edit by anyone but the target author is ignored", async () => {
+  const view = {...base, access:"write", comments_last:3, people_copy_instance:undefined};
+  const f = nativeViewFixture(async path => path === "/api/team/subscriptions" ? list([view], [{id:"s", delivery:"ok"}]) : readAnswer([], 0, false, view),
+    async () => editsAnswer([{seq:1, anchor:0, author:"ben", mine:false, text:"draft v1", at:"t1"}], 3,
+      [editRecord(2, 1, "draft v2"), editRecord(3, 1, "forged", "chen")]));
+  f.feature.tick(); await f.feature.settled(); f.open(); await f.feature.settled();
+  const html = f.get("msgs").innerHTML;
+  assert.match(html, /<div class="gtext" data-edit-body data-edit-shown="draft v2"><p>draft v2<\/p><\/div><span data-edit-label><span class="edited-label" title="Edited t2">edited<\/span><\/span>/);
+  assert.doesNotMatch(html, /draft v1|forged/);
+  f.feature.destroy();
+});
+
+test("a turn whose editor is open is not touched by an incoming edit", async () => {
+  const view = {...base, access:"write", comments_last:4, people_copy_instance:undefined};
+  const key = guestKey(view), editing = editTurnStub(1, key, {editing:""}), idle = editTurnStub(2, key);
+  const f = nativeViewFixture(async path => path === "/api/team/subscriptions" ? list([view], [{id:"s", delivery:"ok"}]) : readAnswer([], 0, false, view),
+    async path => new URL(path, "http://scimux").searchParams.get("after") === "0"
+      ? editsAnswer([{seq:1, anchor:0, author:"ben", mine:false, text:"draft v1", at:"t1"}, {seq:2, anchor:0, author:"ben", mine:false, text:"draft v1b", at:"t1b"}], 2)
+      : editsAnswer([], 4, [editRecord(3, 1, "draft v2"), editRecord(4, 2, "draft v2b")]), undefined, {reactionTurns:[editing, idle]});
+  f.feature.tick(); await f.feature.settled(); f.open(); await f.feature.settled();
+  f.setTime(5000); f.feature.tick(); await f.feature.settled();
+  assert.deepEqual(idle.writes.body, ["draft v2b"], "an idle turn takes the edit");
+  assert.deepEqual(editing.writes, {body:[], label:[], structure:[]}, "an open editor's turn is left exactly as it was");
+  f.feature.destroy();
+});
+
+test("file comments show an edit in place of their caption and keep their files, and an empty edit leaves files only", () => {
+  const key = guestKey(base), copy = "c".repeat(32);
+  const files = [{id:"a".repeat(16), sha256:"b".repeat(64), size:10, name:"notes.txt", mime:"text/plain"}];
+  const captioned = {seq:1, anchor:0, author:"ben", mine:false, text:"caption v1", at:"t1", attachments:files};
+  const replaced = guestMessageHTML({...captioned, edit:{text:"draft v2", at:"t2", edited:true}}, {}, "", {}, key, "", "", undefined, copy, [], true);
+  assert.match(replaced, /data-edit-shown="draft v2"><p>draft v2<\/p><\/div>/);
+  assert.doesNotMatch(replaced, /caption v1/);
+  assert.match(replaced, /class="attrow"/);
+  assert.match(replaced, /notes\.txt/);
+  const emptied = guestMessageHTML({...captioned, edit:{text:"", at:"t2", edited:true}}, {}, "", {}, key, "", "", undefined, copy, [], true);
+  assert.match(emptied, /<div class="gtext" data-edit-body data-edit-shown=""><\/div>/);
+  assert.doesNotMatch(emptied, /caption v1/);
+  assert.match(emptied, /notes\.txt/);
+});
+
+test("guest bubbles without an edit carry an empty label slot, and an edit escapes its attribute value", () => {
+  const plain = guestMessageHTML({seq:1, anchor:0, author:"ben", mine:false, text:"draft v1", at:"t1"}, {}, "", {}, "", "", "", undefined, "", [], true);
+  assert.match(plain, /<div class="gtext" data-edit-body>[\s\S]*draft v1[\s\S]*<\/div><span data-edit-label><\/span>/);
+  assert.doesNotMatch(plain, /edited/);
+  const quoted = guestMessageHTML({seq:1, anchor:0, author:"ben", mine:false, text:"draft v1", at:"t1", edit:{text:'say "v2"', at:"t2", edited:true}}, {}, "", {}, "", "", "", undefined, "", [], true);
+  assert.match(quoted, /data-edit-shown="say &quot;v2&quot;"/);
+  assert.match(quoted, /title="Edited t2"/);
+});
+
+test("the edited label and the edit body are styled, with the label in the bubble's own colour on owner bubbles", () => {
+  const css = readFileSync(new URL("../css/chat.css", import.meta.url), "utf8");
+  assert.match(css, /\.gtext\s*\{[^}]*display:\s*contents/);
+  assert.match(css, /\.edited-label\s*\{[^}]*color:\s*var\(--dim\)/);
+  assert.match(css, /\.turn\.user \.edited-label\s*\{[^}]*color:\s*inherit/);
+});
+
+test("an owner copy collects People edits, exposes their display state and changes its render when an edit arrives", async () => {
+  const copy = "d".repeat(32), view = {...base, access:"owner", state:"live", people_copy_instance:copy, local_order:0};
+  let published = false, ownerChanges = 0;
+  const f = nativeViewFixture(async path => path === "/api/team/subscriptions" ? list([view], [{id:"s", delivery:"ok"}]) : readAnswer([], 1, false, view),
+    async path => new URL(path, "http://scimux").searchParams.get("after") === "0"
+      ? editsAnswer([{seq:1, anchor:0, author:"ben", mine:false, text:"draft v1", at:"t1"}], 1)
+      : editsAnswer([], 2, published ? [editRecord(2, 1, "draft v2")] : []),
+    n => new Uint8Array(n), {selectedNode:() => "n1", selectedUID:() => "c", panel:{ownerChanged() { ownerChanges++; }}});
+  f.feature.tick(); await f.feature.settled();
+  f.feature.setOwnerShare("n1", {node:"n1", uid:"c", server:"s", generation:"g", state:"active"}); await f.feature.settled();
+  const before = f.feature.ownerSnapshots()[0];
+  assert.equal(before.editState.size, 0);
+  assert.deepEqual(before.editEvents, []);
+  assert.equal(guestModule.ownerDiscussionSignature([{...before}]), guestModule.ownerDiscussionSignature([{...before, editState:new Map()}]), "the derived display state is never part of the signature");
+  const changesBefore = ownerChanges;
+  published = true; f.setTime(6000); f.feature.tick(); await f.feature.settled();
+  assert.ok(ownerChanges > changesBefore, "an arriving edit changes the owner render");
+  const after = f.feature.ownerSnapshots()[0];
+  assert.equal(after.editState.get(1).text, "draft v2");
+  assert.equal(after.editState.get(1).edited, true);
+  assert.equal(after.editEvents.length, 1);
+  assert.notEqual(guestModule.ownerDiscussionSignature([after]), guestModule.ownerDiscussionSignature([before]));
+  f.feature.destroy();
+});
+
+async function classifyPage(page) {
+  const view = {...base, access:"owner", local_node:"local", unread:true, comments_last:2, seen_comments:0};
+  const f = nativeViewFixture(async path => path === "/api/team/subscriptions" ? list([view]) : readAnswer(), async () => page);
+  f.feature.tick(); await f.feature.settled();
+  const status = f.feature.tab.ownerUnreadStatus("local");
+  f.feature.destroy();
+  return status;
+}
+test("classification counts a valid edit as neutral: alone it is read, beside another person's comment it is unread", async () => {
+  const mine = {seq:1, anchor:0, author:"ada", mine:true, text:"own", at:"t1"};
+  assert.equal(await classifyPage(editsAnswer([mine], 2, [editRecord(2, 1, "draft v2", "ada")])), "read");
+  const incoming = {seq:1, anchor:0, author:"ben", mine:false, text:"incoming", at:"t1"};
+  assert.equal(await classifyPage(editsAnswer([incoming], 2, [editRecord(2, 1, "draft v2")])), "unread");
+});
+test("classification keeps an unexplained or malformed edit as a gap that reads unknown", async () => {
+  const mine = {seq:1, anchor:0, author:"ada", mine:true, text:"own", at:"t1"};
+  assert.equal(await classifyPage(editsAnswer([mine], 2)), "unknown");
+  assert.equal(await classifyPage(editsAnswer([mine], 2, [{...editRecord(2, 1, "x", ""), author:""}])), "unknown");
+  assert.equal(await classifyPage(editsAnswer([mine], 2, [{...editRecord(2, 1, "x"), t:"reaction"}])), "unknown");
+  assert.equal(await classifyPage(editsAnswer([mine], 2, [{...editRecord(2, 1, "x"), mine:"yes"}])), "unknown");
+});
+
+function sharedCommentBubble(seq) {
+  const selected = new Set();
+  const turn = { dataset: { cseq: String(seq) }, nextElementSibling: null, classList: {
+    add(value) { selected.add(value); }, remove(value) { selected.delete(value); }, contains(value) { return selected.has(value); },
+  } };
+  const bubble = { closest(sel) { return sel === ".bubble" ? bubble : sel === "[data-seq], [data-cseq]" ? turn : null; } };
+  turn.insertAdjacentHTML = (_where, html) => { turn.rowHTML = html; turn.nextElementSibling = { dataset: { gactions: "" }, remove() { turn.nextElementSibling = null; } }; };
+  return { turn, bubble };
+}
+test("copy, fork, send to and bookmark receive the current edited text, never the original", async () => {
+  const calls = [], bookmarkOps = [], entry = {seq:1, anchor:0, author:"ben", mine:false, text:"draft v1", at:"t1"};
+  const f = nativeViewFixture(async path => path === "/api/team/subscriptions" ? list([base]) : readAnswer([], 0, false, base),
+    async () => editsAnswer([entry], 2, [editRecord(2, 1, "draft v2")]), undefined,
+    {bookmarks:() => [], uiMutate:op => bookmarkOps.push(op), openSendTo:opts => calls.push(["sendto", opts]),
+     panel:{fork:c => calls.push(["fork", c]), copy:t => calls.push(["copy", t])}});
+  f.feature.tick(); await f.feature.settled(); f.open(); await f.feature.settled();
+  f.click("msgs", sharedCommentBubble(1).bubble);
+  for (const name of ["copy", "fork", "sendto", "bookmark"]) {
+    f.click("msgs", {dataset:{gact:name}, closest: s => s === "[data-gact]" ? {dataset:{gact:name}} : null});
+  }
+  assert.deepEqual(calls.map(c => c[0]), ["copy", "fork", "sendto"]);
+  for (const [, value] of calls) assert.match(JSON.stringify(value), /draft v2/);
+  assert.equal(bookmarkOps.length, 1);
+  assert.equal(bookmarkOps[0].bookmark.text, "draft v2");
+  assert.doesNotMatch(JSON.stringify([calls, bookmarkOps]), /draft v1/);
+  f.feature.destroy();
+});

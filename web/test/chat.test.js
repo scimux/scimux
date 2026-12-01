@@ -10773,3 +10773,14 @@ test("idle earlier loading ignores a second trigger while its anchored poll is i
   release({status:200,etag:'"held"',data:{turns:[{role:"user",uid:"uid-a",segment:3,record:100,text:"turn"}],live:"quiet",log_uid:"uid-a",segment_index:3,omitted_turns:20,prior_turns:0,assets:{}}});
   await new Promise(resolve=>setImmediate(resolve));ctx.feature.destroy();
 });
+
+test('owner discussion renders the current text of an edited People comment, with the edited label', async () => {
+ const copy={uid:'u',key:'s/o/u/g',view:{server:'s',access:'owner',state:'live'},reactionCopyInstance:'',reactionState:[],online:true,names:{p:'Person'},people:{},
+  mirrors:[{seq:1,local_segment:0,local_record:1}],comments:[{seq:1,anchor:1,text:'draft v1',author:'p',mine:false,at:'t1'}],
+  editState:new Map([[1,{text:'draft v2',at:'t2',edited:true}]])};
+ const ctx=makeFeature({deps:{ownerDiscussion:()=>[copy]},chatPayload:{turns:[{role:'assistant',uid:'u',segment:0,record:1,text:'source'}],log_uid:'u',live:'quiet',source:'codex'}});
+ ctx.feature.bind();await ctx.feature.loadHistory('n1','');
+ const html=ctx.roots.msgs.innerHTML;
+ assert.match(html,/data-edit-shown="draft v2"/);assert.match(html,/draft v2/);assert.doesNotMatch(html,/draft v1/);assert.match(html,/title="Edited t2"/);
+ ctx.feature.destroy();
+});
