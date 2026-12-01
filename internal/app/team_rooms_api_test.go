@@ -307,3 +307,52 @@ func TestRoomSubscriptionsKeepTheBaseFileFormat(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// TestOrdinarySubscriptionJSONStaysTheBaseShape pins the wire shape of an
+// ordinary subscription: the room fields are omitted, so the base keys
+// remain byte-identical (G2, plan §2.3).
+func TestOrdinarySubscriptionJSONStaysTheBaseShape(t *testing.T) {
+	list := subListResponse{
+		Subscriptions: []subscriptionView{{
+			Server: teamServerID, ServerName: "Lab One", Owner: subOwner, OwnerName: "Ada",
+			Chat: subChat, Generation: subGen, Title: "Synthetic title", Access: "read", State: "live",
+			MirrorLast: 4, SeenMirror: 1, CommentsLast: 2, SeenComments: 0, Unread: true,
+			FirstSeen: "2026-11-12T09:30:00Z",
+		}},
+		Servers: []subscriptionServerView{{ID: teamServerID, Delivery: "ok"}},
+	}
+	raw, err := json.Marshal(list)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"subscriptions":[{"server":"` + teamServerID + `","server_name":"Lab One","owner":"` + subOwner +
+		`","owner_name":"Ada","chat":"` + subChat + `","generation":"` + subGen +
+		`","title":"Synthetic title","access":"read","state":"live","mirror_last":4,"seen_mirror":1,` +
+		`"comments_last":2,"seen_comments":0,"unread":true,"first_seen":"2026-11-12T09:30:00Z"}],` +
+		`"servers":[{"id":"` + teamServerID + `","delivery":"ok"}],"truncated":false}`
+	if string(raw) != want {
+		t.Fatalf("ordinary list JSON\n got %s\nwant %s", raw, want)
+	}
+}
+
+// TestRefusedServerEndsItsRoomsAndDropsNothingSilently: a refused server keeps
+// its room subscription, which ends, and reports delivery "refused" as today
+// (pins the base behaviour for rooms).
+func TestRefusedServerEndsItsRoomsAndDropsNothingSilently(t *testing.T) {
+	script := roomsScript(roomChannel(roomChat, "Synthetic room", "group", member(subOwner, "write"), "", "", 0))
+	h, _, _ := subSurface(t, script)
+	clock := holdClock(t, h)
+	readSubList(t, h)
+	script.mu.Lock()
+	script.channelsStatus = http.StatusUnauthorized
+	script.mu.Unlock()
+	*clock = clock.Add(10 * time.Second)
+	list, _ := readSubList(t, h)
+	if list.Servers[0].Delivery != "refused" {
+		t.Fatalf("delivery %q, want refused", list.Servers[0].Delivery)
+	}
+	sub := mustFindSub(t, list, teamServerID, roomChat, subGen)
+	if sub.State != "ended" {
+		t.Fatalf("the room ends, it is not dropped: %+v", sub)
+	}
+}
