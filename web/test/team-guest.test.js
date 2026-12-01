@@ -9,6 +9,7 @@ import { createBubbleActionController } from '../js/menu.js';
 import { createPeopleFileStore, createIndexedDBPeopleDriver } from "../js/people-file-store.js";
 import { createGuestFeature, guestGroups, guestKey, guestStateText, guestErrorText, guestEntryHTML, guestMessageHTML, guestHexKey } from "../js/team-guest.js";
 import { createCardsFeature } from "../js/cards.js";
+import { createComposerFeature } from "../js/composer.js";
 import { harnessTermsHTML } from "../js/harness.js";
 
 const base = { server: "s", server_name: "Server", owner: "o", owner_name: "Owner", chat: "c", generation: "g", title: "Chat", access: "read", state: "live", mirror_last: 1, seen_mirror: 0, comments_last: 0, seen_comments: 0, unread: false, first_seen: "1" };
@@ -5855,6 +5856,79 @@ test('D5: a received chat without a room has no ⓘ, and an own chat keeps its o
   f.get('infobtn').hidden = false;
   f.feature.syncHeaderButtons(false);
   assert.equal(f.get('infobtn').hidden, false, 'an own chat\'s ⓘ is not hidden by the guest');
+});
+
+// D6b (G9c, real binaries): the composer's send handler, the guest's publish, a list
+// poll and the composer's chrome in one fixture. A room at 98 % answers 507 to the send.
+// The list poll at 98 % must not reopen the composer: the flag holds while the room is
+// high or full, and the header says the group is full.
+function composerElement() {
+  const attrs = {}, listeners = new Map();
+  return {
+    id: '', innerHTML: '', textContent: '', get innerText() { return this.textContent; }, value: '', hidden: false, disabled: false, title: '',
+    dataset: {}, style: {}, children: [], parentNode: null, classList: classListOf(), attrs,
+    setAttribute(name, value) { attrs[name] = String(value); }, getAttribute(name) { return Object.prototype.hasOwnProperty.call(attrs, name) ? attrs[name] : null; },
+    addEventListener(type, fn) { listeners.set(type, [...(listeners.get(type) || []), fn]); }, removeEventListener() {}, listeners,
+    focus() {}, blur() {}, select() {}, contains(node) { return node === this; }, closest() { return null; },
+    querySelector() { return null; }, querySelectorAll() { return []; }, insertAdjacentHTML() {},
+    appendChild(child) { this.children.push(child); child.parentNode = this; return child; }, remove() {},
+    getBoundingClientRect() { return { left: 0, top: 0, width: 300, height: 40, right: 300, bottom: 40 }; },
+    scrollHeight: 40, offsetHeight: 40, clientHeight: 40, scrollTop: 0,
+  };
+}
+const usagePercent = pct => ({ log_bytes: pct, log_max: 100, blob_bytes: 0, blob_max: 100, blobs: 0, blobs_max: 10 });
+test('D6b: the composer send of a room at 98 % that answers 507 keeps the room full across list polls, with the draft in the composer', async () => {
+  const v = roomView({ usage: usagePercent(98) });
+  let composer = null, posts = 0;
+  const api = async (path, opts) => {
+    if (path === '/api/team/subscriptions') return roomAnswer([v]);
+    if (opts && opts.method === 'POST') { posts++; throw Object.assign(new Error('{"error":"server_full"}'), { status: 507 }); }
+  };
+  const f = roomFixture(api, { panel: { select() {}, removed() {}, changed: () => composer?.refreshDestination() } });
+  const alerts = [];
+  const roots = {};
+  for (const id of ['recovery', 'destinationPeople', 'destinationAgent', 'destination', 'sendbtn', 'promptbar', 'prompt', 'attstage', 'attmenu', 'attimg', 'attfile', 'attadd']) roots[id] = composerElement();
+  try {
+    await openRoom(f, v);
+    composer = createComposerFeature({
+      roots,
+      document: { execCommand: () => false, activeElement: null, body: composerElement(), documentElement: composerElement(), createElement: () => composerElement(), addEventListener() {}, removeEventListener() {} },
+      storage: { getItem: () => null, setItem() {}, removeItem() {} },
+      sel: () => 'team/' + guestKey(v),
+      nodeById: () => null,
+      alert: message => alerts.push(message),
+      esc: text => String(text),
+      icons: {},
+      now: () => 1_000_000,
+      agentAllowed: () => false,
+      peopleContext: () => f.feature.peopleContext(),
+      sendPeople: (...args) => f.feature.sendPeople(...args),
+    });
+    composer.bind();
+    composer.onSelect();
+    await f.feature.settled();
+    composer.setPromptText('saved text');
+    await composer.sendPrompt();
+    await f.feature.settled();
+    assert.equal(posts, 1, 'the composer posted once');
+    assert.ok(alerts.includes('This group is full — ask the server operator'), 'the send says the group is full: ' + alerts.join(' | '));
+    assert.equal(f.feature.peopleContext().writable, false, 'the room is full for the composer');
+    assert.equal(roots.prompt.attrs.contenteditable, 'false', 'the composer is off');
+    assert.equal(roots.promptbar.classList.contains('closed'), true, 'the composer bar is closed');
+    assert.equal(composer.promptText(), 'saved text', 'the draft stays in the composer');
+    assert.equal(f.get('gueststate').textContent, 'This group is full — ask the server operator', 'the header says the group is full');
+    // The list still says 98 %; a poll must keep the room full.
+    await f.feature.refresh();
+    await f.feature.settled();
+    assert.equal(f.feature.peopleContext().writable, false, 'a list at 98 % after the refusal keeps the room full');
+    assert.equal(f.get('gueststate').textContent, 'This group is full — ask the server operator', 'the header still says the group is full after a poll');
+    composer.refreshDestination();
+    assert.equal(roots.prompt.attrs.contenteditable, 'false', 'the composer stays off after a poll');
+    assert.equal(composer.promptText(), 'saved text', 'the draft is still in the composer');
+  } finally {
+    composer?.destroy();
+    f.feature.destroy();
+  }
 });
 
 test('G6: the details list the members A–Z and say who renamed the group', async () => {
