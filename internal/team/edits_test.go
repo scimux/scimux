@@ -192,6 +192,8 @@ func TestReplayEditsIgnoresOutOfOrderDuplicatesAndInvalidTargets(t *testing.T) {
 		comment(17, "Ada", `{"v":1,"t":"comment","text":"","anchor":0}`),
 		edit(18, "Ada", 17, "target is not a valid comment"),
 		edit(19, "Ada", 19, "self target"),
+		{Seq: 20, Key: "e/0000000000000014", Author: "Ada", Body: json.RawMessage(`{"v":1,"t":"edit","text":"no target field"}`)},
+		{Seq: 21, Key: "e/0000000000000015", Author: "Ada", Body: json.RawMessage(`{"v":1,"t":"edit","target":"1","text":"string target"}`)},
 	}
 	got := ReplayEdits(records)
 	texts := make(map[uint64]string, len(got))
