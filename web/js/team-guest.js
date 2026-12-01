@@ -2027,7 +2027,19 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
       peopleTextPending.set(scope, pending);
     }
     if (!durable && typeof toast === "function") toast("People message retry is available only while this page remains open." + (storageUnavailable ? " Previous saved retries could not be checked." : ""));
-    const result = await postCommentRequest(key, pending);
+    let result;
+    try { result = await postCommentRequest(key, pending); }
+    catch (error) {
+      if (error.status !== 507 || open?.key !== key || !open.view.kind) throw error;
+      // D6: a room that answers 507 stored nothing, so the text is not unconfirmed. Retire
+      // the local retry (the durable one too) and report the room as full.
+      if (durable) {
+        await peopleFileStore.retirePeopleTextPublication({scope, publication:durable.publication, expected:durable, current:admission.current});
+        peopleDurableText.set(scope, (peopleDurableText.get(scope) || []).filter(item => item.publication !== durable.publication));
+      }
+      if (peopleTextPending.get(scope) === pending) peopleTextPending.delete(scope);
+      throw Object.assign(new Error("This group is full — ask the server operator"), {code:"ROOM_FULL"});
+    }
     if (!Number.isSafeInteger(result?.seq) || result.seq <= 0) throw new Error("Comment delivery is unconfirmed");
     if (storageUnavailable) result.peopleTextStorageUnavailable = true;
     if (peopleTextPending.get(scope) === pending) peopleTextPending.delete(scope);
