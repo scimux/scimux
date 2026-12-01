@@ -128,7 +128,7 @@ import { createSheetsFeature } from "./sheets.js";
 import { createPairingFeature, createDeviceList, createUnlinkControl, createPairControl, createHomeScreenControl, homeScreenInstallable } from "./pairing-ui.js";
 import { createSharingSection } from "./team-ui.js";
 import { createShareFeature, SHARE_ICON } from "./team-share.js";
-import { createGuestFeature } from "./team-guest.js";
+import { createGuestFeature, refusalWatchingFetch } from "./team-guest.js";
 import { hubSections } from "./team-hub.js";
 import { createBubbleActionController } from "./menu.js";
 import { createPollingFeature } from "./polling.js";
@@ -1007,7 +1007,7 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, document, win
     icons: { ICON_PLUS, ICON_IMAGE, ICON_FILE, ICON_SEND, ICON_STOP },
     api,
     withCsrf,
-    fetchImpl,
+    fetchImpl: refusalWatchingFetch(fetchImpl, guestFeature),
     FormData,
     URL,
     setInterval,

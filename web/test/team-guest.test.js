@@ -10,6 +10,7 @@ import { createPeopleFileStore, createIndexedDBPeopleDriver } from "../js/people
 import { createGuestFeature, guestGroups, guestKey, guestStateText, guestErrorText, guestEntryHTML, guestMessageHTML, guestHexKey } from "../js/team-guest.js";
 import { createCardsFeature } from "../js/cards.js";
 import { createComposerFeature } from "../js/composer.js";
+import { refusalWatchingFetch } from "../js/team-guest.js";
 import { harnessTermsHTML } from "../js/harness.js";
 
 const base = { server: "s", server_name: "Server", owner: "o", owner_name: "Owner", chat: "c", generation: "g", title: "Chat", access: "read", state: "live", mirror_last: 1, seen_mirror: 0, comments_last: 0, seen_comments: 0, unread: false, first_seen: "1" };
@@ -3388,7 +3389,7 @@ test('D6c: a room whose People file upload answers 507 is the room-full state, t
       sendPeople: (...args) => f.feature.sendPeople(...args),
       peopleFileStore: x.store,
       randomBytes: () => new Uint8Array([9,8,7,6,5,4,3,2]),
-      fetchImpl,
+      fetchImpl: refusalWatchingFetch(fetchImpl, f.feature),
       withCsrf: opts => opts,
       FormData: globalThis.FormData,
       URL: { createObjectURL: () => 'blob:synthetic', revokeObjectURL() {} },

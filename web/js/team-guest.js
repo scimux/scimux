@@ -243,6 +243,14 @@ export function guestGroups(subs, servers, people = {}) {
 
 // D6b: the room-full line after a 507 (the server refused the post; the list may still say 98 %).
 const ROOM_FULL_TEXT = "This group is full — ask the server operator";
+// D6c (upload): the composer's fetch, with each answer reported to the guest so a room's 507
+// upload makes the room full (plan §2.4). Other requests pass through unchanged.
+export function refusalWatchingFetch(fetchImpl, guest) {
+  return (path, options) => fetchImpl(path, options).then(response => {
+    guest.observeUpload(String(path), response.status);
+    return response;
+  });
+}
 export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes, uiMutate, bookmarks, openSendTo, toast, retainPeople, assetURL = path => path, people = () => ({}), localNodes = () => [], panel, bubbleController = createBubbleActionController(), storage = null, peopleFileStore = null, selectedNode, selectedUID, localAgentAvailable, confirmRemove, classificationTimeoutMs = 8000, hubSections = () => [], openSheet, closeSheets }) {
   let off = false;
   let destroyed = false;
@@ -1963,6 +1971,12 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
     panel.changed();
     roomHeader(open.view);
   }
+  // D6c (upload): a People file upload to a room answered 507. The route is the room's attachments
+  // route; the room is full until a list shows it below high.
+  function observeUpload(path, status) {
+    const match = status === 507 ? /^\/api\/team\/subscriptions\/([^?]+)\/attachments(?:\?|$)/.exec(path) : null;
+    if (match) refuseRoom(match[1].split("/").map(decodeURIComponent).join("/"));
+  }
   function postCommentRequest(key, pending) {
     return api(LIST + "/" + key + "/comments", { method: "POST", body: JSON.stringify(pending) }).catch(error => {
       if (error.status === 507 && open?.key === key) { open.roomFullByPost = true; panel.changed(); }
@@ -2178,7 +2192,7 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
     if (!resolved || anchor.getAttribute?.('href') !== resolved) return null;
     return {url:anchor.href || resolved, name:file.name};
   }
-  return { tick, refresh, refreshMarkers, bind, syncHeaderButtons, roomSheetInput,  destroy, settled, selectActivity, setOwnerShare, localIdentityChanged, ownerSnapshot, ownerSnapshots, localReviewContexts, readRetainedPeoplePending, readRetainedPeopleTextPending, retirePeopleText, canPreparePrompt, capturePromptAuthority, sharedPreview, peopleContext, sendPeople, pendingPeople, pendingPeopleText, retryPeople, finishPeople, clearPeoplePending, fencePeoplePending, refreshPeopleRecovery, refreshRetainedPeopleRecovery, jumpToSource, loaded: () => hasAnswer, hasActivity: id => activities().some(view => "team/" + guestKey(view) === id), tab: { tabHTML, activities, groups, mineUnread, mineUnknown, ownerUnread, ownerUnreadStatus, open: openActivity, selected: selectedActivity, hub, hubJoin, hubDirect, hubNew } };
+  return { tick, refresh, refreshMarkers, bind, observeUpload, syncHeaderButtons, roomSheetInput,  destroy, settled, selectActivity, setOwnerShare, localIdentityChanged, ownerSnapshot, ownerSnapshots, localReviewContexts, readRetainedPeoplePending, readRetainedPeopleTextPending, retirePeopleText, canPreparePrompt, capturePromptAuthority, sharedPreview, peopleContext, sendPeople, pendingPeople, pendingPeopleText, retryPeople, finishPeople, clearPeoplePending, fencePeoplePending, refreshPeopleRecovery, refreshRetainedPeopleRecovery, jumpToSource, loaded: () => hasAnswer, hasActivity: id => activities().some(view => "team/" + guestKey(view) === id), tab: { tabHTML, activities, groups, mineUnread, mineUnknown, ownerUnread, ownerUnreadStatus, open: openActivity, selected: selectedActivity, hub, hubJoin, hubDirect, hubNew } };
 }
 
 export function guestStateText(view) {
