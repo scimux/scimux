@@ -241,6 +241,8 @@ export function guestGroups(subs, servers, people = {}) {
   return result.filter(group => group.items.length || group.lanes.some(lane => lane.items.length));
 }
 
+// D6b: the room-full line after a 507 (the server refused the post; the list may still say 98 %).
+const ROOM_FULL_TEXT = "This group is full — ask the server operator";
 export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes, uiMutate, bookmarks, openSendTo, toast, retainPeople, assetURL = path => path, people = () => ({}), localNodes = () => [], panel, bubbleController = createBubbleActionController(), storage = null, peopleFileStore = null, selectedNode, selectedUID, localAgentAvailable, confirmRemove, classificationTimeoutMs = 8000, hubSections = () => [], openSheet, closeSheets }) {
   let off = false;
   let destroyed = false;
@@ -658,7 +660,9 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
           clearDisclosure();
           panel.removed();
         } else {
-          open.roomFullByPost = false;
+          // D6b: a 507 keeps the room full while the list says it is high or full; a room
+          // below high reopens. (The G6 rule cleared the flag at 98 %, which reopened the composer.)
+          if (["ok", "near"].includes(roomUsage(listed.usage).level)) open.roomFullByPost = false;
           open.view = listed;
           header(listed);
         }
@@ -841,8 +845,9 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
     $("chatmission").dataset.seat = "";
     $("chatmission").textContent = (view.kind === "direct" ? "Direct chat" : "Group") + " · " + view.server_name;
     const usage = roomUsage(view.usage);
-    $("gueststate").textContent = usage.level === "ok" ? "" : roomUsageText(view.title || title, usage);
-    $("gueststate").className = usage.level === "high" || usage.level === "full" ? "warn" : "";
+    const refused = Boolean(open?.roomFullByPost);
+    $("gueststate").textContent = refused ? ROOM_FULL_TEXT : usage.level === "ok" ? "" : roomUsageText(view.title || title, usage);
+    $("gueststate").className = refused || usage.level === "high" || usage.level === "full" ? "warn" : "";
     if (actions.leave) {
       $("guestremove").setAttribute("aria-label", actions.leave.label);
       $("guestremove").title = actions.leave.label;
@@ -2038,7 +2043,8 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
         peopleDurableText.set(scope, (peopleDurableText.get(scope) || []).filter(item => item.publication !== durable.publication));
       }
       if (peopleTextPending.get(scope) === pending) peopleTextPending.delete(scope);
-      throw Object.assign(new Error("This group is full — ask the server operator"), {code:"ROOM_FULL"});
+      roomHeader(open.view);
+      throw Object.assign(new Error(ROOM_FULL_TEXT), {code:"ROOM_FULL"});
     }
     if (!Number.isSafeInteger(result?.seq) || result.seq <= 0) throw new Error("Comment delivery is unconfirmed");
     if (storageUnavailable) result.peopleTextStorageUnavailable = true;
