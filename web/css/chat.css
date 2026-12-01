@@ -122,12 +122,16 @@ body.cards-open #msgs { overflow: hidden; }
 .turn.user .edited-label { color: inherit; }
 /* The inline editor replaces a bubble's text: it keeps the bubble's width and font, and every control is a 44 px target. */
 .message-editor { display: flex; flex-direction: column; gap: 0.4em; min-width: 0; }
-.message-editor textarea { width: 100%; box-sizing: border-box; font: inherit; min-height: 2.6em; resize: vertical; padding: 0.4em 0.5em; border: 1px solid var(--hairline); border-radius: 8px; background: var(--surface); color: inherit; }
+.message-editor textarea { width: 100%; box-sizing: border-box; font: inherit; min-height: 2.6em; resize: vertical; padding: 0.4em 0.5em; border: 1px solid var(--hairline); border-radius: 8px; background: var(--surface); color: var(--ink); }
 .message-edit-hint, .message-edit-reason { margin: 0; font-size: 0.85em; color: var(--dim); }
 .message-edit-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 0.5em; }
 .edit-act { min-width: 44px; min-height: 44px; padding: 0 0.9em; font: inherit; border: 1px solid var(--hairline); border-radius: 8px; background: transparent; color: inherit; cursor: pointer; }
 .message-editor .edit-act { min-width: 44px; min-height: 44px; }
 .message-editor .edit-primary { background: var(--work); color: #fff; border-color: transparent; }
+/* The editor opens only on the viewer's own bubble (--work, white text): the hint inherits that text, Save inverts to a surface button, and row controls get a visible outline on the teal. */
+.turn.user .message-edit-hint, .turn.user .message-edit-reason { color: inherit; }
+.turn.user .message-editor .edit-primary { background: var(--surface); color: var(--work); }
+.turn.user .edit-act { border-color: currentColor; }
 .edit-act:disabled { opacity: 0.5; cursor: default; }
 .reaction-chips:empty { display: none; }
 .bubble > :has(+ .reaction-chips:empty) { margin-bottom: 0; }
