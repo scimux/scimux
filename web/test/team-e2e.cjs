@@ -3423,8 +3423,15 @@ async function conversationTrace(mode,ownerSeat,readerSeat) {
     await owner.locator('#attstage .sx').click();await owner.locator('#prompt').fill('');
   } finally {await owner.unrouteAll({behavior:'wait'});}
   await owner.locator('#destinationagent').click();await owner.locator('#prompt').fill('/clear');await owner.locator('#sendbtn').click();
-  await owner.locator('.histload').waitFor({timeout:30000});await owner.locator('.histload').click();
-  await owner.locator('#msgs').getByText(discussion,{exact:true}).waitFor({timeout:30000});
+  /* The discussion is already on screen before /clear, so wait for the seam itself: the earlier segment renders either
+     behind a "show earlier turns" control or, when chat paging auto-loads it, as a history seam. Then click the control
+     while it is visible and require the earlier discussion text either way. */
+  const earlier=owner.locator('.histload'),discussionText=owner.locator('#msgs').getByText(discussion,{exact:true});
+  await until(async()=>(await owner.locator('.histload, #msgs .histseam').count())>0,30000,'/clear seam rendered');
+  await until(async()=>{
+    if((await earlier.count())>0&&await earlier.first().isVisible().catch(()=>false))await earlier.first().click({timeout:5000}).catch(()=>{});
+    return (await discussionText.count())===1;
+  },30000,'earlier discussion after /clear');
   const history=await ownerSeat.api('/api/nodes/'+chat.id+'/chat?history=1');
   assertID('trace-clear-history-seam-'+mode,(history.segments.length+(history.empty_segments||[]).length)>=2&&(await owner.locator('#msgs').getByText(discussion,{exact:true}).count())===1);
   manifest['trace-history-'+mode]={segments:history.segments.map(x=>({uid:x.log_uid,index:x.segment_index,seam:x.seam,reason:x.reason}))};await screenshot(owner,'trace-history-'+mode+'.png');
@@ -3453,6 +3460,14 @@ async function nativeTrace(mode,ownerSeat,readerSeat) {
 
   manifest['native-trace-'+mode]={source:link.source,destination:link.destination,before,after,submitted};await screenshot(owner,'native-trace-'+mode+'.png');
 }
+/* Live chat poll: the path with its tail or start window (plus an optional trace address). The paging reads
+   (page=) and the full history read (history=1) are different requests and must not satisfy a live-poll wait. */
+function isChatPoll(id) {
+  return r => {
+    const url = new URL(r.url());
+    return url.pathname === '/api/nodes/' + id + '/chat' && !url.searchParams.has('page') && !url.searchParams.has('history');
+  };
+}
 async function refusalTrace(mode,ownerSeat,readerSeat,newer) {
   const chat=await node(ownerSeat,'codex','refusal '+mode+' '+newer,'Synthetic refusal initial');
   await ownerSeat.api('/api/team/shares/'+chat.id,'PUT',{server:ownerSeat.serverID,scope:'all',members:[{seat:readerSeat.self,access:'write'}]});
@@ -3465,8 +3480,8 @@ async function refusalTrace(mode,ownerSeat,readerSeat,newer) {
   const source=owner.locator('#msgs .bubble').filter({hasText:comment}).first();await source.waitFor({timeout:40000});
   await source.click();await owner.locator('[data-gact=prompt]').click();
   const rejected='Refused '+mode+' '+newer+' [delay-dispatch] [reject-dispatch]';await owner.locator('#prompt').fill(rejected);
-  const observed=[];manifest['refusal-responses-'+mode+'-'+newer]=observed;owner.on('response',async r=>{if(r.url().endsWith('/api/nodes/'+chat.id+'/chat')&&r.status()===200){try{const j=await r.json();observed.push({error:j.error,restore_draft:j.restore_draft,trace_outcome:j.trace_outcome,pending:j.pending});}catch{}}});
-  const restored=owner.waitForResponse(async r=>{if(!r.url().endsWith('/api/nodes/'+chat.id+'/chat')||r.status()!==200)return false;try{return Boolean((await r.json()).error);}catch{return false;}},{timeout:30000});
+  const observed=[];manifest['refusal-responses-'+mode+'-'+newer]=observed;const livePoll=isChatPoll(chat.id);owner.on('response',async r=>{if(livePoll(r)&&r.status()===200){try{const j=await r.json();observed.push({error:j.error,restore_draft:j.restore_draft,trace_outcome:j.trace_outcome,pending:j.pending});}catch{}}});
+  const restored=owner.waitForResponse(async r=>{if(!livePoll(r)||r.status()!==200)return false;try{return Boolean((await r.json()).error);}catch{return false;}},{timeout:30000});
   let releaseSend;const heldSend=new Promise(resolve=>releaseSend=resolve);heldReleases.add(releaseSend);
   await owner.route('**/api/nodes/'+chat.id+'/send?*',async route=>{await heldSend;if(!owner.isClosed())await route.continue();});
   const before=counts(ownerSeat);
