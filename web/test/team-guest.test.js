@@ -6341,6 +6341,19 @@ test("the editor is sized for the bubble, its controls keep 44 px targets, and n
   for (const rule of rules.filter(rule => !/edited-label/.test(rule))) assert.doesNotMatch(rule, /font-size:\s*\d+px/, "text sizes scale with Dynamic Type");
 });
 
+test("the editor stays legible on the viewer's own teal bubble in both themes", () => {
+  const css = readFileSync(new URL("../css/chat.css", import.meta.url), "utf8");
+  /* The editor only opens on the viewer's own bubble (--work with white text). Text must not inherit white onto the light surface,
+     the hint inherits the bubble text instead of --dim, Save inverts to a surface button, and the row controls get a visible outline. */
+  assert.match(css, /\.message-editor textarea\s*\{[^}]*(?<![\w-])color:\s*var\(--ink\)/);
+  assert.match(css, /\.message-editor textarea\s*\{[^}]*(?<![\w-])background:\s*var\(--surface\)/);
+  assert.doesNotMatch(css, /\.message-editor textarea\s*\{[^}]*(?<![\w-])color:\s*inherit/);
+  assert.match(css, /\.turn\.user \.message-edit-hint,\s*\.turn\.user \.message-edit-reason\s*\{[^}]*(?<![\w-])color:\s*inherit/);
+  assert.match(css, /\.turn\.user \.message-editor \.edit-primary\s*\{[^}]*(?<![\w-])background:\s*var\(--surface\)/);
+  assert.match(css, /\.turn\.user \.message-editor \.edit-primary\s*\{[^}]*(?<![\w-])color:\s*var\(--work\)/);
+  assert.match(css, /\.turn\.user \.edit-act\s*\{[^}]*(?<![\w-])border-color:\s*currentColor/);
+});
+
 editTest("a file-only message with an empty caption opens an editor that can add text", async owner => {
   const h = editHarness({owner, entries:[editOwn(1, {text:"", attachments:[EDIT_FILE]})]});
   await editStart(h);
