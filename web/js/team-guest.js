@@ -8,6 +8,7 @@ import { peoplePendingStorageKey, parsePeoplePendingSnapshot } from "./people-lo
 import { attachmentTileHTML, attachmentUnavailableHTML } from "./attachment-tile.js";
 import { activateBubbleKey, routeBubbleClick, renderBubbleTurn, renderActionRow, createBubbleActionController, dispatchBubbleAction } from "./menu.js";
 import { REACTIONS, reactionEligible, reactionControlHTML, reactionChipsHTML, replayReactionEvents, acceptedReactionEvents, projectReactionIntent, reactionParticipants, createReactionInteraction } from "./reactions.js";
+import { currentEdits, settledEditKeys, projectEditIntent, editedLabelHTML } from "./message-edits.js";
 
 const LIST = "/api/team/subscriptions";
 
@@ -326,11 +327,39 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
       }
     }
   }
-  function syncReactionChips(current) {
+  /* Each edited comment's displayed text: the latest valid edit, with this viewer's pending edits on top. Edits are
+     validated against the original comments, never against other edits. */
+  function editDisplay(current) {
+    const comments = reactionComments(current);
+    const pending = [...current.editPending.values()];
+    return projectEditIntent(currentEdits(current.editEvents, comments), pending, settledEditKeys(pending, current.editEvents, comments));
+  }
+  /* The comment as it is shown: the current text of an edited comment. Validity and reactions keep the original. */
+  function displayedEntry(current, entry) {
+    const edit = editDisplay(current).get(entry.seq);
+    return edit ? {...entry, text:edit.text} : entry;
+  }
+  /* The bubble's text and its "edited" label follow the display state. The body is written only when the shown text
+     changes, so an unchanged bubble is never rewritten by a poll. */
+  function syncEditText(turn, entry, edit) {
+    const body = turn.querySelector("[data-edit-body]"), label = turn.querySelector("[data-edit-label]");
+    const shown = edit ? edit.text : undefined;
+    if (body && body.dataset.editShown !== shown) {
+      if (shown === undefined) delete body.dataset.editShown;
+      else body.dataset.editShown = shown;
+      body.innerHTML = md(bubbleText(entry, edit));
+    }
+    const html = editedLabelHTML(edit);
+    if (label && label.innerHTML !== html) label.innerHTML = html;
+  }
+  /* One walker for every rendered bubble of a copy: reaction chips and controls, then the edit text and label.
+     A turn whose editor is open is left exactly as it is. */
+  function syncDecorations(current) {
     settleReactionOperations(current);
     const summaries = reactionDisplay(current);
+    const edits = editDisplay(current);
     for (const turn of doc.querySelectorAll("#msgs [data-cseq]")) {
-      if (turn.dataset.gkey !== current.key) continue;
+      if (turn.dataset.gkey !== current.key || turn.dataset.editing !== undefined) continue;
       const container = turn.querySelector("[data-reaction-chips]");
       if (container) {
         const html = reactionChipsHTML(summaries, Number(turn.dataset.cseq));
@@ -338,6 +367,7 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
       }
       const entry = current.entries.get("comments/" + turn.dataset.cseq);
       if (!entry) continue;
+      syncEditText(turn, entry, edits.get(entry.seq));
       const attachments = sharedAttachmentDescriptors(entry);
       const eligible = reactionEligible({shared:true, type:"people-comment", author:entry.author, mine:entry.mine,
         access:current.view.access, state:current.view.state, online:reactionOnline(current.view), text:entry.text || "", attachments});
@@ -352,12 +382,13 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
     }
     reactionUI.sync();
   }
-  function rememberReactionEvents(current, events) {
+  /* Remembers each record once by sequence number; reactions and edits share this memory. */
+  function rememberEvents(list, events) {
     let changed = false;
-    const seen = new Set(current.reactionEvents.map(event => event.seq));
+    const seen = new Set(list.map(event => event.seq));
     for (const event of events) {
       if (seen.has(event.seq)) continue;
-      current.reactionEvents.push(event);
+      list.push(event);
       seen.add(event.seq);
       changed = true;
     }
@@ -395,7 +426,7 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
         return true;
       }
       current.reactionCopyInstance = page.copy_instance;
-      current.reactionsChanged = rememberReactionEvents(current, page.events) || current.reactionsChanged === true;
+      current.reactionsChanged = rememberEvents(current.reactionEvents, page.events) || current.reactionsChanged === true;
       current.rnext = page.next;
       if (!page.more || current.rnext <= previous) break;
     }
@@ -406,6 +437,7 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
     current.reactionRetired = true;
     current.reactionCopyInstance = "";
     current.reactionEvents = [];
+    current.editEvents = [];
     current.reactionPending?.clear?.();
     current.rnext = 0;
     reactionUI.close();
@@ -467,7 +499,7 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
     }
     pending.state = "sending";
     const operationCurrent = () => stillCurrent() && current.reactionPending.get(key) === pending;
-    syncReactionChips(current);
+    syncDecorations(current);
     let receipt;
     try {
       receipt = await api(LIST + "/" + current.key + "/reactions?copy_instance=" + pendingCopy(current), {method:"POST", body:pending.body});
@@ -481,18 +513,18 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
       if (error.status === 409 && code === "copy_changed") { retireReactionInteraction(current); return; }
       if (reactionRejected(error, code)) {
         current.reactionPending.delete(key);
-        syncReactionChips(current);
+        syncDecorations(current);
         if (typeof toast === "function") toast("Reaction was not saved.");
         return;
       }
       pending.state = "uncertain";
-      syncReactionChips(current);
+      syncDecorations(current);
       return;
     }
     if (!reactionReceiptUsable(receipt, destination.target)) {
       /* Ambiguous, not failed: the exact body and key stay for a deliberate retry. */
       pending.state = "uncertain";
-      if (operationCurrent()) syncReactionChips(current);
+      if (operationCurrent()) syncDecorations(current);
       return;
     }
     if (current.reactionPending.get(key) === pending) pending.state = "acknowledged";
@@ -549,6 +581,13 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
               typeof event.key !== "string" || !/^r\/[0-9a-f]{16}$/.test(event.key) || typeof event.author !== "string" || !event.author ||
               typeof event.target_author !== "string" || !event.target_author || event.author === event.target_author || typeof event.mine !== "boolean") continue;
           known.set(event.seq, {kind:"reaction"});
+        }
+        for (const event of page.edits || []) {
+          if (!event || event.v !== 1 || event.t !== "edit" || !Number.isSafeInteger(event.seq) || event.seq <= cursor || event.seq > page.next ||
+              !Number.isSafeInteger(event.target) || event.target < 1 || event.target >= event.seq ||
+              typeof event.key !== "string" || !/^e\/[0-9a-f]{16}$/.test(event.key) || typeof event.text !== "string" ||
+              typeof event.author !== "string" || !event.author || typeof event.mine !== "boolean") continue;
+          known.set(event.seq, {kind:"edit"});
         }
         for (let seq = cursor + 1; seq <= Math.min(page.next, view.comments_last); seq++) {
           const item = known.get(seq);
@@ -793,7 +832,7 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
     reactionUI.close();
     readGeneration++;
     const key = guestKey(view);
-  open = { key, view, visit:bubbleController.captureVisit(), next: 0, cnext: 0, rnext:0, reactionCopyInstance:view.people_copy_instance || "", reactionEvents:[], reactionPending:new Map(), first: true, seenAtOpen: view.seen_mirror, commentsAtOpen: view.seen_comments, seen: view.seen_mirror, commentsSeen: view.seen_comments, names: {}, entries: new Map(), markerHTML:new Map(), row: null, lastRead: 0, busy: false, failed: false, empty: false, removing: false, removeNote: false };
+  open = { key, view, visit:bubbleController.captureVisit(), next: 0, cnext: 0, rnext:0, reactionCopyInstance:view.people_copy_instance || "", reactionEvents:[], reactionPending:new Map(), editEvents:[], editPending:new Map(), first: true, seenAtOpen: view.seen_mirror, commentsAtOpen: view.seen_comments, seen: view.seen_mirror, commentsSeen: view.seen_comments, names: {}, entries: new Map(), markerHTML:new Map(), row: null, lastRead: 0, busy: false, failed: false, empty: false, removing: false, removeNote: false };
     header(view);
     $("msgs").innerHTML = '<div class="previewtrunc">Loading…</div>';
     syncNotice(open);
@@ -944,13 +983,15 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
         applyRetention(result.entries, retained);
         Object.assign(current.names, result.names);
         if (refreshPeople()) invalidateCards();
+        rememberEvents(current.editEvents, result.edits || []);
+        for (const message of result.entries) current.entries.set("comments/" + message.seq, message);
+        const edits = editDisplay(current);
         for (const message of result.entries) {
           if (current.empty) { body.innerHTML = ""; current.empty = false; syncNotice(current); }
-          current.entries.set("comments/" + message.seq, message);
           const capture = guestCapture(message, current.view, current.names, knownPeople);
           const markers = capture ? panel.sharedMarkers?.(capture.team) || "" : "";
           if (capture) current.markerHTML.set("comments/" + message.seq, markers);
-          insertUpdate(guestMessageHTML({...message, access:current.view.access, state:current.view.state}, current.names, current.view.server, knownPeople, current.key, markers, current.key, assetURL, current.reactionCopyInstance || "", reactionDisplay(current), reactionOnline(current.view)), [message.anchor, 1, message.seq]);
+          insertUpdate(guestMessageHTML({...message, access:current.view.access, state:current.view.state, edit:edits.get(message.seq)}, current.names, current.view.server, knownPeople, current.key, markers, current.key, assetURL, current.reactionCopyInstance || "", reactionDisplay(current), reactionOnline(current.view)), [message.anchor, 1, message.seq]);
           hasEntries = true;
         }
         current.cnext = result.next;
@@ -965,7 +1006,7 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
       // Access, state, and relay availability can change without a new event.
       // Reconcile only the reaction decorations after each ordinary comments
       // poll so stale entry controls never outlive current permissions.
-      syncReactionChips(current);
+      syncDecorations(current);
       current.reactionsChanged = false;
       syncNotice(current);
       if (first && !current.row?.renaming) {
@@ -1140,7 +1181,7 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
     if (turn.dataset.cseq !== undefined) key = "comments/" + turn.dataset.cseq;
     const entry = current.entries.get(key);
     if (!entry) return;
-    const capture = guestCapture(entry, current.view, current.names, knownPeople);
+    const capture = guestCapture(turn.dataset.cseq !== undefined ? displayedEntry(current, entry) : entry, current.view, current.names, knownPeople);
     if (!capture) return;
     const selected = bubbleController.toggle({key:"shared/" + current.key + "/" + key, target:turn, kind:"shared", close:() => {
       turn.classList?.remove("bubble-selected");
@@ -1417,7 +1458,7 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
         changed = true;
       }
       if (!current) {
-        current = {key, node, view, order: view.local_order, share: null, next:0, cnext:0, rnext:0, reactionCopyInstance:view.people_copy_instance || "", reactionEvents:[], reactionPending:new Map(), mirrors:[], comments:[], entries:new Map(), row:null, names:{}, busy:false, lastRead:0};
+        current = {key, node, view, order: view.local_order, share: null, next:0, cnext:0, rnext:0, reactionCopyInstance:view.people_copy_instance || "", reactionEvents:[], reactionPending:new Map(), editEvents:[], editPending:new Map(), mirrors:[], comments:[], entries:new Map(), row:null, names:{}, busy:false, lastRead:0};
         ownerCopies.set(key,current); changed = true;
         startOwnerRead(current);
       } else { current.view = {...view, delivery: current.view.delivery}; current.order = view.local_order; }
@@ -1435,7 +1476,7 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
   function ownerCurrent(current) { return !destroyed && selectedNode() === current.node && ownerCopies.get(current.key) === current; }
   function ownerRenderSignature(current) {
     const view = current.view;
-    return JSON.stringify([view.title, view.owner_name, view.access, view.state, view.delivery, current.mirrors, current.comments, current.reactionEvents, current.names]);
+    return JSON.stringify([view.title, view.owner_name, view.access, view.state, view.delivery, current.mirrors, current.comments, current.reactionEvents, current.editEvents, current.names]);
   }
   async function readOwner(current) {
     const before = ownerRenderSignature(current);
@@ -1458,7 +1499,7 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
         const retained = await retainComments(current, page.entries);
         if (!ownerCurrent(current)) return;
         applyRetention(page.entries, retained);
-        Object.assign(current.names, page.names); current.comments.push(...page.entries);
+        Object.assign(current.names, page.names); current.comments.push(...page.entries); rememberEvents(current.editEvents, page.edits || []);
         for (const entry of page.entries) current.entries.set("comments/" + entry.seq, entry);
         current.cnext = page.next;
         moreComments = page.more;
@@ -1467,7 +1508,7 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
       }
       if (current.cnext > 0) await readReactionPages(current, () => ownerCurrent(current));
       if (!ownerCurrent(current)) return;
-      syncReactionChips(current);
+      syncDecorations(current);
       if (current.reactionsChanged) panel.ownerChanged();
       current.reactionsChanged = false;
       if (pendingOwnerJump?.key === current.key && pendingOwnerJump.node === current.node) {
@@ -1511,7 +1552,7 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
       const missingStart = !copy.mirrors.some(entry => entry.t === "start");
       const mirrors = frontier && missingStart ? [{seq:0,t:"start",local_segment:frontier.segment,local_record:frontier.record}, ...copy.mirrors] : copy.mirrors;
       const reactionState = reactionDisplay(copy);
-      return { uid:copy.view.chat, key:copy.key, view:copy.view, mirrors, comments:copy.comments, reactionEvents:copy.reactionEvents, reactionState, reactionCopyInstance:copy.reactionRetired ? "" : copy.reactionCopyInstance, online:reactionOnline(copy.view), names:copy.names, people:knownPeople };
+      return { uid:copy.view.chat, key:copy.key, view:copy.view, mirrors, comments:copy.comments, reactionEvents:copy.reactionEvents, reactionState, editEvents:copy.editEvents, editState:editDisplay(copy), reactionCopyInstance:copy.reactionRetired ? "" : copy.reactionCopyInstance, online:reactionOnline(copy.view), names:copy.names, people:knownPeople };
     });
   }
   function canPreparePrompt(source) {
@@ -1946,8 +1987,10 @@ export function guestErrorText(code) {
    local preview never forces a transcript rebuild; retained reaction events and
    relay availability stay in the signature, so confirmed changes still rebuild. */
 export function ownerDiscussionSignature(discussion) {
-  return JSON.stringify((discussion || []).map(({ reactionState, ...copy }) => copy));
+  return JSON.stringify((discussion || []).map(({ reactionState, editState, ...copy }) => copy));
 }
+/* The text a bubble shows: the current edit, else the original comment text. */
+function bubbleText(entry, edit) { return edit ? edit.text : entry.text || ""; }
 export function guestMessageHTML(entry, names, server = "", people = {}, ownerKey = "", markers = "", attachmentKey = "", assetURL = path => path, copyInstance = null, reactionState = [], online = true) {
   let cls = "turn assistant gmsg";
   let who = guestName(server, entry.author, names[entry.author], people);
@@ -1961,8 +2004,11 @@ export function guestMessageHTML(entry, names, server = "", people = {}, ownerKe
     access:entry.access || "write", state:entry.state || "live", online, text:entry.text || "", attachments});
   const controls = eligible && /^[0-9a-f]{32}$/.test(copyInstance || "") ? reactionControlHTML({target:entry.seq, key:ownerKey, copyInstance}) : "";
   const chips = reactionChipsHTML(reactionState, entry.seq);
+  const edit = entry.edit;
+  const editShown = edit ? ` data-edit-shown="${esc(edit.text)}"` : "";
   return renderBubbleTurn({turnClass:cls, turnAttributes:`data-cseq="${esc(entry.seq)}" data-anchor="${esc(entry.anchor)}"${ownerKey ? ` data-gkey="${esc(ownerKey)}"` : ""}`,
-    bubbleAttributes:`title="${esc(entry.at)}"${tab}`, markers, speakerName:who, speakerAttributes, text:entry.text || "", formatText:md,
+    bubbleAttributes:`title="${esc(entry.at)}"${tab}`, markers, speakerName:who, speakerAttributes, text:bubbleText(entry, edit),
+    formatText:shown => `<div class="gtext" data-edit-body${editShown}>${md(shown)}</div><span data-edit-label>${editedLabelHTML(edit)}</span>`,
     suffix:tiles + (chips ? `<span class="reaction-chips" data-reaction-chips>${chips}</span>` : '<span class="reaction-chips" data-reaction-chips></span>') + controls});
 }
 function sharedAttachmentDescriptors(entry) {

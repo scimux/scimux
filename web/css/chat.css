@@ -116,6 +116,10 @@ body.cards-open #msgs { overflow: hidden; }
 .turn.assistant { align-self: flex-start; }
 .turn.assistant .bubble { background: var(--surface); border: 1px solid var(--hairline); border-bottom-left-radius: 5px; }
 .reaction-chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 7px; min-height: 0; }
+/* The edit body keeps the bubble's layout; its "edited" label is muted text, in the bubble's own colour on owner bubbles. */
+.gtext { display: contents; }
+.edited-label { color: var(--dim); font-size: 12px; }
+.turn.user .edited-label { color: inherit; }
 .reaction-chips:empty { display: none; }
 .bubble > :has(+ .reaction-chips:empty) { margin-bottom: 0; }
 .reaction-chip { display: inline-flex; align-items: center; gap: 5px; min-height: 28px; padding: 2px 8px;

@@ -9638,7 +9638,7 @@ test('shared owner timeline retains both the prompt and discussion with human la
  const copy={uid:'u',key:'s/o/u/g',view:{server:'s'},names:{},people:{},mirrors:[{seq:1,local_segment:0,local_record:1}],comments:[{seq:1,anchor:1,text:'human comment',author:'o',mine:true}]};
  const ctx=makeFeature({deps:{ownerDiscussion:()=>[copy]},chatPayload:{turns:[{role:'user',uid:'u',segment:0,record:1,text:'agent prompt'}],log_uid:'u',live:'quiet'}});
  ctx.feature.bind();await ctx.feature.loadHistory('n1','');
- assert.match(ctx.roots.msgs.innerHTML,/data-bk="i:0"[^]*?>You<\/div><p>agent prompt<\/p>/);assert.match(ctx.roots.msgs.innerHTML,/data-cseq="1"[^]*?>You<\/div><p>human comment<\/p>/);ctx.feature.destroy();
+ assert.match(ctx.roots.msgs.innerHTML,/data-bk="i:0"[^]*?>You<\/div><p>agent prompt<\/p>/);assert.match(ctx.roots.msgs.innerHTML,/data-cseq="1"[^]*?>You<\/div><div class="gtext" data-edit-body><p>human comment<\/p><\/div>/);ctx.feature.destroy();
 });
 
 test('owner discussion shows reaction chips on own comments and an eligible control on another person', async () => {
