@@ -227,7 +227,7 @@ func TestRoomWritesMapEveryDocumentedStatus(t *testing.T) {
 		{"direct", http.MethodPut, "/v1/direct/" + rBen, func(c *Client, s string) error {
 			_, _, err := c.OpenDirect(context.Background(), s, rToken, rBen)
 			return err
-		}, 201, roomObj(rDirect, "direct", "write", "")},
+		}, 201, roomObj(rDirect, "direct", "write", `{"seat":"`+rAda+`","access":"write"}`)},
 	}
 	errs := map[int]error{400: ErrBadRequest, 401: ErrUnauthorized, 403: ErrForbidden, 404: ErrNoChannel, 409: ErrTitleTaken, 422: ErrUnknownMember, 507: ErrQuota}
 	for _, o := range ops {
@@ -260,7 +260,7 @@ func TestRoomWritesMapEveryDocumentedStatus(t *testing.T) {
 func TestCreateRoomSendsTheTitleAndOpenDirectReportsCreated(t *testing.T) {
 	srv, f := newRoomsFake(t, map[string]canned{
 		"POST /v1/rooms":         {status: 201, body: roomObj(rGroup, "group", "write", `{"seat":"`+rAda+`","access":"write"}`)},
-		"PUT /v1/direct/" + rBen: {status: 200, body: roomObj(rDirect, "direct", "write", "")},
+		"PUT /v1/direct/" + rBen: {status: 200, body: roomObj(rDirect, "direct", "write", `{"seat":"`+rAda+`","access":"write"}`)},
 	})
 	c := NewClient()
 	if _, err := c.CreateRoom(context.Background(), srv.URL, rToken, "seminar"); err != nil {
@@ -273,7 +273,7 @@ func TestCreateRoomSendsTheTitleAndOpenDirectReportsCreated(t *testing.T) {
 	if err != nil || created {
 		t.Fatalf("an existing direct chat answers 200: created=%v err=%v", created, err)
 	}
-	srv2, _ := newRoomsFake(t, map[string]canned{"PUT /v1/direct/" + rBen: {status: 201, body: roomObj(rDirect, "direct", "write", "")}})
+	srv2, _ := newRoomsFake(t, map[string]canned{"PUT /v1/direct/" + rBen: {status: 201, body: roomObj(rDirect, "direct", "write", `{"seat":"`+rAda+`","access":"write"}`)}})
 	if _, created, err := c.OpenDirect(context.Background(), srv2.URL, rToken, rBen); err != nil || !created {
 		t.Fatalf("a new direct chat answers 201: created=%v err=%v", created, err)
 	}

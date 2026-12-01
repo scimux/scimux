@@ -436,7 +436,17 @@ type MirrorPage struct {
 
 // Channels is GET /v1/channels.
 func (c *Client) Channels(ctx context.Context, baseURL, token string, skipInvalidIDs bool) ([]Channel, error) {
-	status, raw, err := c.doAuthed(ctx, http.MethodGet, baseURL, "/v1/channels", token, nil, maxChannelsBody)
+	return c.ChannelsRooms(ctx, baseURL, token, skipInvalidIDs, false)
+}
+
+// ChannelsRooms is GET /v1/channels. With rooms true it asks for exactly
+// ?rooms=1, which adds the caller's rooms after the ordinary channels.
+func (c *Client) ChannelsRooms(ctx context.Context, baseURL, token string, skipInvalidIDs, rooms bool) ([]Channel, error) {
+	query := ""
+	if rooms {
+		query = "rooms=1"
+	}
+	status, raw, err := c.doAuthedQuery(ctx, http.MethodGet, baseURL, "/v1/channels", query, token, nil, maxChannelsBody)
 	if err != nil {
 		return nil, err
 	}
@@ -516,6 +526,10 @@ func parseListedChannel(raw json.RawMessage) (Channel, error) {
 		MirrorLast   uint64          `json:"mirror_last"`
 		CommentsLast uint64          `json:"comments_last"`
 		Members      json.RawMessage `json:"members"`
+		Kind         string          `json:"kind"`
+		RenamedBy    string          `json:"renamed_by"`
+		RenamedAt    string          `json:"renamed_at"`
+		Usage        *RoomUsage      `json:"usage"`
 	}
 	if err := decodeJSON(raw, &doc); err != nil {
 		return Channel{}, ErrProtocol
@@ -526,7 +540,13 @@ func parseListedChannel(raw json.RawMessage) (Channel, error) {
 	if doc.Access != "owner" && doc.Access != "read" && doc.Access != "write" {
 		return Channel{}, ErrProtocol
 	}
-	members, err := listedMembers(doc.Access, doc.Members)
+	if doc.Kind != "" && doc.Kind != kindGeneral && doc.Kind != kindGroup && doc.Kind != kindDirect {
+		return Channel{}, ErrProtocol
+	}
+	if doc.RenamedBy != "" && !validHex(doc.RenamedBy, 32) {
+		return Channel{}, ErrProtocol
+	}
+	members, err := listedMembers(doc.Access, doc.Kind, doc.Members)
 	if err != nil {
 		return Channel{}, err
 	}
@@ -534,17 +554,23 @@ func parseListedChannel(raw json.RawMessage) (Channel, error) {
 		Owner: doc.Owner, Chat: doc.Chat, Title: doc.Title, Generation: doc.Generation,
 		CreatedAt: doc.CreatedAt, Access: doc.Access, MirrorLast: doc.MirrorLast,
 		CommentsLast: doc.CommentsLast, Members: members,
+		Kind: doc.Kind, RenamedBy: doc.RenamedBy, RenamedAt: doc.RenamedAt, Usage: doc.Usage,
 	}, nil
 }
 
-func listedMembers(access string, raw json.RawMessage) ([]Member, error) {
-	if access != "owner" {
+func listedMembers(access, kind string, raw json.RawMessage) ([]Member, error) {
+	if access != "owner" && kind == "" {
 		if len(raw) != 0 {
 			return nil, ErrProtocol
 		}
 		return nil, nil
 	}
 	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
+		// A room's members are shown to every caller who can see it. General
+		// has none stored, so its object has no members.
+		if kind == kindGeneral {
+			return nil, nil
+		}
 		return nil, ErrProtocol
 	}
 	var members []Member
