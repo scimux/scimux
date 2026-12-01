@@ -410,6 +410,11 @@ type Channel struct {
 	MirrorLast   uint64
 	CommentsLast uint64
 	Members      []Member
+	// Rooms only (protocol §10): the kind, the rename stamp and the usage.
+	Kind      string
+	RenamedBy string
+	RenamedAt string
+	Usage     *RoomUsage
 }
 
 // MirrorRecord is one mirror entry. Body is the JSON value the server sent.

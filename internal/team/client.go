@@ -20,6 +20,7 @@ type Server struct {
 	ID             string
 	Name           string
 	BlobGeneration bool
+	Rooms          bool
 }
 
 // Sentinel errors from Hello, Register, Check and Leave. None of them quote

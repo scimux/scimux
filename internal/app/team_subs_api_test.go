@@ -40,6 +40,7 @@ type subCall struct {
 	method string
 	path   string
 	auth   string
+	query  string
 }
 
 type subScript struct {
@@ -52,14 +53,19 @@ type subScript struct {
 	seatsStatus    int
 	seatsBody      string
 	mirrorBody     string
-	hellosLeft     int
-	dropPath       string
-	calls          []subCall
+	// roomsHeader makes hello advertise Scimux-Rooms: 1; roomsStatus and
+	// roomsBody answer GET /v1/rooms (G2).
+	roomsHeader bool
+	roomsStatus int
+	roomsBody   string
+	hellosLeft  int
+	dropPath    string
+	calls       []subCall
 }
 
 func (s *subScript) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
-	s.calls = append(s.calls, subCall{method: r.Method, path: r.URL.Path, auth: r.Header.Get("Authorization")})
+	s.calls = append(s.calls, subCall{method: r.Method, path: r.URL.Path, auth: r.Header.Get("Authorization"), query: r.URL.RawQuery})
 	drop := s.dropPath != "" && r.URL.Path == s.dropPath
 	helloStatus, helloID := s.helloStatus, s.helloID
 	if r.URL.Path == "/v1/hello" && s.hellosLeft > 0 {
@@ -71,6 +77,7 @@ func (s *subScript) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	chStatus, chBody := s.channelsStatus, s.channelsBody
 	seatStatus, seatBody := s.seatsStatus, s.seatsBody
 	mirrorStatus, mirrorBody := s.mirrorStatus, s.mirrorBody
+	roomsHeader, roomsStatus, roomsBody := s.roomsHeader, s.roomsStatus, s.roomsBody
 	s.mu.Unlock()
 	if drop {
 		hj, ok := w.(http.Hijacker)
@@ -89,6 +96,9 @@ func (s *subScript) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if helloStatus == 0 {
 			helloStatus = http.StatusOK
 		}
+		if roomsHeader {
+			w.Header().Set("Scimux-Rooms", "1")
+		}
 		w.WriteHeader(helloStatus)
 		if helloStatus == http.StatusOK {
 			if helloID == "" {
@@ -106,6 +116,17 @@ func (s *subScript) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				chBody = `{"channels":[]}`
 			}
 			_, _ = io.WriteString(w, chBody)
+		}
+	case "/v1/rooms":
+		if roomsStatus == 0 {
+			roomsStatus = http.StatusOK
+		}
+		w.WriteHeader(roomsStatus)
+		if roomsStatus == http.StatusOK {
+			if roomsBody == "" {
+				roomsBody = `{"rooms":[],"capable_seats":[]}`
+			}
+			_, _ = io.WriteString(w, roomsBody)
 		}
 	case "/v1/seats":
 		if seatStatus == 0 {
@@ -233,6 +254,52 @@ type subView struct {
 	LocalFrontier      *team.OwnerFrontier `json:"local_frontier,omitempty"`
 	PeopleCopyInstance string              `json:"people_copy_instance,omitempty"`
 	Lane               *subLane            `json:"lane,omitempty"`
+	// Rooms only (G2): the room kind, members, usage and rename stamp.
+	Kind          string      `json:"kind,omitempty"`
+	Members       []subMember `json:"members,omitempty"`
+	Usage         *subUsage   `json:"usage,omitempty"`
+	RenamedBy     string      `json:"renamed_by,omitempty"`
+	RenamedByName string      `json:"renamed_by_name,omitempty"`
+	RenamedAt     string      `json:"renamed_at,omitempty"`
+}
+
+type subMember struct {
+	Seat   string `json:"seat"`
+	Name   string `json:"name"`
+	Access string `json:"access"`
+}
+
+type subUsage struct {
+	LogBytes  int64 `json:"log_bytes"`
+	LogMax    int64 `json:"log_max"`
+	BlobBytes int64 `json:"blob_bytes"`
+	BlobMax   int64 `json:"blob_max"`
+	Blobs     int   `json:"blobs"`
+	BlobsMax  int   `json:"blobs_max"`
+}
+
+type subDirRoom struct {
+	Chat        string    `json:"chat"`
+	Title       string    `json:"title"`
+	Kind        string    `json:"kind"`
+	MemberCount int       `json:"member_count"`
+	Joined      bool      `json:"joined"`
+	Usage       *subUsage `json:"usage,omitempty"`
+}
+
+type subSeat struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// subDirectory is one entry of the rooms directory (G2).
+type subDirectory struct {
+	Server       string       `json:"server"`
+	Self         string       `json:"self"`
+	Rooms        []subDirRoom `json:"rooms"`
+	Seats        []subSeat    `json:"seats"`
+	CapableSeats []string     `json:"capable_seats,omitempty"`
+	Stale        bool         `json:"stale,omitempty"`
 }
 
 type subLane struct {
@@ -256,6 +323,7 @@ type subListBody struct {
 	Servers           []subServerView               `json:"servers"`
 	Truncated         *bool                         `json:"truncated"`
 	PeopleAttachments *peopleAttachmentCapabilities `json:"people_attachments,omitempty"`
+	Directory         []subDirectory                `json:"directory,omitempty"`
 }
 
 func readSubList(t *testing.T, h http.Handler) (subListBody, *httptest.ResponseRecorder) {
