@@ -356,3 +356,23 @@ func TestRoomListingRefusesUnknownKindAndBadStamp(t *testing.T) {
 		}
 	}
 }
+
+// A room call answered with a status the room routes do not document keeps
+// the channel mapping (rooms.go mapRoomStatus default).
+func TestRoomCallUndocumentedStatusKeepsTheChannelMapping(t *testing.T) {
+	srv, _ := newRoomsFake(t, map[string]canned{"GET /v1/rooms": {status: 500, body: `{"error":"x"}`}})
+	_, err := NewClient().Rooms(context.Background(), srv.URL, rToken)
+	if err == nil || err.Error() != mapChannelStatus(500).Error() {
+		t.Fatalf("a 500 on a room call: %v, want the channel mapping %v", err, mapChannelStatus(500))
+	}
+}
+
+// A room whose members are not a list of members is refused (§10 room
+// objects carry members of their own shape).
+func TestRoomMembersThatAreNotAListAreRefused(t *testing.T) {
+	obj := roomObj(rGroup, "group", "write", `{"seat":5}`)
+	srv, _ := newRoomsFake(t, map[string]canned{"GET /v1/channels": {status: 200, body: `{"channels":[` + obj + `]}`}})
+	if _, err := NewClient().ChannelsRooms(context.Background(), srv.URL, rToken, true, true); !errors.Is(err, ErrProtocol) {
+		t.Fatalf("members with a number seat: %v, want ErrProtocol", err)
+	}
+}

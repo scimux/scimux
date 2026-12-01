@@ -719,12 +719,6 @@ func (h *teamHandler) remember(id, delivery string) {
 	h.subAsks[id] = ask
 }
 
-func (h *teamHandler) rememberSeats(id string, now time.Time) {
-	ask := h.subAsks[id]
-	ask.seats = now
-	h.subAsks[id] = ask
-}
-
 func (h *teamHandler) deliveryWord(id string) string {
 	ask, ok := h.subAsks[id]
 	if !ok || ask.delivery == "" {
