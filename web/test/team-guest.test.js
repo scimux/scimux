@@ -6107,3 +6107,23 @@ test('G6: a sheet error that arrives after the sheet was cancelled is dropped', 
   assert.equal(f.get('roomsheetnote').textContent, '');
   assert.equal(f.counts.closes, 1, 'only the cancel closed the sheet');
 });
+
+// G6: the primary button sends nothing while no sheet is open or the title is invalid.
+test('G6: the sheet sends nothing with no sheet open or an invalid title', async () => {
+  const v = roomView({});
+  let writes = 0;
+  const api = async (path, opts) => {
+    if (path === '/api/team/subscriptions') return roomAnswer([v]);
+    if (opts && opts.method) writes++;
+  };
+  const f = roomFixture(api);
+  await openRoom(f, v);
+  click(f, 'roomsheetprimary');
+  await f.feature.settled();
+  click(f, 'roomrename');
+  f.get('roomsheettitle').value = '';
+  f.feature.roomSheetInput();
+  click(f, 'roomsheetprimary');
+  await f.feature.settled();
+  assert.equal(writes, 0);
+});
