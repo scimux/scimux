@@ -232,3 +232,14 @@ func edit(seq uint64, author string, target uint64, text string) MirrorRecord {
 	body, _ := json.Marshal(map[string]any{"v": 1, "t": "edit", "target": target, "text": text})
 	return MirrorRecord{Seq: seq, Key: fmt.Sprintf("e/%016x", seq), Author: author, At: fmt.Sprintf("tick-%02d", seq), Body: body}
 }
+
+// A stored file comment carries its files under people_attachments and its
+// text is the attachment notice when the caption is empty. D6 allows the
+// caption to be cleared on such a comment, so the blank edit is valid.
+func TestParseEditEventBlankEditAllowedForStoredFileComment(t *testing.T) {
+	target := MirrorRecord{Seq: 1, Key: "c/aaaaaaaaaaaaaaaa", Author: "Ada", Body: []byte(`{"v":1,"t":"comment","text":"[Attachments unavailable in this version of scimux.]","anchor":0,"people_attachments_version":1,"people_attachments":[{"id":"aaaaaaaaaaaaaaaa"}]}`)}
+	record := MirrorRecord{Seq: 2, Key: "e/aaaaaaaaaaaaaaaa", Author: "Ada", Body: []byte(`{"v":1,"t":"edit","target":1,"text":""}`)}
+	if event, ok := ParseEditEvent(record, target); !ok || event.Text != "" {
+		t.Fatalf("blank edit of a stored file comment = %+v, %t", event, ok)
+	}
+}
