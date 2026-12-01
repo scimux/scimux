@@ -2,6 +2,8 @@ package team
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -221,5 +223,12 @@ func ValidSeatID(seat string) bool { return validHex(seat, 32) }
 
 // DirectID is the chat ID of the direct chat between two seats: "d" and the
 // first 15 hex digits of SHA-256 of the two seat IDs, lower one first (protocol
-// §10). A chat with yourself uses one ID twice. G4 fix-up V1 red stub.
-func DirectID(a, b string) string { return "" }
+// §10). A chat with yourself uses one ID twice.
+func DirectID(a, b string) string {
+	lo, hi := a, b
+	if hi < lo {
+		lo, hi = hi, lo
+	}
+	sum := sha256.Sum256([]byte(lo + hi))
+	return "d" + hex.EncodeToString(sum[:])[:15]
+}

@@ -105,12 +105,52 @@ type subscriptionView struct {
 	PeopleCopyInstance string              `json:"people_copy_instance,omitempty"`
 	Lane               *sharedLane         `json:"lane,omitempty"`
 	// Room fields (G2), set only for a room; see applyRoomFieldsLocked.
-	Kind          string          `json:"kind,omitempty"`
-	Members       []roomMember    `json:"members,omitempty"`
-	Usage         *team.RoomUsage `json:"usage,omitempty"`
-	RenamedBy     string          `json:"renamed_by,omitempty"`
-	RenamedByName string          `json:"renamed_by_name,omitempty"`
-	RenamedAt     string          `json:"renamed_at,omitempty"`
+	Kind          string            `json:"kind,omitempty"`
+	Peer          *subscriptionPeer `json:"peer,omitempty"`
+	Members       []roomMember      `json:"members,omitempty"`
+	Usage         *team.RoomUsage   `json:"usage,omitempty"`
+	RenamedBy     string            `json:"renamed_by,omitempty"`
+	RenamedByName string            `json:"renamed_by_name,omitempty"`
+	RenamedAt     string            `json:"renamed_at,omitempty"`
+}
+
+// subscriptionPeer is the other seat of a direct chat, or yourself for the chat
+// with yourself. It is derived from the chat ID, so an ended chat keeps it.
+type subscriptionPeer struct {
+	Seat string `json:"seat"`
+	Name string `json:"name"`
+}
+
+// directPeer finds the seat whose direct chat with self has this chat ID. The
+// candidates are the roster names, the last-known people of the server, and
+// self; a roster name wins over a people name. Candidates are tried in order
+// of seat ID, so the answer is deterministic. No match gives nil.
+func directPeer(chat, server, self string, names map[string]string, people []team.Person) *subscriptionPeer {
+	known := map[string]string{}
+	for _, person := range people {
+		if person.Server == server && person.Seat != "" {
+			known[person.Seat] = person.Name
+		}
+	}
+	for seat, name := range names {
+		if name != "" {
+			known[seat] = name
+		}
+	}
+	if _, ok := known[self]; !ok && self != "" {
+		known[self] = ""
+	}
+	seats := make([]string, 0, len(known))
+	for seat := range known {
+		seats = append(seats, seat)
+	}
+	sort.Strings(seats)
+	for _, seat := range seats {
+		if seat != "" && team.DirectID(self, seat) == chat {
+			return &subscriptionPeer{Seat: seat, Name: known[seat]}
+		}
+	}
+	return nil
 }
 
 // roomMember is one member of a room, named from the server's roster cache.
@@ -935,11 +975,14 @@ func entryMap(entries []team.Entry) map[string]team.Entry {
 }
 
 func (h *teamHandler) subscriptionView(subs []team.Subscription, entries []team.Entry, truncated bool) subListResponse {
+	// The seat's own ID and the last-known people name the peers of direct chats.
+	self, _ := identity.LoadInstallation(h.dataDir)
+	people, _ := team.LoadPeople(h.dataDir)
 	peopleReady := h.peopleCapabilitiesReady
 	views := make([]subscriptionView, 0, len(subs))
 	for i, sub := range subs {
 		var room subscriptionView
-		h.applyRoomFieldsLocked(&room, sub)
+		h.applyRoomFieldsLocked(&room, sub, string(self), people)
 		var localOrder *int
 		var copyInstance string
 		if peopleReady {
@@ -955,7 +998,7 @@ func (h *teamHandler) subscriptionView(subs []team.Subscription, entries []team.
 			Chat: sub.Chat, Generation: sub.Generation, Title: sub.Title, Access: sub.Access, State: sub.State,
 			MirrorLast: sub.MirrorLast, SeenMirror: sub.SeenMirror, CommentsLast: sub.CommentsLast, SeenComments: sub.SeenComments, Unread: subUnread(sub),
 			FirstSeen: sub.FirstSeen, LocalNode: h.localOwnerNode(sub), LocalOrder: localOrder, LocalFrontier: h.localOwnerFrontier(sub), PeopleCopyInstance: copyInstance,
-			Kind: room.Kind, Members: room.Members, Usage: room.Usage, RenamedBy: room.RenamedBy, RenamedByName: room.RenamedByName, RenamedAt: room.RenamedAt,
+			Kind: room.Kind, Peer: room.Peer, Members: room.Members, Usage: room.Usage, RenamedBy: room.RenamedBy, RenamedByName: room.RenamedByName, RenamedAt: room.RenamedAt,
 		})
 	}
 	sort.Slice(views, func(i, j int) bool { return subLess(views[i], views[j]) })
@@ -982,12 +1025,15 @@ func (h *teamHandler) subscriptionView(subs []team.Subscription, entries []team.
 
 // applyRoomFieldsLocked sets the room fields of a view from the last listing.
 // An ordinary channel has none. The caller holds h.mu.
-func (h *teamHandler) applyRoomFieldsLocked(view *subscriptionView, sub team.Subscription) {
+func (h *teamHandler) applyRoomFieldsLocked(view *subscriptionView, sub team.Subscription, self string, people []team.Person) {
 	view.Kind = team.KindOf(sub.Server, sub.Owner, sub.Chat)
 	if view.Kind == "" {
 		return
 	}
 	ask := h.subAsks[sub.Server]
+	if view.Kind == "direct" {
+		view.Peer = directPeer(sub.Chat, sub.Server, self, ask.names, people)
+	}
 	channel, ok := ask.roomList[subKey{owner: sub.Owner, chat: sub.Chat, gen: sub.Generation}]
 	if !ok {
 		return
@@ -1394,8 +1440,10 @@ func (h *teamHandler) readSubscriptionLog(w http.ResponseWriter, r *http.Request
 	if h.peopleCapabilitiesReady {
 		out.View.PeopleCopyInstance, _ = team.ReadPeopleCopyInstance(h.dataDir, id)
 	}
+	selfID, _ := identity.LoadInstallation(h.dataDir)
+	people, _ := team.LoadPeople(h.dataDir)
 	h.mu.Lock()
-	h.applyRoomFieldsLocked(&out.View.subscriptionView, sub)
+	h.applyRoomFieldsLocked(&out.View.subscriptionView, sub, string(selfID), people)
 	h.mu.Unlock()
 	out.View.Delivery = delivery
 	out.Last = last

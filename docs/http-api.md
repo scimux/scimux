@@ -1853,7 +1853,10 @@ routes answer `404` `not_found`, and the subscription list has no `directory`.
 A room appears in the subscription list like a channel. Its owner is the server,
 and its `owner_name` is the server name. Only a room's view carries these
 fields; an ordinary view has none of them: `kind` (`general`, `group` or
-`direct`), `members` (`[{"seat","name","access"}]`, with names from the server's
+`direct`), `peer` (a direct chat only: `{"seat","name"}`, the other seat, or
+yourself for the chat with yourself; it is derived from the chat ID and the
+seat's roster, the people file and yourself, so an ended chat keeps it; no
+match omits it), `members` (`[{"seat","name","access"}]`, with names from the server's
 roster), `usage` (`log_bytes`, `log_max`, `blob_bytes`, `blob_max`, `blobs`,
 `blobs_max`), and, when a rename was stamped, `renamed_by`, `renamed_by_name`
 and `renamed_at`. The room fields are held in memory from the last listing. They
