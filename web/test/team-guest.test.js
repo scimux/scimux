@@ -5527,3 +5527,118 @@ test("cancelling a lane leave deletes nothing", async () => {
   assert.equal(f.doc.activeElement, f.get("guestremove"));
   f.feature.destroy();
 });
+
+/* G5: the shared-tab facade's hub section and its join and direct actions. */
+const HUB_SRV = 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee';
+const HUB_ADA = '11111111111111111111111111111111';
+const HUB_BEN = '22222222222222222222222222222222';
+const hubRoom = (extra) => ({ server: HUB_SRV, owner: HUB_SRV, server_name: 'lab', owner_name: 'lab', access: 'write', state: 'live', title: 'general', kind: 'general', chat: '0000000000000000', generation: 'g0', first_seen: '2026-11-12T09:30:00Z', mirror_last: 0, comments_last: 0, seen_mirror: 0, seen_comments: 0, ...extra });
+const hubDirectory = (joined) => [{ server: HUB_SRV, self: HUB_ADA, rooms: [
+  { chat: '0000000000000000', title: 'general', kind: 'general', member_count: 2, joined: true },
+  { chat: 'journal-chat', title: 'journal-club', kind: 'group', member_count: 5, joined }], seats: [{ id: HUB_ADA, name: 'Ada' }, { id: HUB_BEN, name: 'Ben' }] }];
+const hubAnswer = (subs, joined) => ({ subscriptions: subs, servers: [{ id: HUB_SRV, delivery: 'ok' }], directory: hubDirectory(joined), truncated: false });
+
+test('G5: tab.hub shows the server section from the directory and the room subscriptions', async () => {
+  const api = async (path) => {
+    if (path === '/api/team/subscriptions') return hubAnswer([hubRoom({})], false);
+    throw Object.assign(Error('unexpected ' + path), { status: 500 });
+  };
+  const f = nativeViewFixture(api);
+  await f.feature.refresh();
+  await f.feature.settled();
+  const [section] = f.feature.tab.hub();
+  assert.equal(section.key, 'server/' + HUB_SRV);
+  assert.equal(section.rooms[0].label, 'general');
+  assert.equal(section.rooms[0].activityId, 'team/' + guestKey(hubRoom({})));
+  assert.equal(section.rooms[1].activityId, null);
+});
+
+test('G5: tab.groups leaves the room subscriptions out of the owner groups', async () => {
+  const api = async (path) => {
+    if (path === '/api/team/subscriptions') return hubAnswer([hubRoom({})], false);
+    throw Object.assign(Error('unexpected ' + path), { status: 500 });
+  };
+  const f = nativeViewFixture(api);
+  await f.feature.refresh();
+  await f.feature.settled();
+  assert.deepEqual(f.feature.tab.groups(), []);
+  assert.equal(f.feature.tab.activities().length, 1, 'the room stays in the activities');
+});
+
+test('G5: hubJoin joins with one PUT and opens the group once it is listed', async () => {
+  const joinedView = hubRoom({ chat: 'journal-chat', generation: 'j1', title: 'journal-club', kind: 'group', first_seen: '2026-11-20T09:30:00Z' });
+  const sent = [];
+  let joined = false;
+  const api = async (path, opts) => {
+    sent.push([opts?.method || 'GET', path]);
+    if (path === '/api/team/subscriptions') return hubAnswer(joined ? [hubRoom({}), joinedView] : [hubRoom({})], joined);
+    if (path === '/api/team/servers/' + HUB_SRV + '/rooms/journal-chat/membership') { joined = true; return joinedView; }
+    throw Object.assign(Error('unexpected ' + path), { status: 500 });
+  };
+  const opened = [];
+  const f = nativeViewFixture(api, undefined, undefined, { panel: { select(id) { opened.push(id); } } });
+  await f.feature.refresh();
+  await f.feature.settled();
+  await f.feature.tab.hubJoin(HUB_SRV, 'journal-chat');
+  await f.feature.settled();
+  assert.equal(sent.filter(([method]) => method === 'PUT').length, 1);
+  assert.deepEqual(opened, ['team/' + guestKey(joinedView)]);
+});
+
+test('G5: a second hubJoin while the first is pending is ignored', async () => {
+  const joinedView = hubRoom({ chat: 'journal-chat', generation: 'j1', title: 'journal-club', kind: 'group' });
+  let puts = 0;
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const api = async (path, opts) => {
+    if (path === '/api/team/subscriptions') return hubAnswer([hubRoom({})], false);
+    if (opts?.method === 'PUT') { puts++; await gate; return joinedView; }
+    throw Object.assign(Error('unexpected ' + path), { status: 500 });
+  };
+  const f = nativeViewFixture(api);
+  await f.feature.refresh();
+  await f.feature.settled();
+  const first = f.feature.tab.hubJoin(HUB_SRV, 'journal-chat');
+  const second = f.feature.tab.hubJoin(HUB_SRV, 'journal-chat');
+  release();
+  await Promise.all([first, second]);
+  assert.equal(puts, 1);
+});
+
+test('G5: hubDirect opens the direct chat with one PUT', async () => {
+  const direct = hubRoom({ chat: 'chat-ben', generation: 'd1', title: '', kind: 'direct', peer: { seat: HUB_BEN, name: 'Ben' } });
+  const sent = [];
+  let opened = false;
+  const api = async (path, opts) => {
+    sent.push([opts?.method || 'GET', path]);
+    if (path === '/api/team/subscriptions') return hubAnswer(opened ? [hubRoom({}), direct] : [hubRoom({})], false);
+    if (path === '/api/team/servers/' + HUB_SRV + '/direct/' + HUB_BEN) { opened = true; return direct; }
+    throw Object.assign(Error('unexpected ' + path), { status: 500 });
+  };
+  const shown = [];
+  const f = nativeViewFixture(api, undefined, undefined, { panel: { select(id) { shown.push(id); } } });
+  await f.feature.refresh();
+  await f.feature.settled();
+  await f.feature.tab.hubDirect(HUB_SRV, HUB_BEN);
+  await f.feature.settled();
+  assert.equal(sent.filter(([method]) => method === 'PUT').length, 1);
+  assert.deepEqual(shown, ['team/' + guestKey(direct)]);
+});
+
+test('G5: a failed join says so in the toast and opens nothing', async () => {
+  const toasts = [];
+  const api = async (path, opts) => {
+    if (path === '/api/team/subscriptions') return hubAnswer([hubRoom({})], false);
+    if (opts?.method === 'PUT') throw Object.assign(new Error('{"error":"unreachable"}'), { status: 502 });
+    throw Object.assign(Error('unexpected ' + path), { status: 500 });
+  };
+  const opened = [];
+  const f = nativeViewFixture(api, undefined, undefined, { toast: text => toasts.push(text), panel: { select(id) { opened.push(id); } } });
+  await f.feature.refresh();
+  await f.feature.settled();
+  await f.feature.tab.hubJoin(HUB_SRV, 'journal-chat');
+  await f.feature.settled();
+  assert.equal(toasts.length, 1);
+  assert.match(toasts[0], /server could not be reached/);
+  assert.deepEqual(opened, []);
+});
