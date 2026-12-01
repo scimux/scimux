@@ -12,7 +12,9 @@ import (
 // editVector is one case of testdata/people-edit-vectors.json, which the
 // browser suite reads too. A body that is a JSON string is raw body text;
 // a body object may carry "text" as {"fill","bytes"}, a repeated string of
-// exactly that many bytes. Expected text uses the same forms.
+// exactly that many bytes. Expected text uses the same forms. A vector with
+// "go_only" set depends on Go decoder semantics (raw body bytes, last
+// duplicate wins, lone surrogates decoded to U+FFFD) and the browser skips it.
 type editVector struct {
 	Name   string `json:"name"`
 	Record struct {
