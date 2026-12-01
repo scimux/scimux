@@ -316,6 +316,15 @@ export function cardTabsHTML({
     `<button data-tab="archived" class="${cardTab === "archived" ? "on" : ""}" aria-pressed="${cardTab === "archived"}">Archived (${archivedCount})</button>`;
 }
 
+/* Received cards are silent by default: every share today is write, so the
+   access line would repeat itself. Only an ended share or a non-write access
+   says something the user needs to know. */
+export function sharedCardStatus(view){
+  if (view.state === "ended") return "Sharing ended";
+  if (view.access === "write") return "";
+  return "Can view";
+}
+
 /* Drag end: persist DOM order, then append any off-screen survivors. */
 export function pinOrderAfterDrag(domOrderIds, storedPinned){
   const order = (domOrderIds || []).filter(Boolean);
@@ -461,12 +470,12 @@ export function createCardsFeature(deps){
       const pinned = isPinned(n.id);
       const selected = d.sharedTab?.selected?.() === n.id;
       const title = view.title || "Untitled chat";
-      const status = view.state === "ended" ? "Sharing ended" : view.access === "write" ? "Can comment" : "Can view";
+      const status = sharedCardStatus(view);
       const indent = n.laneIndent ? " lane-indent" : "";
       return `<div class="card shared-card ${selected ? "selected" : ""} ${g("actionCard", "") === n.id ? "actions-open" : ""}${indent}" ${g("cardTab", "current") === "pinned" ? 'draggable="true"' : ""} id="card-${escape(n.id)}">
         <span class="stripe"${laneBackground(n.laneColor)}></span><button class="go" data-open="${escape(n.id)}" aria-label="open ${escape(title)}"></button>
         <div class="row1"><span class="agent-logo" title="Shared activity">${icons.ICON_USERS || ""}</span><span class="title">${escape(title)}</span>${pinned ? `<span class="pinflag" aria-label="pinned">${icons.ICON_PIN || ""}</span>` : ""}${view.unread ? '<span class="activity-unread" aria-label="unread"></span>' : view.unreadUnknown ? '<span title="Unread status unavailable" aria-label="Unread status unavailable">?</span>' : ""}</div>
-        <div class="status">${escape(status)}</div><div class="actions roundactions"><button class="pin" data-pin-action="${escape(n.id)}" aria-label="${pinned ? "unpin" : "pin"}">${pinned ? (icons.ICON_UNPIN || "") : (icons.ICON_PIN || "")}</button></div></div>`;
+        ${status ? `<div class="status">${escape(status)}</div>` : ""}<div class="actions roundactions"><button class="pin" data-pin-action="${escape(n.id)}" aria-label="${pinned ? "unpin" : "pin"}">${pinned ? (icons.ICON_UNPIN || "") : (icons.ICON_PIN || "")}</button></div></div>`;
     }
     const desc = n.description || n.prompt || "";
     const archived = isArchived(n.id);
