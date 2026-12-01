@@ -216,3 +216,13 @@
 #cardlist .card.lane-indent { margin-left: 12px; }
 #cardlist .activity-unread { width: 8px; height: 8px; border-radius: 50%; background: var(--attn); flex: none; }
 #cardlist .shared-card .stripe { background: var(--dim); }
+/* The server section of the shared tab (G5): the header row holds the fold
+   button and (+), a 44 px round (+) at the end, and compact entries of a card's
+   height with a muted Join chip. Nothing has a fixed height (Dynamic Type). */
+#cardlist .hub-header { display: flex; align-items: stretch; gap: 6px; margin: 14px 2px 6px; }
+#cardlist .hub-header .activity-group { flex: 1; min-width: 0; margin: 0; }
+#cardlist .hub-new { flex: none; min-width: 44px; min-height: 44px; border: 0; border-radius: 22px; background: var(--bg); color: var(--ink); display: inline-flex; align-items: center; justify-content: center; }
+#cardlist .hub-new:disabled { opacity: .4; }
+#cardlist .hub-open { display: flex; align-items: center; gap: 10px; width: calc(100% - 4px); min-height: 44px; margin: 2px; padding: 8px 12px; border: 0; background: transparent; color: var(--ink); font: inherit; text-align: left; }
+#cardlist .hub-open .hub-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+#cardlist .hub-join { font-size: 12px; color: var(--dim); border: 1px solid var(--perf); border-radius: 10px; padding: 2px 8px; }

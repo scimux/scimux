@@ -241,7 +241,7 @@ export function guestGroups(subs, servers, people = {}) {
   return result.filter(group => group.items.length || group.lanes.some(lane => lane.items.length));
 }
 
-export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes, uiMutate, bookmarks, openSendTo, toast, retainPeople, assetURL = path => path, people = () => ({}), localNodes = () => [], panel, bubbleController = createBubbleActionController(), storage = null, peopleFileStore = null, selectedNode, selectedUID, localAgentAvailable, confirmRemove, classificationTimeoutMs = 8000 }) {
+export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes, uiMutate, bookmarks, openSendTo, toast, retainPeople, assetURL = path => path, people = () => ({}), localNodes = () => [], panel, bubbleController = createBubbleActionController(), storage = null, peopleFileStore = null, selectedNode, selectedUID, localAgentAvailable, confirmRemove, classificationTimeoutMs = 8000, hubSections = () => [] }) {
   let off = false;
   let destroyed = false;
   let answer = { subscriptions: [], servers: [], truncated: false };
@@ -261,6 +261,8 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
   let ownerShare = null;
   let readGeneration = 0;
   let knownPeople = {};
+  const hubPending = new Set();
+  let openAfterList = "";
   let disclosure = null;
   let disclosureCopy = null;
   let noticeHTML = "";
@@ -640,10 +642,13 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
       }
       hasAnswer = true;
       answer = next;
+      const wanted = openAfterList;
+      openAfterList = "";
       const present = new Set(next.subscriptions.map(classificationKey));
       for (const key of classificationProgress.keys()) if (!present.has(key)) classificationProgress.delete(key);
       for (const key of classificationResults.keys()) if (!present.has(key)) classificationResults.delete(key);
       classifyList(next.subscriptions);
+      if (wanted && activities().some(view => "team/" + guestKey(view) === wanted)) openActivity(wanted);
       if (open && !next.subscriptions.some(view => guestKey(view) === open.key)) {
         readGeneration++;
         open.busy = false;
@@ -1360,7 +1365,41 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
   }
   function ownerUnread(id) { return !!id && ownerUnreadStatus(id) === "unread"; }
   function groups() { return sharedGroups(); }
-  function sharedGroups() { return guestGroups(answer.subscriptions.filter(view => view.access !== "owner").map(presented), answer.servers, knownPeople); }
+  function sharedGroups() { return guestGroups(answer.subscriptions.filter(view => view.access !== "owner" && !view.kind).map(presented), answer.servers, knownPeople); }
+  // The server sections of the shared tab, from the last listing (G5).
+  function hub() {
+    return hubSections(answer.directory || [], activities().filter(view => view.kind), answer.servers || [], knownPeople);
+  }
+  function hubFailed(error) {
+    let code = "";
+    try { code = JSON.parse(error.message).error; } catch {}
+    const text = code === "unreachable" ? "The server could not be reached. Try again later." : "That did not work. Try again.";
+    if (typeof toast === "function") toast(text);
+  }
+  // hubRequest sends one join or direct PUT. A second request for the same key
+  // while the first is pending is ignored; on success the list is refreshed and
+  // the resulting activity opens once it is listed.
+  function hubRequest(key, path) {
+    if (hubPending.has(key)) return Promise.resolve();
+    hubPending.add(key);
+    return (async () => {
+      try {
+        const view = await api(path, { method: "PUT" });
+        openAfterList = "team/" + guestKey(view);
+        refresh();
+      } catch (error) {
+        hubFailed(error);
+      } finally {
+        hubPending.delete(key);
+      }
+    })();
+  }
+  function hubJoin(server, chat) {
+    return hubRequest("join/" + server + "/" + chat, "/api/team/servers/" + encodeURIComponent(server) + "/rooms/" + encodeURIComponent(chat) + "/membership");
+  }
+  function hubDirect(server, seat) {
+    return hubRequest("direct/" + server + "/" + seat, "/api/team/servers/" + encodeURIComponent(server) + "/direct/" + encodeURIComponent(seat));
+  }
   function openActivity(id) {
     const view = activities().find(item => "team/" + guestKey(item) === id);
     if (!view) return;
@@ -1929,7 +1968,7 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
     if (!resolved || anchor.getAttribute?.('href') !== resolved) return null;
     return {url:anchor.href || resolved, name:file.name};
   }
-  return { tick, refresh, refreshMarkers, bind, destroy, settled, selectActivity, setOwnerShare, localIdentityChanged, ownerSnapshot, ownerSnapshots, localReviewContexts, readRetainedPeoplePending, readRetainedPeopleTextPending, retirePeopleText, canPreparePrompt, capturePromptAuthority, sharedPreview, peopleContext, sendPeople, pendingPeople, pendingPeopleText, retryPeople, finishPeople, clearPeoplePending, fencePeoplePending, refreshPeopleRecovery, refreshRetainedPeopleRecovery, jumpToSource, loaded: () => hasAnswer, hasActivity: id => activities().some(view => "team/" + guestKey(view) === id), tab: { tabHTML, activities, groups, mineUnread, mineUnknown, ownerUnread, ownerUnreadStatus, open: openActivity, selected: selectedActivity } };
+  return { tick, refresh, refreshMarkers, bind, destroy, settled, selectActivity, setOwnerShare, localIdentityChanged, ownerSnapshot, ownerSnapshots, localReviewContexts, readRetainedPeoplePending, readRetainedPeopleTextPending, retirePeopleText, canPreparePrompt, capturePromptAuthority, sharedPreview, peopleContext, sendPeople, pendingPeople, pendingPeopleText, retryPeople, finishPeople, clearPeoplePending, fencePeoplePending, refreshPeopleRecovery, refreshRetainedPeopleRecovery, jumpToSource, loaded: () => hasAnswer, hasActivity: id => activities().some(view => "team/" + guestKey(view) === id), tab: { tabHTML, activities, groups, mineUnread, mineUnknown, ownerUnread, ownerUnreadStatus, open: openActivity, selected: selectedActivity, hub, hubJoin, hubDirect } };
 }
 
 export function guestStateText(view) {
@@ -2041,8 +2080,9 @@ export const ACTIVITY_FOLDS_KEY = "scimux-activity-folds";
 export const SHARED_ACTIVITY_PREFIX = "team/";
 export function sharedActivityId(view) { return SHARED_ACTIVITY_PREFIX + guestKey(view); }
 export function isSharedActivityId(id) { return typeof id === "string" && id.startsWith(SHARED_ACTIVITY_PREFIX); }
+// Room subscriptions (view.kind) are not owner groups: the server section shows them.
 export function sharedActivityGroups(views, servers, people) {
-  return guestGroups((views || []).filter(view => view.access !== "owner"), servers || [], people || {});
+  return guestGroups((views || []).filter(view => view.access !== "owner" && !view.kind), servers || [], people || {});
 }
 export function sharedPinnedOrder(nodes, views, pinned) {
   const shares = (views || []).filter(view => view.access !== "owner" && !isLaneIndex(view)).map(view => ({id:sharedActivityId(view), shared:view}));

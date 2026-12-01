@@ -43,7 +43,7 @@ function cardsFixture({ views = [generalSub, seminarSub, benSub], dirInput = dir
   const list = {
     get innerHTML() { return html; },
     set innerHTML(value) { html = value; writes++; doc.activeElement = null; },
-    querySelectorAll: selector => (selector.includes('data-hub-open') ? hubControls(html) : []),
+    querySelectorAll: selector => (selector.includes('data-hub-open') ? (list.lastControls = hubControls(html)) : []),
     querySelector: () => null,
     contains: el => el === doc.activeElement,
     addEventListener: (n, f) => { handlers[n] = f; },
@@ -227,7 +227,7 @@ test('focus on an entry survives a re-render', () => {
   f.doc.activeElement = entry;
   f.feature.invalidate();
   f.feature.render();
-  const restored = hubControls(f.html()).find(control => control.dataset.hubOpen === 'group:journal-chat');
+  const restored = (f.list.lastControls || []).find(control => control.dataset.hubOpen === 'group:journal-chat');
   assert.ok(restored && restored.focused, 'the entry with focus is focused again after the rewrite');
 });
 
@@ -239,7 +239,7 @@ test('the shared tab stays open when the only subscription is the general room',
 });
 
 test('a server without the rooms capability shows no section', () => {
-  const f = cardsFixture({ views: [ownerSub], dir: [] });
+  const f = cardsFixture({ views: [ownerSub], dirInput: [] });
   f.feature.render();
   assert.doesNotMatch(f.html(), /data-hub-new/);
 });

@@ -200,7 +200,8 @@ test('entry: an unjoined group is a button with a Join chip and an aria label', 
   const unjoined = lab.rooms.find(r => r.label === 'journal-club');
   const [btn, ...rest] = buttons(hubEntryHTML(unjoined, { icons: ICONS }));
   assert.equal(rest.length, 0);
-  assert.equal(attr(btn.attrs, 'data-hub-open'), '');
+  assert.equal(attr(btn.attrs, 'data-hub-open'), 'group:journal-chat');
+  assert.equal(attr(btn.attrs, 'data-hub-server'), SRV);
   assert.equal(attr(btn.attrs, 'data-hub-kind'), 'group');
   assert.equal(attr(btn.attrs, 'data-hub-id'), 'journal-chat');
   assert.equal(attr(btn.attrs, 'aria-label'), 'Join journal-club, 5 members');
@@ -213,6 +214,7 @@ test('entry: a person without a direct chat is a button with a person icon and n
   const person = { kind: 'direct', id: CHEN, label: 'Chen', joined: false, memberCount: 2, activityId: null, unread: false, unreadUnknown: false, ended: false };
   const [btn] = buttons(hubEntryHTML(person, { icons: ICONS }));
   assert.equal(attr(btn.attrs, 'data-hub-kind'), 'direct');
+  assert.equal(attr(btn.attrs, 'data-hub-open'), 'direct:' + CHEN);
   assert.equal(attr(btn.attrs, 'data-hub-id'), CHEN);
   assert.equal(attr(btn.attrs, 'aria-label'), 'Chen, direct chat');
   assert.match(btn.inner, /data-icon="person"/);

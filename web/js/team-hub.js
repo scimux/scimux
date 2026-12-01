@@ -62,6 +62,7 @@ function roomEntries(dir, views) {
   const rooms = (dir.rooms || []).map(room => {
     const sub = pickSubscription(views.filter(view => view.chat === room.chat));
     return {
+      server: dir.server,
       kind: room.kind,
       id: room.chat,
       label: room.title,
@@ -92,6 +93,7 @@ function personEntries(dir, views, names) {
   const present = roster.map(person => {
     const sub = pickSubscription(views.filter(view => view.kind === "direct" && view.peer && view.peer.seat === person.seat));
     return {
+      server: dir.server,
       kind: "direct",
       id: person.seat,
       label: person.seat === self ? person.name + " (you)" : person.name,
@@ -118,6 +120,7 @@ function personEntries(dir, views, names) {
       const view = pickSubscription(group);
       const name = (view.peer && view.peer.name) || (view.owner !== dir.server ? view.owner_name : "") || "Someone";
       return {
+        server: dir.server,
         kind: "direct",
         id: view.peer ? view.peer.seat : view.chat,
         label: name + " · left",
@@ -152,13 +155,13 @@ export function hubHeaderHTML(section, folded, options = {}) {
 export function hubEntryHTML(entry, options = {}) {
   if (entry.activityId) return "";
   const icons = options.icons || {};
-  const isGroup = entry.kind === "group";
+  const isGroup = entry.kind !== "direct";
   const icon = isGroup ? (icons.ICON_USERS || "") : (icons.ICON_PERSON || "");
   const unjoined = isGroup && !entry.joined;
   const aria = isGroup ? entry.label + ", " + entry.memberCount + " members" : entry.label + ", direct chat";
   const chip = unjoined ? '<span class="hub-join">Join</span>' : "";
   const text = unjoined ? "Join " + aria : aria;
-  return `<button class="hub-open" data-hub-open="" data-hub-kind="${esc(entry.kind)}" data-hub-id="${esc(entry.id)}" aria-label="${esc(text)}">${icon}<span class="hub-name">${esc(entry.label)}</span>${chip}</button>`;
+  return `<button class="hub-open" data-hub-open="${esc(entry.kind + ":" + entry.id)}" data-hub-kind="${esc(entry.kind)}" data-hub-id="${esc(entry.id)}" data-hub-server="${esc(entry.server)}" aria-label="${esc(text)}">${icon}<span class="hub-name">${esc(entry.label)}</span>${chip}</button>`;
 }
 
 // validRoomTitle applies the server's title rule (protocol §10) and answers its

@@ -71,6 +71,7 @@ import {
 } from "./map-model.js";
 import { focusAtEnd } from "./caret.js";
 import { sharedActivityId, isSharedActivityId, sharedPinnedOrder, readActivityFolds, toggleActivityFold } from "./team-guest.js";
+import { hubHeaderHTML, hubEntryHTML } from "./team-hub.js";
 
 export const CARD_TIME_SWAP_MS = 30000;
 
@@ -349,7 +350,7 @@ export function withCardEditsPreserved(root, editingDesc, render, {
   syncLanePicker,
 } = {}){
   if (!root) { render(); return; }
-  const focusable = [["activityGroup","activity-group"], ["attnfold","attnfold"], ["open","open"], ["x","x"], ["pinAction","pin-action"], ["saveDesc","save-desc"], ["exit","exit"], ["archAction","arch-action"], ["trash","trash"], ["startFirst","start-first"]];
+  const focusable = [["activityGroup","activity-group"], ["attnfold","attnfold"], ["open","open"], ["x","x"], ["pinAction","pin-action"], ["saveDesc","save-desc"], ["exit","exit"], ["archAction","arch-action"], ["trash","trash"], ["startFirst","start-first"], ["hubOpen","hub-open"], ["hubNew","hub-new"]];
   const active = root.contains?.(doc?.activeElement) ? doc.activeElement : null;
   const focusAttr = active && focusable.find(([key]) => Object.prototype.hasOwnProperty.call(active.dataset || {}, key));
   const focusValue = focusAttr && active.dataset[focusAttr[0]];
@@ -465,7 +466,7 @@ export function createCardsFeature(deps){
       const indent = n.laneIndent ? " lane-indent" : "";
       return `<div class="card shared-card ${selected ? "selected" : ""} ${g("actionCard", "") === n.id ? "actions-open" : ""}${indent}" ${g("cardTab", "current") === "pinned" ? 'draggable="true"' : ""} id="card-${escape(n.id)}">
         <span class="stripe"${laneBackground(n.laneColor)}></span><button class="go" data-open="${escape(n.id)}" aria-label="open ${escape(title)}"></button>
-        <div class="row1"><span class="agent-logo" title="Shared activity">${icons.ICON_USERS || ""}</span><span class="title">${escape(title)}</span>${pinned ? `<span class="pinflag" aria-label="pinned">${icons.ICON_PIN || ""}</span>` : ""}${view.unread ? '<span class="activity-unread" aria-label="unread"></span>' : view.unreadUnknown ? '<span title="Unread status unavailable" aria-label="Unread status unavailable">?</span>' : ""}</div>
+        <div class="row1"><span class="agent-logo" title="Shared activity">${(n.hubKind === "direct" ? icons.ICON_PERSON : icons.ICON_USERS) || ""}</span><span class="title">${escape(title)}</span>${pinned ? `<span class="pinflag" aria-label="pinned">${icons.ICON_PIN || ""}</span>` : ""}${view.unread ? '<span class="activity-unread" aria-label="unread"></span>' : view.unreadUnknown ? '<span title="Unread status unavailable" aria-label="Unread status unavailable">?</span>' : ""}</div>
         <div class="status">${escape(status)}</div><div class="actions roundactions"><button class="pin" data-pin-action="${escape(n.id)}" aria-label="${pinned ? "unpin" : "pin"}">${pinned ? (icons.ICON_UNPIN || "") : (icons.ICON_PIN || "")}</button></div></div>`;
     }
     const desc = n.description || n.prompt || "";
@@ -639,6 +640,35 @@ export function createCardsFeature(deps){
     updateCardAges();
   }
 
+  // hubSectionHTML is a server section: its header, then each entry. An entry
+  // with a subscription is the received card; the others are open buttons (G5).
+  function hubSectionHTML(section){
+    const folded = activityFolds.has(section.key);
+    let out = hubHeaderHTML(section, folded, { icons });
+    if (folded) return out;
+    for (const entry of [...section.rooms, ...section.people]) {
+      if (entry.activityId) {
+        const view = sharedViews().find(item => sharedActivityId(item) === entry.activityId);
+        if (view) out += cardHTML({ id: entry.activityId, shared: view, hubKind: entry.kind });
+      } else {
+        out += hubEntryHTML(entry, { icons });
+      }
+    }
+    return out;
+  }
+
+  // Joins and direct chats are sent once: a click on the same entry while its
+  // request is pending is ignored.
+  const hubPendingKeys = new Set();
+  function hubOpenClick(ds){
+    const key = ds.hubKind + "/" + ds.hubServer + "/" + ds.hubId;
+    if (hubPendingKeys.has(key)) return;
+    hubPendingKeys.add(key);
+    const pending = ds.hubKind === "direct" ? d.sharedTab?.hubDirect?.(ds.hubServer, ds.hubId) : d.sharedTab?.hubJoin?.(ds.hubServer, ds.hubId);
+    const release = () => hubPendingKeys.delete(key);
+    Promise.resolve(pending).then(release, release);
+  }
+
   function renderCards(){
     if (pinDragging) return;
     let cardTab = g("cardTab", "current");
@@ -669,7 +699,8 @@ export function createCardsFeature(deps){
     }
     const expanded = g("expanded", new Set());
     const groups = cardTab === "current" || cardTab === "shared" ? sharedGroups() : [];
-    const activityShape = JSON.stringify([groups, [...activityFolds],
+    const hub = cardTab === "current" || cardTab === "shared" ? (d.sharedTab?.hub?.() || []) : [];
+    const activityShape = JSON.stringify([groups, hub, [...activityFolds],
       cardArr.filter(item => item.shared).map(item => item.shared), d.sharedTab?.selected?.() || "",
       Boolean(d.sharedTab?.mineUnread?.()), Boolean(d.sharedTab?.mineUnknown?.()), [...cardArr, ...foldList].filter(item => !item.shared).map(item => [item.id, d.sharedTab?.ownerUnread?.(item.id), d.sharedTab?.ownerUnreadStatus?.(item.id)]).sort((a,b) => a[0].localeCompare(b[0]))]);
     const sig = activityShape + computeCardsSignature({
@@ -722,6 +753,7 @@ export function createCardsFeature(deps){
         const mine = activityFolds.has("mine") ? cardArr.filter(hardAttention) : cardArr;
         html = header("mine", "Mine", Boolean(d.sharedTab?.mineUnread?.()), Boolean(d.sharedTab?.mineUnknown?.())) + foldHtml + (mine.length ? mine.map(cardHTML).join("") : (!cardArr.length && !foldList.length ? emptyCardsHTML({laneFilter, cardTab}) : ""));
       }
+      for (const section of hub) html += hubSectionHTML(section);
       for (const group of groups) {
         const key = "owner/" + group.key;
         const lanes = group.lanes || [];
@@ -784,6 +816,10 @@ export function createCardsFeature(deps){
       list?.querySelector?.(`[data-activity-group="${CSSRef.escape(group.dataset.activityGroup)}"]`)?.focus?.();
       return;
     }
+    const hubOpen = e.target.closest("[data-hub-open]");
+    if (hubOpen) { hubOpenClick(hubOpen.dataset); return; }
+    const hubNew = e.target.closest("[data-hub-new]");
+    if (hubNew) { d.sharedTab?.hubNew?.(hubNew.dataset.hubNew); return; }
     const blocked = [["[data-save-desc]", "saveDesc"], ["[data-exit]", "exit"], ["[data-arch-action]", "archAction"], ["[data-trash]", "trash"]];
     for (const [selector, field] of blocked) {
       const control = e.target.closest(selector);
