@@ -32,10 +32,10 @@ const dirHidden = { server: SRV3, self: ADA, rooms: [{ chat: '0000000000000000',
 const base = (extra) => ({ server: SRV, owner: SRV, server_name: 'lab', owner_name: 'lab', access: 'write', state: 'live', unreadUnknown: false, unread: false, ...extra });
 const generalSub = base({ chat: '0000000000000000', generation: 'g0', title: 'general', kind: 'general' });
 const seminarSub = base({ chat: 'seminar-chat', generation: 'g1', title: 'seminar', kind: 'group', unread: true, members: [{ seat: ADA, name: 'Ada', access: 'write' }, { seat: BEN, name: 'Ben', access: 'write' }] });
-const benSub = base({ chat: 'chat-ben', generation: 'g2', title: '', kind: 'direct', unread: true, unreadUnknown: false, members: [{ seat: ADA, name: 'Ada', access: 'write' }, { seat: BEN, name: 'Ben', access: 'write' }] });
-const selfSub = base({ chat: 'chat-self', generation: 'g3', title: '', kind: 'direct', members: [{ seat: ADA, name: 'Ada', access: 'write' }] });
-const danaSub = base({ chat: 'chat-dana', generation: 'g4', title: '', kind: 'direct', state: 'ended', members: [{ seat: ADA, name: 'Ada', access: 'write' }, { seat: DANA, name: 'Dana', access: 'write' }] });
-const chenSub = base({ chat: 'chat-chen', generation: 'g5', title: '', kind: 'direct', state: 'ended', members: [{ seat: ADA, name: 'Ada', access: 'write' }, { seat: CHEN, name: 'Chen', access: 'write' }] });
+const benSub = base({ chat: 'chat-ben', generation: 'g2', title: '', kind: 'direct', unread: true, unreadUnknown: false, peer: { seat: BEN, name: 'Ben' }, members: [{ seat: ADA, name: 'Ada', access: 'write' }, { seat: BEN, name: 'Ben', access: 'write' }] });
+const selfSub = base({ chat: 'chat-self', generation: 'g3', title: '', kind: 'direct', peer: { seat: ADA, name: 'Ada' }, members: [{ seat: ADA, name: 'Ada', access: 'write' }] });
+const danaSub = base({ chat: 'chat-dana', generation: 'g4', title: '', kind: 'direct', state: 'ended', peer: { seat: DANA, name: 'Dana' }, members: [{ seat: ADA, name: 'Ada', access: 'write' }, { seat: DANA, name: 'Dana', access: 'write' }] });
+const chenSub = base({ chat: 'chat-chen', generation: 'g5', title: '', kind: 'direct', state: 'ended', peer: { seat: CHEN, name: 'Chen' }, members: [{ seat: ADA, name: 'Ada', access: 'write' }, { seat: CHEN, name: 'Chen', access: 'write' }] });
 const generalSub2 = base({ server: SRV2, owner: SRV2, server_name: 'lab two', owner_name: 'lab two', chat: '0000000000000000', generation: 'h0', title: 'general', kind: 'general' });
 const subs = [generalSub, seminarSub, benSub, selfSub, danaSub, chenSub, generalSub2];
 const servers = [{ id: SRV, delivery: 'ok' }, { id: SRV2, delivery: 'offline' }];
@@ -123,9 +123,9 @@ test('people: A–Z by display name with local names first, self as "(you)", the
 test('people: without a local name the roster name is used; a left chat with no name is "Someone"', () => {
   const noLocal = hubSections([dirLab], subs, servers, {});
   assert.equal(noLocal[0].people[1].label, 'Ben');
-  const anon = base({ chat: 'chat-anon', generation: 'g6', title: '', kind: 'direct', state: 'ended', members: [{ seat: ADA, access: 'write' }, { seat: DANA, access: 'write' }] });
+  const anon = base({ chat: 'chat-anon', generation: 'g6', title: '', kind: 'direct', state: 'ended' });
   const [s] = hubSections([dirLab], [anon], servers, {});
-  assert.equal(s.people.find(p => p.id === DANA).label, 'Someone · left');
+  assert.equal(s.people.find(p => p.id === 'chat-anon').label, 'Someone · left', 'an ended chat with no known peer is listed by its chat id');
 });
 
 test('section summary: unread and unknown are true when any entry is', () => {
@@ -351,7 +351,7 @@ test('people: an ended chat with yourself, or with no members, is not a left ent
 });
 
 test('people: a left chat falls back to its owner name, and a live chat with no members matches nobody', () => {
-  const ownerNamed = base({ owner: BEN, chat: 'chat-benleft', generation: 'g7', title: '', kind: 'direct', state: 'ended', owner_name: 'Ben x', members: [{ seat: ADA, access: 'write' }, { seat: DANA, access: 'write' }] });
+  const ownerNamed = base({ owner: BEN, chat: 'chat-benleft', generation: 'g7', title: '', kind: 'direct', state: 'ended', owner_name: 'Ben x', peer: { seat: DANA }});
   const noMembers = base({ chat: 'chat-nomembers', generation: 'g6', title: '', kind: 'direct', state: 'live' });
   const [s] = hubSections([{ server: SRV, self: ADA, rooms: [], seats: [{ id: ADA, name: 'Ada' }, { id: BEN, name: 'Ben' }] }], [ownerNamed, noMembers], servers, {});
   assert.deepEqual(s.people.map(p => p.label), ['Ada (you)', 'Ben', 'Ben x · left']);
@@ -382,4 +382,56 @@ test('people: left chats are ordered by their labels', () => {
   const erin = base({ chat: 'chat-erin', generation: 'g10', title: '', kind: 'direct', state: 'ended', members: [{ seat: ADA, access: 'write' }, { seat: ERIN, name: 'Erin', access: 'write' }] });
   const [s] = hubSections([{ server: SRV, self: ADA, rooms: [], seats: [{ id: ADA, name: 'Ada' }] }], [erin, danaSub], servers, {});
   assert.deepEqual(s.people.map(p => p.label), ['Ada (you)', 'Dana · left', 'Erin · left']);
+});
+
+// G4 fix-up V1–V3 (red): a direct chat is named by its peer, not its members;
+// an ended chat whose peer is unknown or gone stays listed as "· left"; several
+// subscriptions for one room or person prefer the live one, then the newest.
+test('V2: a person is matched by the peer of a direct view, not its members', () => {
+  const peerOnly = base({ chat: 'chat-peer-only', generation: 'g20', title: '', kind: 'direct', state: 'live', peer: { seat: BEN, name: 'Ben' }, members: [{ seat: ADA, access: 'write' }] });
+  const [s] = hubSections([dirLab], [peerOnly], servers, {});
+  const ben = s.people.find(p => p.id === BEN);
+  assert.equal(ben.joined, true);
+  assert.equal(ben.activityId, sharedActivityId(peerOnly));
+});
+
+test('V2: an ended chat whose peer is gone is listed at the end as "· left" by the peer seat', () => {
+  const gone = base({ chat: 'chat-gone', generation: 'g21', title: '', kind: 'direct', state: 'ended', peer: { seat: DANA, name: 'Dana' } });
+  const [s] = hubSections([dirLab], [gone], servers, {});
+  const last = s.people[s.people.length - 1];
+  assert.equal(last.label, 'Dana · left');
+  assert.equal(last.id, DANA);
+  assert.equal(last.activityId, sharedActivityId(gone));
+});
+
+test('V2: an ended chat with a peer that is unknown is listed as "Someone · left" by its chat id', () => {
+  const unknown = base({ chat: 'chat-unknown', generation: 'g22', title: '', kind: 'direct', state: 'ended' });
+  const [s] = hubSections([dirLab], [unknown], servers, {});
+  const last = s.people[s.people.length - 1];
+  assert.equal(last.label, 'Someone · left');
+  assert.equal(last.id, 'chat-unknown');
+});
+
+test('V3: a room with an old ended and a new live subscription shows the live one', () => {
+  const oldEnded = base({ chat: 'seminar-chat', generation: 'old', title: 'seminar', kind: 'group', state: 'ended', first_seen: '2026-11-01T00:00:00Z' });
+  const newLive = base({ chat: 'seminar-chat', generation: 'new', title: 'seminar', kind: 'group', state: 'live', first_seen: '2026-11-20T00:00:00Z' });
+  const [s] = hubSections([dirLab], [oldEnded, newLive], servers, {});
+  const seminar = s.rooms.find(r => r.id === 'seminar-chat');
+  assert.equal(seminar.activityId, sharedActivityId(newLive));
+  assert.equal(seminar.ended, false);
+});
+
+test('V3: two ended subscriptions for one person prefer the newest first_seen', () => {
+  const older = base({ chat: 'chat-old', generation: 'o1', title: '', kind: 'direct', state: 'ended', peer: { seat: CHEN, name: 'Chen' }, first_seen: '2026-11-02T00:00:00Z' });
+  const newer = base({ chat: 'chat-new', generation: 'o2', title: '', kind: 'direct', state: 'ended', peer: { seat: CHEN, name: 'Chen' }, first_seen: '2026-11-09T00:00:00Z' });
+  const [s] = hubSections([dirLab], [older, newer], servers, {});
+  const chen = s.people.find(p => p.id === CHEN);
+  assert.equal(chen.activityId, sharedActivityId(newer));
+});
+
+test('V3: a live person subscription beats an ended one, whatever the dates', () => {
+  const ended = base({ chat: 'chat-e', generation: 'e1', title: '', kind: 'direct', state: 'ended', peer: { seat: BEN, name: 'Ben' }, first_seen: '2026-11-30T00:00:00Z' });
+  const live = base({ chat: 'chat-l', generation: 'l1', title: '', kind: 'direct', state: 'live', peer: { seat: BEN, name: 'Ben' }, first_seen: '2026-11-01T00:00:00Z' });
+  const [s] = hubSections([dirLab], [ended, live], servers, {});
+  assert.equal(s.people.find(p => p.id === BEN).activityId, sharedActivityId(live));
 });
