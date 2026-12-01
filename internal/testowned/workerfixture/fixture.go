@@ -140,9 +140,13 @@ func privateDir(info os.FileInfo) bool {
 	st, ok := info.Sys().(*syscall.Stat_t)
 	return ok && int(st.Uid) == os.Geteuid()
 }
-func same(path string, original os.FileInfo) bool {
+
+// sameSocket requires the registered socket's identity and type. A deleted
+// socket's inode number can be given to the next file at its path, so the
+// identity alone does not prove the entry is still the worker's socket.
+func sameSocket(path string, original os.FileInfo) bool {
 	info, err := os.Lstat(path)
-	return err == nil && original != nil && os.SameFile(info, original)
+	return err == nil && original != nil && info.Mode()&os.ModeSocket != 0 && os.SameFile(info, original)
 }
 func samePrivateDir(path string, original os.FileInfo) bool {
 	info, err := os.Lstat(path)
@@ -195,7 +199,7 @@ func (p *Parent) CleanupReaped(pid int, status syscall.WaitStatus, closeErr erro
 }
 
 func (p *Parent) removeOwned(readDir func(string) ([]os.DirEntry, error), remove func(string) error) error {
-	if !samePrivateDir(p.path, p.rootInfo) || !samePrivateDir(p.dir, p.dirInfo) || !same(p.socket, p.socketInfo) {
+	if !samePrivateDir(p.path, p.rootInfo) || !samePrivateDir(p.dir, p.dirInfo) || !sameSocket(p.socket, p.socketInfo) {
 		return ErrIdentity
 	}
 	rootEntries, err := readDir(p.path)
