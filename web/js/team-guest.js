@@ -1186,6 +1186,25 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
     const actions = room ? roomActions(room) : null;
     $("guestremove").hidden = !received || Boolean(actions && !actions.leave);
     $("roomrename").hidden = !(received && actions?.rename);
+    // D5: a room's ⓘ opens its members and Renamed-by line; the description controls
+    // stay with chats. An own chat's ⓘ belongs to the chat, so nothing is set for it here.
+    const shown = Boolean(received && room && open.infoOpen);
+    $("chathead")?.classList.toggle("room-info", Boolean(received && room));
+    if (!received) return;
+    $("infobtn").hidden = !room;
+    $("chathead")?.classList.toggle("details-open", shown);
+    $("chatdetails").hidden = !shown;
+    $("chatdetails").setAttribute("aria-hidden", String(!shown));
+    $("infobtn").setAttribute("aria-label", shown ? "hide details" : "show details");
+  }
+  // D5: ⓘ on a room toggles the room's details. The capture listener stops the event
+  // before the chat's own ⓘ handler, which is for chats only.
+  function roomInfoClick(event) {
+    const button = $("infobtn");
+    if (!open?.view?.kind || !button.contains(event.target)) return;
+    event.stopPropagation();
+    open.infoOpen = !open.infoOpen;
+    syncHeaderButtons(true);
   }
   function removeClick() {
     if (!open || open.removing) return;
@@ -1453,6 +1472,7 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
     };
     if (typeof doc.addEventListener === "function") {
       doc.addEventListener("click", reactionClick, true);
+      doc.addEventListener("click", roomInfoClick, true);
       doc.addEventListener("pointerover", reactionHover);
       doc.addEventListener("pointerout", reactionHover);
       messages.addEventListener("pointermove", reactionPointer, {passive:true});
@@ -1461,6 +1481,7 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
     removeReactionListeners = () => {
       if (typeof doc.removeEventListener === "function") {
         doc.removeEventListener("click", reactionClick, true);
+        doc.removeEventListener("click", roomInfoClick, true);
         doc.removeEventListener("pointerover", reactionHover);
         doc.removeEventListener("pointerout", reactionHover);
         messages.removeEventListener("pointermove", reactionPointer);

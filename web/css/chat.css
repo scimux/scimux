@@ -28,6 +28,9 @@
 }
 #chathead.details-open #chatdetails { display: grid; }
 #chathead.details-open .mission { display: none; }
+/* D5: a room's details hold only its members and Renamed-by line; a room has no
+   description to read or fold. */
+#chathead.room-info #chatdesc, #chathead.room-info #chatdescinput, #chathead.room-info #chatfoldall { display: none; }
 .detailmeta { display: flex; align-items: center; gap: 7px; min-width: 0; }
 .detailmeta .meta { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* A description is read here, not composed here: bound it and let it scroll

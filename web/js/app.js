@@ -1510,9 +1510,7 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, document, win
     if (!received) { $("#guestmore").hidden = true; $("#guestnote").textContent = ""; }
     if (received) {
       composerFeature.setComposerClosed(false);
-      $("#chatdetails").hidden = true;
       $("#chatdot").className = "dot";
-      $("#infobtn").hidden = true;
       $("#sharebtn").hidden = true;
       $("#sharestatus").hidden = true;
     } else composerFeature.setComposerClosed(false);
