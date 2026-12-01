@@ -762,6 +762,8 @@ body.cards-open #msgs { overflow: hidden; }
 .chat-subtitle .mission { flex: 1 1 0; min-width: 0; }
 #chathead.compact .chat-subtitle:has(#gueststate:not([hidden])) .mission { max-height: 40px; opacity: 1; }
 #gueststate { flex: 0 1 auto; max-width: 45%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+/* A room near or at its limit says so in the warning colour (review-G6 B6). */
+#gueststate.warn { color: var(--attn); font-weight: 600; }
 #chathead #guestremove { width: 44px; height: 44px; }
 #msgs .turn.user .gwho { color: #fff; }
 @media (prefers-color-scheme: dark) {

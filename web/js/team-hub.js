@@ -6,6 +6,10 @@ import { guestName, compare, sharedActivityId, deliveryLabelSuffix } from "./tea
 import { validRoomTitle, roomUsage, roomUsageText, roomActions } from "./team-room.js";
 export { validRoomTitle, roomUsage, roomUsageText, roomActions } from "./team-room.js";
 
+function membersText(count) {
+  return count === 1 ? "1 member" : count + " members";
+}
+
 const UNREAD_DOT = '<span class="activity-unread" aria-label="unread"></span>';
 const UNREAD_UNKNOWN = '<span title="Unread status unavailable" aria-label="Unread status unavailable">?</span>';
 
@@ -147,7 +151,7 @@ export function hubHeaderHTML(section, folded, options = {}) {
   const label = "New group on " + section.serverName;
   const reason = section.offline ? "Server offline — a group cannot be created" : label;
   const disabled = section.offline ? " disabled" : "";
-  const plus = `<button class="hub-new" data-hub-new="${esc(section.server)}" aria-label="${esc(label)}" title="${esc(reason)}"${disabled}>${icons.ICON_PLUS || ""}</button>`;
+  const plus = `<button class="plus hub-new" data-hub-new="${esc(section.server)}" aria-label="${esc(label)}" title="${esc(reason)}"${disabled}>${icons.ICON_PLUS || ""}</button>`;
   return `<div class="hub-header">${fold}${plus}</div>`;
 }
 
@@ -160,10 +164,10 @@ export function hubEntryHTML(entry, options = {}) {
   const isGroup = entry.kind !== "direct";
   const icon = isGroup ? (icons.ICON_USERS || "") : (icons.ICON_PERSON || "");
   const unjoined = isGroup && !entry.joined;
-  const aria = isGroup ? entry.label + ", " + entry.memberCount + " members" : entry.label + ", direct chat";
+  const aria = isGroup ? entry.label + ", " + membersText(entry.memberCount) : entry.label + ", direct chat";
   const chip = unjoined ? '<span class="hub-join">Join</span>' : "";
   const text = unjoined ? "Join " + aria : aria;
-  return `<button class="hub-open" data-hub-open="${esc(entry.kind + ":" + entry.id)}" data-hub-kind="${esc(entry.kind)}" data-hub-id="${esc(entry.id)}" data-hub-server="${esc(entry.server)}" aria-label="${esc(text)}">${icon}<span class="hub-name">${esc(entry.label)}</span>${chip}</button>`;
+  return `<button class="hub-open" data-hub-open="${esc(entry.kind + ":" + entry.id)}" data-hub-kind="${esc(entry.kind)}" data-hub-id="${esc(entry.id)}" data-hub-server="${esc(entry.server)}" aria-label="${esc(text)}"><span class="agent-logo">${icon}</span><span class="hub-name">${esc(entry.label)}</span>${chip}</button>`;
 }
 
 // hubStatusText is the status line of a hub card: what the entry is, its
@@ -174,7 +178,7 @@ export function hubStatusText(section, entry) {
   if (entry.ended) text = "Ended";
   else if (entry.kind === "direct") text = "Direct chat";
   else if (entry.kind === "general") text = "Everyone on " + section.serverName;
-  else text = "Group · " + entry.memberCount + " members";
+  else text = "Group · " + membersText(entry.memberCount);
   if (entry.usage && entry.usage.level === "high") text += " · " + entry.usage.percent + " % full";
   if (entry.usage && entry.usage.level === "full") text += " · Full";
   return text;

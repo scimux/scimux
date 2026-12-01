@@ -64,6 +64,12 @@
   background: var(--work); color: #fff; font-weight: 600; font-size: 16px;
   border-radius: var(--radius); text-align: center; }
 .sheet .cta:disabled { opacity: .55; }
+/* The room sheet's button row: Cancel leads as the secondary button, the primary
+   button trails (review-G6 B4). */
+.sheet-actions { display: flex; gap: 10px; margin-top: 20px; }
+.sheet-actions .cta { flex: 1; margin-top: 0; }
+.sheet .cta.secondary { background: var(--bg); color: var(--work); border: 1px solid var(--hairline); }
+#roomsheet label { display: block; margin-top: 16px; font-size: 13px; color: var(--dim); }
 /* Busy is not unavailable. The button is disabled while the request is in
    flight (single-flight), but the disabled dimming would say "you cannot do
    this" when the truth is "this is happening" — so busy keeps near-full

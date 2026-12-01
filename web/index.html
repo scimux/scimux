@@ -371,11 +371,13 @@
 <div class="sheet" id="roomsheet" role="dialog" aria-labelledby="roomsheet_title">
   <div class="grab"></div>
   <h3 id="roomsheet_title">New group</h3>
-  <label class="sr-only" for="roomsheettitle">Group name</label>
-  <input id="roomsheettitle" type="text" maxlength="200" autocomplete="off" aria-describedby="roomsheetnote">
+  <label for="roomsheettitle">Group name</label>
+  <input id="roomsheettitle" type="text" maxlength="200" autocomplete="off" placeholder="e.g. weekly-seminar" aria-describedby="roomsheetnote">
   <div id="roomsheetnote" role="status"></div>
-  <button class="cta" id="roomsheetcancel" type="button">Cancel</button>
-  <button class="cta" id="roomsheetprimary" type="button" disabled>Create</button>
+  <div class="sheet-actions">
+    <button class="cta secondary" id="roomsheetcancel" type="button">Cancel</button>
+    <button class="cta" id="roomsheetprimary" type="button" disabled>Create</button>
+  </div>
 </div>
 
 <div class="sheet" id="sharesheet">

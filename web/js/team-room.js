@@ -1,7 +1,4 @@
-/* Room rules shared by the hub page model and the room panel: the title
-   rule, the usage levels and their text, and the header actions of a room.
-   A leaf module: it imports nothing, so the guest feature and the hub model can
-   both use it without an import cycle. */
+/* Room rules for the hub and the room panel. A leaf: it imports nothing. */
 
 // SHARED_CHAT_REMOVE_MESSAGE is the confirmation for removing a received chat's copy.
 export const SHARED_CHAT_REMOVE_MESSAGE = "Leave this shared chat and remove its saved copy from this computer? The owner's chat will not be deleted.";
@@ -53,16 +50,6 @@ export function roomActions(view) {
   if (view.state === "ended") {
     return { rename: false, leave: { label: "Remove local copy", confirm: () => SHARED_CHAT_REMOVE_MESSAGE } };
   }
-  if (view.kind === "group") {
-    return {
-      rename: true,
-      leave: {
-        label: "Leave group",
-        confirm: lastMember => lastMember
-          ? `You are the last member. Leaving deletes ${view.title} and its messages for everyone.`
-          : `Leave ${view.title}?`,
-      },
-    };
-  }
+  if (view.kind === "group") return { rename: true, leave: { label: "Leave group", confirm: last => last ? `You are the last member. Leaving deletes ${view.title} and its messages for everyone.` : `Leave ${view.title}?` } };
   return { rename: false, leave: null };
 }

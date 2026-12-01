@@ -661,7 +661,6 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
           if (roomUsage(listed.usage).level !== "full") open.roomFullByPost = false;
           open.view = listed;
           header(listed);
-          panel.changed();
         }
       }
       if (open && !next.subscriptions.some(view => guestKey(view) === open.key)) {
@@ -767,8 +766,7 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
     if (current.view.kind) {
       const first = body.firstElementChild;
       if (first && first.classList.contains("sharing-notice")) first.remove();
-      noticeHTML = "";
-      syncDisclosure("");
+      clearDisclosure();
       return;
     }
     const ownerName = guestName(current.view.server, current.view.owner, current.view.owner_name, knownPeople);
@@ -828,15 +826,12 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
     if (!seats.length && view.kind === "direct") {
       seats = [view.peer, { seat: roomSelf(view) }].filter(seat => seat && seat.seat);
     }
-    const names = seats.map(seat => guestName(view.server, seat.seat, seat.name, knownPeople));
-    names.sort(compare);
-    const items = names.map(name => "<li>" + esc(name) + "</li>");
+    const names = seats.map(seat => guestName(view.server, seat.seat, seat.name, knownPeople)).sort(compare);
     if (view.renamed_by) {
-      const who = guestName(view.server, view.renamed_by, view.renamed_by_name, knownPeople);
-      const age = view.renamed_at ? ageText(Date.parse(view.renamed_at), now()) : "";
-      items.push("<li>Renamed by " + esc(who) + (age ? " · " + esc(age) : "") + "</li>");
+      const age = view.renamed_at ? " · " + ageText(Date.parse(view.renamed_at), now()) : "";
+      names.push("Renamed by " + guestName(view.server, view.renamed_by, view.renamed_by_name, knownPeople) + age);
     }
-    list.innerHTML = items.join("");
+    list.innerHTML = names.map(name => "<li>" + esc(name) + "</li>").join("");
     list.hidden = false;
   }
   function roomHeader(view) {
@@ -846,14 +841,13 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
     $("chatmission").dataset.seat = "";
     $("chatmission").textContent = (view.kind === "direct" ? "Direct chat" : "Group") + " · " + view.server_name;
     const usage = roomUsage(view.usage);
-    $("gueststate").textContent = usage.level === "ok" ? guestStateText(view) : roomUsageText(view.title || title, usage);
-    const remove = $("guestremove");
-    remove.hidden = !actions.leave;
+    $("gueststate").textContent = usage.level === "ok" ? "" : roomUsageText(view.title || title, usage);
+    $("gueststate").className = usage.level === "high" || usage.level === "full" ? "warn" : "";
     if (actions.leave) {
-      remove.setAttribute("aria-label", actions.leave.label);
-      remove.title = actions.leave.label;
+      $("guestremove").setAttribute("aria-label", actions.leave.label);
+      $("guestremove").title = actions.leave.label;
     }
-    $("roomrename").hidden = !actions.rename;
+    syncHeaderButtons(true);
     renderRoomDetails(view);
   }
   function header(view) {
@@ -1117,25 +1111,31 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
       if (JSON.stringify(view) !== before) invalidateCards();
     } catch {}
   }
+  // The sheet's messages, and the failure words shared with the hub and the leave.
   const roomSheetMessages = { empty: "Use 1–80 characters", too_long: "Use 1–80 characters", control: "No control characters", spaces: "No spaces at the start or end", taken: "A group with this name exists" };
+  const errorCode = error => { try { return JSON.parse(error.message).error; } catch { return ""; } };
+  const failureText = code => code === "unreachable" ? "The server could not be reached. Try again later." : "That did not work. Try again.";
   let roomSheet = null;
   let roomSheetSeq = 0;
-  function roomSheetOthers(server, chat) {
-    const dir = answer.directory?.find(item => item.server === server);
-    return (dir?.rooms || []).filter(room => room.chat !== chat).map(room => room.title);
-  }
-  function roomSheetCheck() {
-    const error = validRoomTitle($("roomsheettitle").value, roomSheet ? roomSheetOthers(roomSheet.server, roomSheet.chat) : []);
-    $("roomsheetnote").textContent = error ? roomSheetMessages[error] : "";
+  let roomSheetTyped = false;
+  // An error shows only after the user has typed; the button follows validity.
+  function roomSheetCheck(typed) {
+    if (typed) roomSheetTyped = true;
+    const dir = roomSheet && answer.directory?.find(item => item.server === roomSheet.server);
+    const others = dir ? dir.rooms.filter(room => room.chat !== roomSheet.chat).map(room => room.title) : [];
+    const error = validRoomTitle($("roomsheettitle").value, others);
+    $("roomsheetnote").textContent = error && roomSheetTyped ? roomSheetMessages[error] : "";
     $("roomsheetprimary").disabled = Boolean(error) || !roomSheet;
     return !error;
   }
   function openRoomSheet(mode, server, chat, title, opener) {
     roomSheetSeq++;
+    roomSheetTyped = false;
     roomSheet = { mode, server, chat, opener, session: roomSheetSeq };
+    $("roomsheet_title").textContent = mode === "create" ? "New group" : "Rename group";
     $("roomsheettitle").value = title;
     $("roomsheetprimary").textContent = mode === "create" ? "Create" : "Rename";
-    roomSheetCheck();
+    roomSheetCheck(false);
     openSheet("#roomsheet");
     $("roomsheettitle").focus();
   }
@@ -1153,6 +1153,7 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
     closeSheets();
     opener?.focus?.();
   }
+  function roomSheetInput() { roomSheetCheck(true); }
   async function roomSheetSubmit() {
     if (!roomSheet || !roomSheetCheck()) return;
     const sheet = roomSheet;
@@ -1173,9 +1174,8 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
     } catch (error) {
       if (roomSheet !== sheet) return;
       $("roomsheetprimary").disabled = false;
-      let code = "";
-      try { code = JSON.parse(error.message).error; } catch {}
-      $("roomsheetnote").textContent = code === "title_taken" ? roomSheetMessages.taken : code === "unreachable" ? "The server could not be reached. Try again later." : "That did not work. Try again.";
+      const code = errorCode(error);
+      $("roomsheetnote").textContent = code === "title_taken" ? roomSheetMessages.taken : failureText(code);
       $("roomsheettitle").focus();
     }
   }
@@ -1418,11 +1418,7 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
         current.removing = false;
         current.removeNote = true;
         $("guestremove").disabled = false;
-        let code = "";
-        try { code = JSON.parse(error.message).error; } catch {}
-        let text = "That did not work. Try again.";
-        if (code === "unreachable") text = "The server could not be reached. Try again later.";
-        $("guestnote").textContent = text;
+        $("guestnote").textContent = failureText(errorCode(error));
         $("guestremove").focus();
         return;
       }
@@ -1477,7 +1473,8 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
     $("roomrename").addEventListener("click", renameClick);
     $("roomsheetprimary").addEventListener("click", () => track(roomSheetSubmit()));
     $("roomsheetcancel").addEventListener("click", roomSheetCancel);
-    $("roomsheettitle").addEventListener("input", roomSheetCheck);
+    $("roomsheettitle").addEventListener("input", roomSheetInput);
+    $("roomsheettitle").addEventListener("keydown", event => { if (event.key === "Enter" && !$("roomsheetprimary").disabled) track(roomSheetSubmit()); });
     $("roomsheet").addEventListener("keydown", event => { if (event.key === "Escape") roomSheetCancel(); });
   }
   function destroy() {
@@ -1524,10 +1521,7 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
     return hubSections(answer.directory || [], activities().filter(view => view.kind), answer.servers || [], knownPeople);
   }
   function hubFailed(error) {
-    let code = "";
-    try { code = JSON.parse(error.message).error; } catch {}
-    const text = code === "unreachable" ? "The server could not be reached. Try again later." : "That did not work. Try again.";
-    if (typeof toast === "function") toast(text);
+    if (typeof toast === "function") toast(failureText(errorCode(error)));
   }
   // hubRequest sends one join or direct PUT. A second request for the same key
   // while the first is pending is ignored; on success the list is refreshed and
@@ -1935,16 +1929,11 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
       return onConfirmed(result);
     } finally { peopleFileFlights.delete(flight); }
   }
-  async function postCommentRequest(key, pending) {
-    try {
-      return await api(LIST + "/" + key + "/comments", { method: "POST", body: JSON.stringify(pending) });
-    } catch (error) {
-      if (error.status === 507 && open?.key === key) {
-        open.roomFullByPost = true;
-        panel.changed();
-      }
+  function postCommentRequest(key, pending) {
+    return api(LIST + "/" + key + "/comments", { method: "POST", body: JSON.stringify(pending) }).catch(error => {
+      if (error.status === 507 && open?.key === key) { open.roomFullByPost = true; panel.changed(); }
       throw error;
-    }
+    });
   }
   async function sendPeople(key, text, attachments, instance = "", admission = null) {
     const context = peopleContext();
@@ -2132,7 +2121,7 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
     if (!resolved || anchor.getAttribute?.('href') !== resolved) return null;
     return {url:anchor.href || resolved, name:file.name};
   }
-  return { tick, refresh, refreshMarkers, bind, syncHeaderButtons, roomSheetInput: () => roomSheetCheck(),  destroy, settled, selectActivity, setOwnerShare, localIdentityChanged, ownerSnapshot, ownerSnapshots, localReviewContexts, readRetainedPeoplePending, readRetainedPeopleTextPending, retirePeopleText, canPreparePrompt, capturePromptAuthority, sharedPreview, peopleContext, sendPeople, pendingPeople, pendingPeopleText, retryPeople, finishPeople, clearPeoplePending, fencePeoplePending, refreshPeopleRecovery, refreshRetainedPeopleRecovery, jumpToSource, loaded: () => hasAnswer, hasActivity: id => activities().some(view => "team/" + guestKey(view) === id), tab: { tabHTML, activities, groups, mineUnread, mineUnknown, ownerUnread, ownerUnreadStatus, open: openActivity, selected: selectedActivity, hub, hubJoin, hubDirect, hubNew } };
+  return { tick, refresh, refreshMarkers, bind, syncHeaderButtons, roomSheetInput,  destroy, settled, selectActivity, setOwnerShare, localIdentityChanged, ownerSnapshot, ownerSnapshots, localReviewContexts, readRetainedPeoplePending, readRetainedPeopleTextPending, retirePeopleText, canPreparePrompt, capturePromptAuthority, sharedPreview, peopleContext, sendPeople, pendingPeople, pendingPeopleText, retryPeople, finishPeople, clearPeoplePending, fencePeoplePending, refreshPeopleRecovery, refreshRetainedPeopleRecovery, jumpToSource, loaded: () => hasAnswer, hasActivity: id => activities().some(view => "team/" + guestKey(view) === id), tab: { tabHTML, activities, groups, mineUnread, mineUnknown, ownerUnread, ownerUnreadStatus, open: openActivity, selected: selectedActivity, hub, hubJoin, hubDirect, hubNew } };
 }
 
 export function guestStateText(view) {
