@@ -427,7 +427,7 @@ function nativeViewFixture(api, commentsApi = async () => ({ entries: [], names:
   const docListeners = new Map();
   const doc = { activeElement: null, querySelector: selector => elements.get(selector) || null,
     addEventListener(type,listener) { docListeners.set(type,listener); }, removeEventListener(type) { docListeners.delete(type); } };
-  const ids = ["cardlist", "cardtabs", "chattitle", "chatmission", "gueststate", "msgs", "guestmore", "guestnote", "guestremove"];
+  const ids = ["cardlist", "cardtabs", "chattitle", "chatmission", "gueststate", "msgs", "guestmore", "guestnote"];
   if (!extra.omitChatHead) ids.push("chathead");
   for (const id of ids) {
     const listeners = new Map();
@@ -544,6 +544,7 @@ function nativeViewFixture(api, commentsApi = async () => ({ entries: [], names:
   return { feature, doc, get, actionRoot: "msgs", setTime: n => { time = n; }, invalidations: () => invalidations, selected: () => selected,
     dispatchDocument(type,event) { docListeners.get(type)?.(event); },
     open(id = "team/" + guestKey(base)) { feature.tab.open(id); },
+    leave(id = "team/" + guestKey(base)) { feature.tab.leave(id); },
     navigate(id = "local") { selected = id; feature.selectActivity(id); },
     click(id, target = get(id)) { get(id).listeners.get("click")({ target }); } };
 }
@@ -553,7 +554,7 @@ test("native reader fixture selects a received activity and uses only normal roo
   assert.equal(f.doc.querySelector("#sharedview"), null);
   assert.equal(f.doc.querySelector("#sv_text"), null);
   assert.equal("render" in f.feature.tab, false, "Activities owns the shared list renderer");
-  for (const id of ["chattitle", "chatmission", "gueststate", "msgs", "guestmore", "guestnote", "guestremove"]) assert.equal(f.doc.querySelector("#" + id), f.get(id));
+  for (const id of ["chattitle", "chatmission", "gueststate", "msgs", "guestmore", "guestnote"]) assert.equal(f.doc.querySelector("#" + id), f.get(id));
   f.feature.tick(); await f.feature.settled(); f.open(); await f.feature.settled();
   assert.equal(f.selected(), "team/s/o/c/g"); assert.equal(f.feature.tab.selected(), f.selected());
   assert.equal(f.get("chattitle").textContent, "Chat");
@@ -567,11 +568,10 @@ test("native reader teardown drops pending data and removes native listeners", a
   f.feature.tick(); await f.feature.settled(); f.open();
   assert.deepEqual([...f.get("msgs").listeners.keys()].sort(), ["click", "keydown", "pointerdown", "pointermove"]);
   assert.equal(f.get("guestmore").listeners.size, 1);
-  assert.equal(f.get("guestremove").listeners.size, 1);
+  assert.equal(f.doc.querySelector("#guestremove"), null, "the header button is gone");
   f.feature.destroy();
   assert.equal(f.get("msgs").listeners.size, 0);
   assert.equal(f.get("guestmore").listeners.size, 0);
-  assert.equal(f.get("guestremove").listeners.size, 0);
   held.resolve(readAnswer([{t:"user",seq:1,text:"stale"}],1)); await f.feature.settled();
   assert.doesNotMatch(f.get("msgs").innerHTML, /stale/);
 });
@@ -932,11 +932,11 @@ test("an omitted field displays the omission message even when empty", () => {
   }
 });
 
-test("removal cancel leaves the copy and returns focus", async () => {
+test("removal cancel leaves the copy and keeps the chat selected", async () => {
   let calls=0;
   const f = nativeViewFixture(async path => { if (path === "/api/team/subscriptions") return list([base]); calls++; return readAnswer(); }, undefined, undefined, {confirm:()=>false});
   f.feature.tick(); await f.feature.settled(); f.open(); await f.feature.settled();
-  f.click("guestremove"); assert.equal(calls,1); assert.equal(f.doc.activeElement,f.get("guestremove"));
+  f.leave(); assert.equal(calls,1);
   assert.equal(f.feature.tab.selected(),"team/s/o/c/g");
 });
 
@@ -949,8 +949,8 @@ test("native removal blocks duplicate deletes and read runs, then calls the pane
     reads++; return readAnswer();
   });
   f.feature.tick(); await f.feature.settled(); f.open(); await f.feature.settled();
-  const before = f.invalidations(); f.get("guestremove").focus(); f.click("guestremove");
-  assert.equal(deletes, 1); assert.equal(f.get("guestremove").disabled, true); f.click("guestremove");
+  const before = f.invalidations(); f.leave();
+  assert.equal(deletes, 1); f.leave();
   f.setTime(5000); f.feature.tick(); assert.equal(reads, 1); assert.equal(deletes, 1);
   pending.resolve(""); await f.feature.settled();
   assert.equal(f.feature.tab.selected(), ""); assert.equal(f.selected(), "local");
@@ -965,12 +965,12 @@ test("native removal treats not found as success and calls the panel", async () 
     return readAnswer();
   });
   f.feature.tick(); await f.feature.settled(); f.open(); await f.feature.settled();
-  const before = f.invalidations(); f.click("guestremove"); await f.feature.settled();
+  const before = f.invalidations(); f.leave(); await f.feature.settled();
   assert.equal(f.feature.tab.selected(), ""); assert.equal(f.selected(), "local");
   assert.equal(f.feature.tab.tabHTML(false), ""); assert.equal(f.invalidations(), before + 1);
 });
 
-test("removal failures reset the button and keep their note across ticks", async () => {
+test("removal failures keep their note across ticks and allow a retry", async () => {
   for (const [code, expected] of [["unreachable", "The server could not be reached. Try again later."], ["other", "That did not work. Try again."]]) {
     let deletes = 0;
     const f = nativeViewFixture(async (path, opts) => {
@@ -979,15 +979,16 @@ test("removal failures reset the button and keep their note across ticks", async
       return readAnswer();
     });
     f.feature.tick(); await f.feature.settled(); f.open(); await f.feature.settled();
-    f.click("guestremove"); await f.feature.settled();
-    assert.equal(deletes, 1); assert.equal(f.get("guestremove").disabled, false); assert.equal(f.doc.activeElement, f.get("guestremove"));
+    f.leave(); await f.feature.settled();
+    assert.equal(deletes, 1);
     assert.equal(f.get("guestnote").textContent, expected); f.setTime(5000); f.feature.tick(); await f.feature.settled(); assert.equal(f.get("guestnote").textContent, expected);
+    f.leave(); await f.feature.settled(); assert.equal(deletes, 2); assert.equal(f.get("guestnote").textContent, expected);
   }
 });
 
 test("cancelled removal stays selected across a poll", async () => {
   const f = nativeViewFixture(async path => path === "/api/team/subscriptions" ? list([base]) : readAnswer(), undefined, undefined, {confirm:()=>false});
-  f.feature.tick(); await f.feature.settled(); f.open(); await f.feature.settled(); f.click("guestremove");
+  f.feature.tick(); await f.feature.settled(); f.open(); await f.feature.settled(); f.leave();
   f.setTime(5000); f.feature.tick(); await f.feature.settled();
   assert.equal(f.feature.tab.selected(),"team/s/o/c/g"); assert.equal(f.get("guestnote").textContent, "");
 });
@@ -1001,7 +1002,7 @@ test("late successful removal drops its item without changing a different open v
       if (path.includes("/d/g?")) return readAnswer([], 0, false, other);
       return readAnswer();
     });
-    f.feature.tick(); await f.feature.settled(); f.open(); await f.feature.settled(); f.click("guestremove");
+    f.feature.tick(); await f.feature.settled(); f.open(); await f.feature.settled(); f.leave();
     f.open("team/" + guestKey(other)); await Promise.resolve();
     if (status === 404) pending.reject(Object.assign(new Error('{"error":"not_found"}'), { status: 404 }));
     else pending.resolve("");
@@ -1018,7 +1019,7 @@ test("late failed removal does not alter the newly opened view", async () => {
     if (opts) { if (opts.method === "DELETE") { deletes++; return pending.promise; } }
     return readAnswer([], 0, false, other);
   });
-  f.feature.tick(); await f.feature.settled(); f.open(); await f.feature.settled(); f.click("guestremove");
+  f.feature.tick(); await f.feature.settled(); f.open(); await f.feature.settled(); f.leave();
   assert.equal(deletes, 1); f.open("team/" + guestKey(other)); pending.reject(new Error('{"error":"unreachable"}')); await f.feature.settled();
   assert.equal(f.feature.tab.selected(), "team/" + guestKey(other)); assert.equal(f.get("chattitle").textContent, "Other"); assert.equal(f.get("guestnote").textContent, "");
 });
@@ -1031,7 +1032,7 @@ test("late failed removal does not affect a local selection", async () => {
     return readAnswer();
   });
   f.feature.tick(); await f.feature.settled(); f.open(); await f.feature.settled();
-  f.click("guestremove"); f.navigate("local");
+  f.leave(); f.navigate("local");
   const note = f.get("guestnote").textContent;
   pending.reject(new Error('{"error":"unreachable"}')); await f.feature.settled();
   assert.equal(deletes, 1); assert.equal(f.feature.tab.selected(), ""); assert.equal(f.selected(), "local");
@@ -1046,7 +1047,7 @@ test("native removal cannot select an owner copy or delete its chat", async () =
     return path === "/api/team/subscriptions" ? list([owned]) : readAnswer([], 0, false, owned);
   }, undefined, undefined, {panel:{select(){selected++}}});
   f.feature.tick(); await f.feature.settled(); f.open("team/" + guestKey(owned));
-  f.click("guestremove"); await f.feature.settled();
+  f.leave("team/" + guestKey(owned)); await f.feature.settled();
   assert.equal(selected, 0); assert.equal(deletes, 0); assert.equal(f.feature.tab.selected(), "");
   f.feature.destroy();
 });
@@ -1060,7 +1061,7 @@ test("late removal after closing drops the chat without reopening the view", asy
       return readAnswer();
     });
     f.feature.tick(); await f.feature.settled(); f.open(); await f.feature.settled();
-    f.click("guestremove"); f.navigate();
+    f.leave(); f.navigate();
     const before = f.invalidations();
     if (status === 404) pending.reject(Object.assign(new Error("not found"), { status: 404 }));
     else pending.resolve("");
@@ -1074,7 +1075,7 @@ test("a non-JSON removal error uses the generic message", async () => {
     if (opts) { if (opts.method === "DELETE") throw new Error("not json"); }
     return readAnswer();
   });
-  f.feature.tick(); await f.feature.settled(); f.open(); await f.feature.settled(); f.click("guestremove"); await f.feature.settled();
+  f.feature.tick(); await f.feature.settled(); f.open(); await f.feature.settled(); f.leave(); await f.feature.settled();
   assert.equal(f.get("guestnote").textContent, "That did not work. Try again.");
 });
 
@@ -1085,7 +1086,7 @@ test("late removal after destroy has no effects", async () => {
     if (opts) { if (opts.method === "DELETE") { deletes++; return pending.promise; } }
     return readAnswer();
   });
-  f.feature.tick(); await f.feature.settled(); f.open(); await f.feature.settled(); f.click("guestremove");
+  f.feature.tick(); await f.feature.settled(); f.open(); await f.feature.settled(); f.leave();
   assert.equal(deletes, 1); const before = f.invalidations(); f.feature.destroy(); pending.resolve(""); await f.feature.settled();
   assert.equal(f.invalidations(), before);
 });
@@ -1093,7 +1094,7 @@ test("late removal after destroy has no effects", async () => {
 test("removal controls do nothing when no view is open", async () => {
   let calls = 0;
   const f = nativeViewFixture(async () => { calls++; return list(); });
-  f.click("guestremove"); f.click("msgs", f.get("msgs"));
+  f.leave(); f.click("msgs", f.get("msgs"));
   f.feature.tick(); await f.feature.settled(); assert.equal(calls, 1);
 });
 
@@ -1106,7 +1107,7 @@ test("a failed follow read after cancelled removal reports its error", async () 
   let reads = 0;
   const f = nativeViewFixture(async path => { if (path === "/api/team/subscriptions") return list([base]); if (++reads === 2) throw new Error('{"error":"copy_damaged"}'); return readAnswer(); }, undefined, undefined, {confirm:()=>false});
   f.feature.tick(); await f.feature.settled(); f.open(); await f.feature.settled();
-  f.click("guestremove"); f.setTime(5000); f.feature.tick(); await f.feature.settled();
+  f.leave(); f.setTime(5000); f.feature.tick(); await f.feature.settled();
   assert.equal(reads,2); assert.match(f.get("guestnote").textContent,/damaged/);
 });
 
@@ -2436,7 +2437,7 @@ test('panel subscription removal calls the panel callback and clears its saved s
  const removed=[]; const panel={ids:{},loaded(){},select(){},removed(){removed.push(true)}};
  const f=nativeViewFixture(async(path,opts)=>path==='/api/team/subscriptions'?list([base]):opts?.method==='DELETE'?{}:readAnswer(),undefined,undefined,{panel});
  f.feature.tick(); await f.feature.settled(); f.feature.selectActivity('team/s/o/c/g'); await f.feature.settled();
- f.click('guestremove'); await f.feature.settled(); assert.deepEqual(removed,[true]); assert.equal(f.feature.tab.selected(),''); f.feature.destroy();
+ f.leave(); await f.feature.settled(); assert.deepEqual(removed,[true]); assert.equal(f.feature.tab.selected(),''); f.feature.destroy();
 });
 
 test('received preview authority accepts only the current associated raster',async()=>{
@@ -2481,7 +2482,7 @@ test('received preview authority rejects unavailable assets and damaged descript
 test('removing a People copy carries its captured local identity', async () => {
  const instance='a'.repeat(32),sub={...base,people_copy_instance:instance};let removed='';
  const f=nativeViewFixture(async(path,opts)=>{if(path==='/api/team/subscriptions')return list([sub]);if(opts?.method==='DELETE'){removed=path;return {}}return readAnswer([],0,false,{people_copy_instance:instance});});
- f.feature.tick();await f.feature.settled();f.open();await f.feature.settled();f.click('guestremove');await f.feature.settled();
+ f.feature.tick();await f.feature.settled();f.open();await f.feature.settled();f.leave();await f.feature.settled();
  assert.equal(new URL(removed,'http://localhost').searchParams.get('copy_instance'),instance);f.feature.destroy();
 });
 
@@ -2857,11 +2858,11 @@ test('received recovery renders new comments once and marks only rendered cursor
   f.feature.destroy();
 });
 
-test('received removal asks for local-copy confirmation and restores focus on cancel', async () => {
+test('received removal asks for local-copy confirmation and sends nothing on cancel', async () => {
   let deletes=0, message='';
   const f=nativeViewFixture(async (path,opts)=>{if(path==='/api/team/subscriptions')return list([base]);if(opts?.method==='DELETE')deletes++;return readAnswer();},undefined,undefined,{confirm:text=>{message=text;return false;}});
   f.feature.tick();await f.feature.settled();f.open();await f.feature.settled();
-  f.click('guestremove');assert.match(message,/leav/i);assert.match(message,/copy/i);assert.equal(deletes,0);assert.equal(f.doc.activeElement,f.get('guestremove'));
+  f.leave();assert.match(message,/leav/i);assert.match(message,/copy/i);assert.equal(deletes,0);
   f.feature.destroy();
 });
 
@@ -2873,7 +2874,7 @@ test('owner People comments identify their human destination', () => {
 test('removal confirmation cannot delete a different chat selected during the dialog', async () => {
   const other={...base,chat:'other'}; let deletes=0; let f;
   f=nativeViewFixture(async (path,opts)=>{if(path==='/api/team/subscriptions')return list([base,other]);if(opts?.method==='DELETE')deletes++;return readAnswer();},undefined,undefined,{confirm:()=>{f.open('team/'+guestKey(other));return true;}});
-  f.feature.tick();await f.feature.settled();f.open();await f.feature.settled();f.click('guestremove');await f.feature.settled();
+  f.feature.tick();await f.feature.settled();f.open();await f.feature.settled();f.leave();await f.feature.settled();
   assert.equal(deletes,0);assert.equal(f.feature.tab.selected(),'team/'+guestKey(other));f.feature.destroy();
 });
 
@@ -5269,7 +5270,7 @@ test("a live lane keeps the chats an ended index also lists", async () => {
   cards.destroy();
   f.open("team/" + guestKey(liveA));
   await f.feature.settled();
-  f.click("guestremove");
+  f.leave("team/" + guestKey(liveA));
   await f.feature.settled();
   assert.deepEqual(deleted, [
     "/api/team/subscriptions/s/o/a/g",
@@ -5387,8 +5388,7 @@ test("a plain chat keeps the single-chat leave label", async () => {
   const f = nativeViewFixture(async path => path === "/api/team/subscriptions" ? list([base]) : readAnswer());
   f.feature.tick(); await f.feature.settled();
   f.open(); await f.feature.settled();
-  assert.equal(f.get("guestremove").getAttribute("aria-label"), "Leave shared chat and remove local copy");
-  assert.equal(f.get("guestremove").title, "Leave shared chat and remove local copy");
+  assert.equal(f.feature.tab.leaveLabel("team/s/o/c/g"), "Leave shared chat and remove local copy");
   f.feature.destroy();
 });
 
@@ -5407,9 +5407,8 @@ test("a lane chat offers leave lane and deletes the lane after one confirm", asy
   }, undefined, undefined, { confirm: text => { message = text; return true; } });
   f.feature.tick(); await f.feature.settled();
   f.open(); await f.feature.settled();
-  assert.equal(f.get("guestremove").getAttribute("aria-label"), "Leave lane");
-  assert.equal(f.get("guestremove").title, "Leave lane");
-  f.click("guestremove");
+  assert.equal(f.feature.tab.leaveLabel("team/s/o/c/g"), "Leave lane");
+  f.leave();
   await f.feature.settled();
   assert.equal(message, "Leave the shared lane Protein and remove its saved chats from this computer? The owner's chats will not be deleted.");
   assert.deepEqual(deleted, [
@@ -5434,7 +5433,7 @@ test("a finished lane leave keeps the chat the reader moved to", async () => {
   });
   f.feature.tick(); await f.feature.settled();
   f.open(); await f.feature.settled();
-  f.click("guestremove");
+  f.leave();
   f.open("team/" + guestKey(loose));
   pending.resolve({});
   await f.feature.settled();
@@ -5462,12 +5461,13 @@ test("a lane leave stops on the first failed removal and keeps the local list", 
     });
     f.feature.tick(); await f.feature.settled();
     f.open(); await f.feature.settled();
-    f.click("guestremove");
+    f.leave();
     await f.feature.settled();
     assert.deepEqual(deleted, ["/api/team/subscriptions/s/o/c/g", "/api/team/subscriptions/s/o/late/g?copy_instance=" + "a".repeat(32)]);
     assert.equal(f.get("guestnote").textContent, note);
-    assert.equal(f.get("guestremove").disabled, false);
-    assert.equal(f.doc.activeElement, f.get("guestremove"));
+    f.leave(); await f.feature.settled();
+    assert.equal(deleted.filter(path => path.endsWith("/s/o/c/g")).length, 2);
+    assert.equal(f.get("guestnote").textContent, note);
     assert.equal(f.feature.tab.activities().some(view => view.server === "s" && view.owner === "o" && view.chat === "c"), true);
     f.feature.destroy();
   }
@@ -5483,7 +5483,7 @@ test("a lane leave that fails after the reader moves on leaves the new view alon
   });
   f.feature.tick(); await f.feature.settled();
   f.open(); await f.feature.settled();
-  f.click("guestremove");
+  f.leave();
   f.open("team/" + guestKey(loose));
   pending.reject(new Error(JSON.stringify({ error: "unreachable" })));
   await f.feature.settled();
@@ -5504,7 +5504,7 @@ test("a lane leave that finishes after destroy does not refresh the list", async
   f.feature.tick(); await f.feature.settled();
   f.open(); await f.feature.settled();
   const before = f.invalidations();
-  f.click("guestremove");
+  f.leave();
   f.feature.destroy();
   pending.resolve({});
   await f.feature.settled();
@@ -5521,9 +5521,51 @@ test("cancelling a lane leave deletes nothing", async () => {
   }, undefined, undefined, { confirm: text => { message = text; return false; } });
   f.feature.tick(); await f.feature.settled();
   f.open(); await f.feature.settled();
-  f.click("guestremove");
+  f.leave();
   assert.equal(message, "Leave the shared lane Protein and remove its saved chats from this computer? The owner's chats will not be deleted.");
   assert.equal(deletes, 0);
-  assert.equal(f.doc.activeElement, f.get("guestremove"));
   f.feature.destroy();
+});
+
+test("leaveLabel names the lane for a lane chat and the single chat otherwise", async () => {
+  const single = "Leave shared chat and remove local copy";
+  const { views, loose } = leaveLaneList();
+  const f = nativeViewFixture(async path => path === "/api/team/subscriptions" ? list(views) : readAnswer());
+  f.feature.tick(); await f.feature.settled();
+  assert.equal(f.feature.tab.leaveLabel("team/s/o/c/g"), "Leave lane");
+  assert.equal(f.feature.tab.leaveLabel("team/" + guestKey(loose)), single);
+  assert.equal(f.feature.tab.leaveLabel("team/s/o/nope/g"), single);
+  f.feature.destroy();
+});
+
+test("leave for a chat that is not open asks nothing and sends nothing", async () => {
+  const other = { ...base, chat: "d", title: "Other" };
+  let asked = 0, reads = 0, writes = 0;
+  const f = nativeViewFixture(async (path, opts) => {
+    if (opts?.method === "DELETE") writes++;
+    if (path === "/api/team/subscriptions") return list([base, other]);
+    reads++; return readAnswer();
+  }, undefined, undefined, { confirm: () => { asked++; return true; } });
+  f.feature.tick(); await f.feature.settled(); f.open(); await f.feature.settled();
+  const before = reads;
+  f.leave("team/" + guestKey(other)); f.leave("team/s/o/none/g"); await f.feature.settled();
+  assert.equal(asked, 0); assert.equal(writes, 0); assert.equal(reads, before);
+  assert.equal(f.feature.tab.selected(), "team/s/o/c/g"); assert.equal(f.get("chattitle").textContent, "Chat");
+  f.feature.destroy();
+});
+
+test("the reader runs without a #guestremove button", async () => {
+  const f = nativeViewFixture(async path => path === "/api/team/subscriptions" ? list([base]) : readAnswer());
+  f.feature.tick(); await f.feature.settled(); f.open(); await f.feature.settled();
+  f.leave(); await f.feature.settled();
+  assert.equal(f.feature.tab.selected(), ""); assert.equal(f.doc.querySelector("#guestremove"), null);
+  f.feature.destroy();
+});
+
+test("a tick after destroy starts no read", async () => {
+  let reads = 0;
+  const f = nativeViewFixture(async () => { reads++; return list([base]); });
+  f.feature.destroy();
+  f.feature.tick(); await f.feature.settled();
+  assert.equal(reads, 0);
 });
