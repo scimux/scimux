@@ -725,7 +725,7 @@ body.cards-open #msgs { overflow: hidden; }
 
 /* Share control in the chat header. The later rule wins over the 34px
    headtoggle. A display on the status line has to put [hidden] back. */
-#sharebtn.headtoggle, #guestremove.headtoggle {
+#sharebtn.headtoggle, #guestremove.headtoggle, #roomrename.headtoggle {
   width: 44px; height: 44px; min-height: 44px;
 }
 /* Keep the full square clickable even where the painted control is rounded. */

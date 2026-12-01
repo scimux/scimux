@@ -2942,6 +2942,102 @@ async function permissionLifecycle(mode,ownerSeat,readerSeat) {
   assertID('permission-closed-owner-no-prompt-'+mode,await owner.locator('[data-gact=prompt]').count()===0);
   manifest['permission-'+mode]={key,denied,before,after:counts(ownerSeat)};
 }
+// G8 rooms scenario: the server section, groups, direct chats and the header
+// rules, driven through the page on desktop and phone. Synthetic seats only.
+async function roomsJourney(mode, owner, member) {
+  const hub = await pageFor(owner, mode, 'rooms-owner-' + mode);
+  await hub.locator('[data-tab=shared]').click();
+  const fold = hub.locator('#cardlist .hub-header .attnfold');
+  await fold.waitFor({timeout: 30000});
+  const generalCard = hub.locator('#cardlist .shared-card', {hasText: 'general'}).first();
+  await generalCard.waitFor({timeout: 30000});
+  assertID('rooms-general-visible-' + mode, await generalCard.isVisible());
+  await fold.click();
+  assertID('rooms-fold-hides-' + mode, (await fold.getAttribute('aria-expanded')) === 'false' && !(await generalCard.isVisible()));
+  await fold.click();
+  assertID('rooms-unfold-shows-' + mode, (await fold.getAttribute('aria-expanded')) === 'true' && (await generalCard.isVisible()));
+  // (+) New group: an invalid title, then a valid one opens the group.
+  const plus = hub.locator('#cardlist .hub-new');
+  await plus.click();
+  await hub.locator('#roomsheet.open').waitFor({timeout: 15000});
+  await hub.locator('#roomsheettitle').fill(' bad');
+  assertID('rooms-sheet-invalid-disabled-' + mode, await hub.locator('#roomsheetprimary').isDisabled());
+  assertID('rooms-sheet-invalid-says-why-' + mode, /No spaces at the start or end/.test(await hub.locator('#roomsheetnote').innerText()));
+  await hub.locator('#roomsheettitle').fill('seminar');
+  await hub.locator('#roomsheetprimary').click();
+  await hub.locator('#roomsheet.open').waitFor({state: 'detached', timeout: 30000});
+  assertID('rooms-create-opens-' + mode, (await hub.locator('#chattitle').innerText()).includes('seminar'));
+  await until(async () => (await owner.api('/api/team/subscriptions')).subscriptions.some(view => view.title === 'seminar'), 30000, 'seminar listed');
+  await plus.click();
+  await hub.locator('#roomsheettitle').fill('SEMINAR');
+  assertID('rooms-sheet-duplicate-inline-' + mode, /A group with this name exists/.test(await hub.locator('#roomsheetnote').innerText()) && await hub.locator('#roomsheetprimary').isDisabled());
+  await hub.locator('#roomsheetcancel').click();
+  await hub.locator('#roomsheet.open').waitFor({state: 'detached', timeout: 15000});
+  // A second seat taps the unjoined group: it joins and opens.
+  const guest = await pageFor(member, mode, 'rooms-member-' + mode);
+  await guest.locator('[data-tab=shared]').click();
+  const join = guest.locator('#cardlist .hub-open', {hasText: 'seminar'}).first();
+  await join.waitFor({timeout: 90000});
+  await join.click();
+  await guest.locator('#chattitle', {hasText: 'seminar'}).waitFor({timeout: 30000});
+  assertID('rooms-unjoined-tap-joins-' + mode, true);
+  // Unread: the member goes to general, the owner posts, the dot appears, opening clears it.
+  await guest.locator('#cardlist .shared-card', {hasText: 'general'}).first().locator('.go').click();
+  await hub.locator('#prompt[contenteditable=true]').waitFor({timeout: 15000});
+  await hub.locator('#prompt').fill('Synthetic room hello ' + mode);
+  await hub.locator('#sendbtn').click();
+  const dot = guest.locator('#cardlist .shared-card', {hasText: 'seminar'}).locator('.activity-unread');
+  await dot.waitFor({timeout: 90000});
+  assertID('rooms-post-unread-dot-' + mode, await dot.isVisible());
+  await guest.locator('#cardlist .shared-card', {hasText: 'seminar'}).first().locator('.go').click();
+  await guest.locator('#msgs').getByText('Synthetic room hello ' + mode, {exact: true}).waitFor({timeout: 30000});
+  await until(async () => (await dot.count()) === 0, 30000, 'unread cleared');
+  assertID('rooms-open-clears-unread-' + mode, (await dot.count()) === 0);
+  // Rename by a member: the header targets are 44 px, and the new title reaches the owner after the poll.
+  await guest.locator('#roomrename').waitFor({state: 'visible', timeout: 15000});
+  const renameBox = await guest.locator('#roomrename').boundingBox();
+  const leaveBox = await guest.locator('#guestremove').boundingBox();
+  assertID('rooms-header-targets-44-' + mode, renameBox.width >= 44 && renameBox.height >= 44 && leaveBox.width >= 44 && leaveBox.height >= 44);
+  await guest.locator('#roomrename').click();
+  await guest.locator('#roomsheet.open').waitFor({timeout: 15000});
+  assertID('rooms-rename-prefilled-' + mode, (await guest.locator('#roomsheettitle').inputValue()) === 'seminar' && (await guest.locator('#roomsheet_title').innerText()) === 'Rename group');
+  await guest.locator('#roomsheettitle').fill('weekly-seminar');
+  await guest.locator('#roomsheetprimary').click();
+  await guest.locator('#roomsheet.open').waitFor({state: 'detached', timeout: 30000});
+  await until(async () => (await hub.locator('#cardlist .shared-card', {hasText: 'weekly-seminar'}).count()) > 0, 90000, 'rename reached the owner');
+  assertID('rooms-rename-everywhere-' + mode, true);
+  // Direct chat with the other seat, the self-chat, and the header rules for direct chats and general.
+  await hub.locator('#cardlist .hub-open[data-hub-kind=direct]', {hasText: member.name}).first().click();
+  await hub.locator('#chattitle', {hasText: member.name}).waitFor({timeout: 30000});
+  assertID('rooms-direct-opens-' + mode, true);
+  assertID('rooms-direct-no-rename-leave-' + mode, !(await hub.locator('#roomrename').isVisible()) && !(await hub.locator('#guestremove').isVisible()));
+  await hub.locator('#cardlist .hub-open[data-hub-kind=direct]', {hasText: '(you)'}).first().click();
+  await hub.locator('#chattitle', {hasText: '(you)'}).waitFor({timeout: 30000});
+  assertID('rooms-self-chat-opens-' + mode, true);
+  await hub.locator('#cardlist .shared-card', {hasText: 'general'}).first().locator('.go').click();
+  await hub.locator('#chattitle', {hasText: 'general'}).waitFor({timeout: 30000});
+  assertID('rooms-general-no-rename-leave-' + mode, !(await hub.locator('#roomrename').isVisible()) && !(await hub.locator('#guestremove').isVisible()));
+  // Leave the group: cancel keeps it, accept leaves and it is joinable again.
+  await guest.locator('#cardlist .shared-card', {hasText: 'weekly-seminar'}).first().locator('.go').click();
+  await guest.locator('#guestremove').waitFor({state: 'visible', timeout: 15000});
+  guest.once('dialog', dialog => dialog.dismiss());
+  await guest.locator('#guestremove').click();
+  await delay(1500);
+  assertID('rooms-leave-cancel-keeps-' + mode, (await guest.locator('#chattitle').innerText()).includes('weekly-seminar'));
+  guest.once('dialog', dialog => dialog.accept());
+  await guest.locator('#guestremove').click();
+  await until(async () => (await guest.locator('#cardlist .hub-open', {hasText: 'weekly-seminar'}).count()) > 0, 60000, 'left group joinable');
+  assertID('rooms-leave-accept-joinable-' + mode, true);
+  // The owner is now the last member: leaving deletes the group, and the other seat no longer sees it.
+  await hub.locator('#cardlist .shared-card', {hasText: 'weekly-seminar'}).first().locator('.go').click();
+  const texts = [];
+  hub.once('dialog', dialog => { texts.push(dialog.message()); dialog.accept(); });
+  await hub.locator('#guestremove').click();
+  await until(async () => (await guest.locator('#cardlist .hub-open', {hasText: 'weekly-seminar'}).count()) === 0, 90000, 'last member deleted for the other seat');
+  assertID('rooms-last-member-deletion-text-' + mode, texts.some(text => /last member/.test(text)));
+  assertID('rooms-last-member-gone-for-other-' + mode, true);
+  await screenshot(hub, 'rooms-owner-' + mode + '.png');
+}
 async function lanesShare(owner, reader) {
   const minted = '#007AFF';
   const lane = 'protein';
@@ -3491,6 +3587,7 @@ async function run() {
  if(selected==='ui-join')return;
  for(const s of selected==='default'?[r,observer]:seats){const issue=JSON.parse(execFileSync(relayBin,['-state-dir',relay.dir,'-url',relay.url,'-json','issue'],{env:baseEnv,encoding:'utf8'}));await s.api('/api/team/servers','POST',{link:issue.link,name:selected==='received-offline'&&s===a?'Synthetic sharer':s.name});}
  for(const s of seats){s.serverID=(await s.api('/api/team/servers')).servers[0].id;s.self=(await s.api('/api/team/servers/'+s.serverID+'/seats')).self;}
+ if(selected==='rooms'){for(const mode of ['desktop','phone'])await roomsJourney(mode,a,b);return;}
  if(selected==='lanes'){await lanesShare(a,r);return;}
  for(const s of [a,b])await s.api('/api/team/shares/'+s.node.id,'PUT',{server:s.serverID,scope:'all',members:[{seat:r.self,access:'write'},...(s===b?[{seat:observer.self,access:'write'}]:[])]});
  if(selected==='people-source-cancel'){for(const mode of ['desktop','phone'])await peopleSourceCancellation(mode,a,r);return;}

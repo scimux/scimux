@@ -379,3 +379,13 @@ func TestHubNewUsesTheActivitiesPlusLook(t *testing.T) {
 		}
 	}
 }
+
+// The room rename button is a 44 px header target, like the share and leave
+// buttons it sits beside (plan §9 row 19; G8 rooms scenario).
+func TestRoomRenameIsA44PxHeaderButton(t *testing.T) {
+	chat := readWebFile(t, "web/css/chat.css")
+	rule := cssRule(t, chat, "#sharebtn.headtoggle, #guestremove.headtoggle, #roomrename.headtoggle {")
+	if !strings.Contains(rule, "width: 44px") || !strings.Contains(rule, "height: 44px") {
+		t.Errorf("#roomrename must be a 44×44 header target: %q", rule)
+	}
+}
