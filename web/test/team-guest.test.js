@@ -6156,4 +6156,7 @@ test('G6: room panel edge cases cover unnamed rooms, missing peers, undated rena
   assert.equal(c.sheets.at(-1), '#roomsheet');
   c.feature.roomSheetInput();
   assert.equal(c.get('roomsheetprimary').disabled, true);
+  click(c, 'roomsheetcancel');
+  c.feature.roomSheetInput();
+  assert.equal(c.get('roomsheetprimary').disabled, true, 'no sheet, nothing to create');
 });
