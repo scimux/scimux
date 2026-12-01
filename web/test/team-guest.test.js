@@ -5679,7 +5679,7 @@ function roomFixture(api, extra = {}) {
     if (read && path.startsWith('/api/team/subscriptions/')) {
       const key = path.slice('/api/team/subscriptions/'.length).split('?')[0];
       const listed = (await api('/api/team/subscriptions')).subscriptions.find(view => guestKey(view) === key);
-      return readAnswer([], 0, false, listed || {});
+      return readAnswer([], 0, false, listed);
     }
     return api(path, opts);
   };
@@ -5758,7 +5758,6 @@ test('G6: a post answered 507 closes the composer until a later list shows the r
   const api = async (path, opts) => {
     if (path === '/api/team/subscriptions') return roomAnswer(subs);
     if (opts && opts.method === 'POST') throw Object.assign(new Error('{"error":"storage_full"}'), { status: 507 });
-    return { subscriptions: [], servers: [], truncated: false };
   };
   const f = roomFixture(api);
   await openRoom(f, v);
@@ -5837,7 +5836,6 @@ test('G6: a leave that succeeds removes the room and moves focus to the list; a 
   const api = async (path, opts) => {
     if (path === '/api/team/subscriptions') return roomAnswer(subs);
     if (opts && opts.method === 'DELETE') { deletes++; subs = []; return null; }
-    return { subscriptions: [], servers: [], truncated: false };
   };
   const f = roomFixture(api);
   await openRoom(f, v);
@@ -5854,7 +5852,6 @@ test('G6: a failed leave shows the note and returns focus to the button', async 
   const api = async (path, opts) => {
     if (path === '/api/team/subscriptions') return roomAnswer([v]);
     if (opts && opts.method === 'DELETE') throw Object.assign(new Error('{"error":"unreachable"}'), { status: 502 });
-    return { subscriptions: [], servers: [], truncated: false };
   };
   const f = roomFixture(api);
   await openRoom(f, v);
@@ -5887,7 +5884,6 @@ test('G6: a rename answered 409 shows the taken text inline, keeps the sheet ope
   const api = async (path, opts) => {
     if (path === '/api/team/subscriptions') return roomAnswer([v]);
     if (opts && opts.method === 'PUT') throw Object.assign(new Error('{"error":"title_taken"}'), { status: 409 });
-    return { subscriptions: [], servers: [], truncated: false };
   };
   const f = roomFixture(api);
   await openRoom(f, v);
@@ -5907,7 +5903,6 @@ test('G6: a rename that succeeds updates the header and closes the sheet, focus 
   const api = async (path, opts) => {
     if (path === '/api/team/subscriptions') return roomAnswer([roomView({ title })]);
     if (opts && opts.method === 'PUT') { title = 'Seminar II'; return roomView({ title }); }
-    return { subscriptions: [], servers: [], truncated: false };
   };
   const f = roomFixture(api);
   await openRoom(f, v);
@@ -5939,7 +5934,6 @@ test('G6: a late rename answer after the sheet closed is dropped', async () => {
   const api = async (path, opts) => {
     if (path === '/api/team/subscriptions') return roomAnswer([roomView({ title })]);
     if (opts && opts.method === 'PUT') { await gate; title = 'Late'; return roomView({ title: 'Late' }); }
-    return { subscriptions: [], servers: [], truncated: false };
   };
   const f = roomFixture(api);
   await openRoom(f, v);
@@ -5960,7 +5954,6 @@ test('G6: the create sheet from (+) opens a new group and shows it', async () =>
   const api = async (path, opts) => {
     if (path === '/api/team/subscriptions') return roomAnswer(makes ? [v, created] : [v]);
     if (opts && opts.method === 'POST') { makes = true; return created; }
-    return { subscriptions: [], servers: [], truncated: false };
   };
   const f = roomFixture(api);
   await openRoom(f, v);
@@ -5983,7 +5976,6 @@ test('G6: a late create answer after the sheet was cancelled opens nothing', asy
   const api = async (path, opts) => {
     if (path === '/api/team/subscriptions') return roomAnswer([v]);
     if (opts && opts.method === 'POST') { await gate; return late; }
-    return { subscriptions: [], servers: [], truncated: false };
   };
   const f = roomFixture(api);
   await openRoom(f, v);
@@ -6008,4 +6000,64 @@ test('G6: a poll that removes the open room closes it and reports it removed', a
   assert.equal(f.counts.removed, 1);
   click(f, 'roomrename');
   assert.deepEqual(f.sheets, [], 'a closed room cannot be renamed');
+});
+
+// G6: the header's remove and rename buttons follow the open view and the selection.
+test('G6: syncHeaderButtons follows the open room and whether the chat is received', async () => {
+  const group = roomView({});
+  const general = roomView({ chat: '0000000000000000', title: 'general', kind: 'general', generation: 'g0', members: undefined });
+  const ordinary = { server: RS, owner: RBEN, owner_name: 'Ben', server_name: 'lab', access: 'write', state: 'live', title: 'Ben chat', chat: 'ben-chat', generation: 'x1', first_seen: '2026-11-12T09:30:00Z', mirror_last: 0, comments_last: 0, seen_mirror: 0, seen_comments: 0 };
+  const f = roomFixture(async () => roomAnswer([group, general, ordinary], roomDir([{ chat: 'seminar-chat', title: 'seminar', kind: 'group', member_count: 2, joined: true }, { chat: '0000000000000000', title: 'general', kind: 'general', member_count: 3, joined: true }])));
+  await f.feature.refresh();
+  await f.feature.settled();
+  f.feature.syncHeaderButtons(true);
+  assert.equal(f.get('guestremove').hidden, false, 'no open room: the ordinary rule applies to a received selection');
+  assert.equal(f.get('roomrename').hidden, true);
+  f.feature.selectActivity('team/' + guestKey(group));
+  f.feature.syncHeaderButtons(false);
+  assert.equal(f.get('guestremove').hidden, true, 'a chat that is not received has no remove button');
+  f.feature.syncHeaderButtons(true);
+  assert.equal(f.get('guestremove').hidden, false);
+  assert.equal(f.get('roomrename').hidden, false);
+  f.feature.selectActivity('team/' + guestKey(general));
+  f.feature.syncHeaderButtons(true);
+  assert.equal(f.get('guestremove').hidden, true, 'general has no leave');
+  assert.equal(f.get('roomrename').hidden, true);
+  f.feature.selectActivity('team/' + guestKey(ordinary));
+  f.feature.syncHeaderButtons(true);
+  assert.equal(f.get('guestremove').hidden, false, 'an ordinary chat keeps its remove button');
+  assert.equal(f.get('roomrename').hidden, true);
+});
+
+test('G6: Escape closes the room sheet and restores focus to the opener', async () => {
+  const v = roomView({});
+  const f = roomFixture(async () => roomAnswer([v]));
+  await openRoom(f, v);
+  click(f, 'roomrename');
+  f.get('roomsheet').listeners.get('keydown')({ key: 'Escape' });
+  assert.equal(f.counts.closes, 1);
+  assert.equal(f.doc.activeElement, f.get('roomrename'));
+});
+
+test('G6: a rename answered after the selection moved on is dropped', async () => {
+  const v = roomView({});
+  const other = { server: RS, owner: RBEN, owner_name: 'Ben', server_name: 'lab', access: 'write', state: 'live', title: 'Ben chat', chat: 'ben-chat', generation: 'x1', first_seen: '2026-11-12T09:30:00Z', mirror_last: 0, comments_last: 0, seen_mirror: 0, seen_comments: 0 };
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  let title = 'seminar';
+  const api = async (path, opts) => {
+    if (path === '/api/team/subscriptions') return roomAnswer([roomView({ title }), other]);
+    if (opts && opts.method === 'PUT') { await gate; title = 'Moved on'; return roomView({ title }); }
+  };
+  const f = roomFixture(api);
+  await openRoom(f, v);
+  click(f, 'roomrename');
+  f.get('roomsheettitle').value = 'Moved on';
+  f.feature.roomSheetInput();
+  click(f, 'roomsheetprimary');
+  f.feature.selectActivity('team/' + guestKey(other));
+  release();
+  await f.feature.settled();
+  assert.equal(f.counts.closes, 0, 'the sheet is not closed for a chat that is no longer open');
+  assert.notEqual(f.get('chattitle').textContent, 'Moved on');
 });

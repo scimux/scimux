@@ -1478,6 +1478,7 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
     $("roomsheetprimary").addEventListener("click", () => track(roomSheetSubmit()));
     $("roomsheetcancel").addEventListener("click", roomSheetCancel);
     $("roomsheettitle").addEventListener("input", roomSheetCheck);
+    $("roomsheet").addEventListener("keydown", event => { if (event.key === "Escape") roomSheetCancel(); });
   }
   function destroy() {
     reactionUI.close();
