@@ -141,7 +141,7 @@ func (h *teamHandler) serveSubscriptions(w http.ResponseWriter, r *http.Request)
 			return
 		} else {
 			switch parts[4] {
-			case "seen", "comments", "reactions", "attachments", "local":
+			case "seen", "comments", "reactions", "edits", "attachments", "local":
 			default:
 				writeTeamError(w, http.StatusNotFound, "not_found")
 				return
@@ -155,7 +155,7 @@ func (h *teamHandler) serveSubscriptions(w http.ResponseWriter, r *http.Request)
 		}
 	}
 	id := team.CopyID{Server: parts[0], Owner: parts[1], Chat: parts[2], Generation: parts[3]}
-	if (len(parts) == 4 && (r.Method == http.MethodGet || r.Method == http.MethodDelete)) || (len(parts) >= 5 && (parts[4] == "attachments" || parts[4] == "comments" || parts[4] == "reactions" || parts[4] == "pending" || (parts[4] == "local" && r.Method == http.MethodGet) || (parts[4] == "seen" && r.Method == http.MethodPut))) {
+	if (len(parts) == 4 && (r.Method == http.MethodGet || r.Method == http.MethodDelete)) || (len(parts) >= 5 && (parts[4] == "attachments" || parts[4] == "comments" || parts[4] == "reactions" || parts[4] == "edits" || parts[4] == "pending" || (parts[4] == "local" && r.Method == http.MethodGet) || (parts[4] == "seen" && r.Method == http.MethodPut))) {
 		stageID := ""
 		if len(parts) == 7 && parts[5] == "stage" {
 			stageID = parts[6]
@@ -238,6 +238,10 @@ func (h *teamHandler) serveSubscriptions(w http.ResponseWriter, r *http.Request)
 	if len(parts) == 5 {
 		if parts[4] == "reactions" {
 			h.serveReactions(w, r, id)
+			return
+		}
+		if parts[4] == "edits" {
+			h.serveEdits(w, r, id)
 			return
 		}
 		if parts[4] == "comments" {
