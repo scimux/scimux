@@ -491,3 +491,29 @@ test('G7 pin: a live subscription listed first stays chosen over a later ended o
   assert.equal(seminar.activityId, sharedActivityId(newLive));
   assert.equal(seminar.ended, false);
 });
+
+// G9 P1 (plan §2.5): a roster seat missing from directory.capable_seats is marked
+// "needs to update" when the list says which seats are capable. Never for self;
+// never when the list is absent.
+test('P1: a roster seat missing from capable_seats needs to update; capable seats and self do not', () => {
+  const [s] = hubSections([dirLab], subs, servers, {});
+  const person = id => s.people.find(p => p.id === id);
+  assert.equal(person(CHEN).needsUpdate, true);
+  assert.equal(person(BEN).needsUpdate, false);
+  assert.equal(person(ADA).needsUpdate, false);
+});
+
+test('P1: without a capable_seats list nobody is marked', () => {
+  const { capable_seats, ...noList } = dirLab;
+  const [s] = hubSections([noList], subs, servers, {});
+  assert.ok(s.people.length > 0);
+  assert.equal(s.people.some(p => p.needsUpdate), false);
+});
+
+test('P1: the hint is a muted suffix on the open button, and its aria text says the same', () => {
+  const html = hubEntryHTML({ kind: 'direct', id: CHEN, label: 'Chen', server: SRV, joined: false, memberCount: 2, activityId: null, needsUpdate: true }, { icons: ICONS });
+  assert.match(html, /<span class="hub-name">Chen<\/span><span class="hub-update">· needs to update<\/span>/);
+  assert.match(html, /aria-label="Chen, direct chat, needs to update"/);
+  const plain = hubEntryHTML({ kind: 'direct', id: BEN, label: 'Ben', server: SRV, joined: false, memberCount: 2, activityId: null, needsUpdate: false }, { icons: ICONS });
+  assert.equal(plain.includes('hub-update'), false);
+});
