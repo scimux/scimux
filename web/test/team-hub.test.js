@@ -315,3 +315,71 @@ test('roomActions: an ended group is also only a local copy removal', () => {
   assert.equal(actions.rename, false);
   assert.equal(actions.leave.label, 'Remove local copy');
 });
+
+// Coverage of the empty-input defaults and tie-breaks (G4 new-code rule).
+test('sections: absent lists and fields read as empty', () => {
+  assert.deepEqual(hubSections(undefined, undefined, undefined, undefined), []);
+  const bare = hubSections([{ server: SRV, self: ADA }], [], servers, {});
+  assert.equal(bare[0].label, 'Server · ' + SRV, 'without a subscription the server id stands in for the name');
+  assert.deepEqual(bare[0].rooms, []);
+  assert.deepEqual(bare[0].people, []);
+  const rooms = hubSections([{ server: SRV, self: ADA, rooms: [{ chat: 'c1', title: 'Lone', kind: 'group', joined: true }], seats: [] }], [], servers, {});
+  assert.equal(rooms[0].rooms[0].memberCount, 0);
+});
+
+test('sections: servers with the same name are ordered by id', () => {
+  const same = [
+    { server: SRV, self: ADA, rooms: [], seats: [] },
+    { server: SRV2, self: ADA, rooms: [], seats: [] },
+  ];
+  const named = [base({ server: SRV, chat: 'x', generation: 'z', title: 't', kind: 'general', server_name: 'lab' }), base({ server: SRV2, owner: SRV2, chat: 'y', generation: 'z', title: 't', kind: 'general', server_name: 'lab' })];
+  const sections = hubSections(same, named, [{ id: SRV, delivery: 'ok' }, { id: SRV2, delivery: 'ok' }], {});
+  assert.deepEqual(sections.map(s => s.key), ['server/' + SRV2, 'server/' + SRV]);
+});
+
+test('people: seats with the same name are ordered by seat id', () => {
+  const twins = { server: SRV, self: ADA, rooms: [], seats: [{ id: DANA, name: 'Same' }, { id: CHEN, name: 'Same' }] };
+  const [s] = hubSections([twins], [], servers, {});
+  assert.deepEqual(s.people.map(p => p.id), [CHEN, DANA]);
+});
+
+test('people: an ended chat with yourself, or with no members, is not a left entry', () => {
+  const selfEnded = base({ chat: 'chat-self-ended', generation: 'g9', title: '', kind: 'direct', state: 'ended', members: [{ seat: ADA, name: 'Ada', access: 'write' }] });
+  const noMembers = base({ chat: 'chat-none', generation: 'g8', title: '', kind: 'direct', state: 'ended' });
+  const [s] = hubSections([{ server: SRV, self: ADA, rooms: [], seats: [{ id: ADA, name: 'Ada' }] }], [selfEnded, noMembers], servers, {});
+  assert.deepEqual(s.people.map(p => p.label), ['Ada (you)']);
+});
+
+test('people: a left chat falls back to its owner name, and a live chat with no members matches nobody', () => {
+  const ownerNamed = base({ owner: BEN, chat: 'chat-benleft', generation: 'g7', title: '', kind: 'direct', state: 'ended', owner_name: 'Ben x', members: [{ seat: ADA, access: 'write' }, { seat: DANA, access: 'write' }] });
+  const noMembers = base({ chat: 'chat-nomembers', generation: 'g6', title: '', kind: 'direct', state: 'live' });
+  const [s] = hubSections([{ server: SRV, self: ADA, rooms: [], seats: [{ id: ADA, name: 'Ada' }, { id: BEN, name: 'Ben' }] }], [ownerNamed, noMembers], servers, {});
+  assert.deepEqual(s.people.map(p => p.label), ['Ada (you)', 'Ben', 'Ben x · left']);
+  assert.equal(s.people[1].activityId, null, 'a live chat without members matches no person');
+});
+
+test('header and entries without options draw no icon', () => {
+  const [lab] = hubSections([dirLab], subs, servers, people);
+  const [fold, plus] = buttons(hubHeaderHTML(lab, false));
+  assert.equal(plus.inner, '');
+  assert.match(fold.inner, /foldlabel/);
+  const unjoined = lab.rooms.find(r => r.label === 'journal-club');
+  const [group] = buttons(hubEntryHTML(unjoined));
+  assert.equal(group.inner.includes('data-icon'), false);
+  assert.match(group.inner, /hub-join/);
+  const [person] = buttons(hubEntryHTML({ kind: 'direct', id: CHEN, label: 'Chen', joined: false, memberCount: 2, activityId: null }));
+  assert.equal(person.inner.includes('data-icon'), false);
+  assert.equal(attr(person.attrs, 'aria-label'), 'Chen, direct chat');
+});
+
+test('validRoomTitle: others default to none', () => {
+  assert.equal(validRoomTitle('seminar'), '');
+  assert.equal(validRoomTitle('seminar', undefined), '');
+});
+
+test('people: left chats are ordered by their labels', () => {
+  const ERIN = '55555555555555555555555555555555';
+  const erin = base({ chat: 'chat-erin', generation: 'g10', title: '', kind: 'direct', state: 'ended', members: [{ seat: ADA, access: 'write' }, { seat: ERIN, name: 'Erin', access: 'write' }] });
+  const [s] = hubSections([{ server: SRV, self: ADA, rooms: [], seats: [{ id: ADA, name: 'Ada' }] }], [erin, danaSub], servers, {});
+  assert.deepEqual(s.people.map(p => p.label), ['Ada (you)', 'Dana · left', 'Erin · left']);
+});
