@@ -109,6 +109,7 @@ function personEntries(dir, views, names) {
       unread: Boolean(sub && sub.unread),
       unreadUnknown: Boolean(sub && sub.unreadUnknown),
       ended: Boolean(sub && sub.state === "ended"),
+      needsUpdate: Array.isArray(dir.capable_seats) && person.seat !== self && !dir.capable_seats.includes(person.seat),
     };
   });
   // A left chat is an ended direct chat whose peer is gone or unknown; one per
@@ -164,10 +165,11 @@ export function hubEntryHTML(entry, options = {}) {
   const isGroup = entry.kind !== "direct";
   const icon = isGroup ? (icons.ICON_USERS || "") : (icons.ICON_PERSON || "");
   const unjoined = isGroup && !entry.joined;
-  const aria = isGroup ? entry.label + ", " + membersText(entry.memberCount) : entry.label + ", direct chat";
+  const update = entry.needsUpdate ? ", needs to update" : "";
+  const aria = isGroup ? entry.label + ", " + membersText(entry.memberCount) : entry.label + ", direct chat" + update;
   const chip = unjoined ? '<span class="hub-join">Join</span>' : "";
   const text = unjoined ? "Join " + aria : aria;
-  return `<button class="hub-open" data-hub-open="${esc(entry.kind + ":" + entry.id)}" data-hub-kind="${esc(entry.kind)}" data-hub-id="${esc(entry.id)}" data-hub-server="${esc(entry.server)}" aria-label="${esc(text)}"><span class="agent-logo">${icon}</span><span class="hub-name">${esc(entry.label)}</span>${chip}</button>`;
+  return `<button class="hub-open" data-hub-open="${esc(entry.kind + ":" + entry.id)}" data-hub-kind="${esc(entry.kind)}" data-hub-id="${esc(entry.id)}" data-hub-server="${esc(entry.server)}" aria-label="${esc(text)}"><span class="agent-logo">${icon}</span><span class="hub-name">${esc(entry.label)}</span>${entry.needsUpdate ? '<span class="hub-update">· needs to update</span>' : ""}${chip}</button>`;
 }
 
 // hubStatusText is the status line of a hub card: what the entry is, its
