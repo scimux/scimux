@@ -7,11 +7,11 @@ import { promptSourceKey } from "./storage.js";
 import { peoplePendingStorageKey, parsePeoplePendingSnapshot } from "./people-local-review.js";
 import { attachmentTileHTML, attachmentUnavailableHTML } from "./attachment-tile.js";
 import { activateBubbleKey, routeBubbleClick, renderBubbleTurn, renderActionRow, createBubbleActionController, dispatchBubbleAction } from "./menu.js";
+import { SHARED_CHAT_REMOVE_MESSAGE, roomActions, roomUsage, roomUsageText } from "./team-room.js";
+export { SHARED_CHAT_REMOVE_MESSAGE } from "./team-room.js";
 import { REACTIONS, reactionEligible, reactionControlHTML, reactionChipsHTML, replayReactionEvents, acceptedReactionEvents, projectReactionIntent, reactionParticipants, createReactionInteraction } from "./reactions.js";
 
 const LIST = "/api/team/subscriptions";
-// SHARED_CHAT_REMOVE_MESSAGE is the confirmation for removing a received chat's copy.
-export const SHARED_CHAT_REMOVE_MESSAGE = "Leave this shared chat and remove its saved copy from this computer? The owner's chat will not be deleted.";
 
 export function guestKey(view) {
   return [view.server, view.owner, view.chat, view.generation].join("/");

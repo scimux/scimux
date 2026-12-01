@@ -55,6 +55,7 @@ var productionJSURLs = []string{
 	"/js/storage.js",
 	"/js/team-guest.js",
 	"/js/team-hub.js",
+	"/js/team-room.js",
 	"/js/team-share.js",
 	"/js/team-ui.js",
 	"/js/usage.js",
