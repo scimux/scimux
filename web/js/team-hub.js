@@ -42,9 +42,25 @@ function buildSection(dir, server, views, serverName, names) {
   };
 }
 
+// pickSubscription is the subscription that stands for a room or a person when
+// several match: the live one, then the newest first_seen (G4 fix-up V3).
+function pickSubscription(matches) {
+  let best = null;
+  for (const view of matches) {
+    if (!best) {
+      best = view;
+    } else if ((view.state === "live") !== (best.state === "live")) {
+      if (view.state === "live") best = view;
+    } else if ((view.first_seen || "") > (best.first_seen || "")) {
+      best = view;
+    }
+  }
+  return best;
+}
+
 function roomEntries(dir, views) {
   const rooms = (dir.rooms || []).map(room => {
-    const sub = views.find(view => view.chat === room.chat);
+    const sub = pickSubscription(views.filter(view => view.chat === room.chat));
     return {
       kind: room.kind,
       id: room.chat,
@@ -74,7 +90,7 @@ function personEntries(dir, views, names) {
   roster.sort((a, b) => compare(a.name, b.name) || a.seat.localeCompare(b.seat));
   const onRoster = new Set(roster.map(person => person.seat));
   const present = roster.map(person => {
-    const sub = directWith(views, self, person.seat);
+    const sub = pickSubscription(views.filter(view => view.kind === "direct" && view.peer && view.peer.seat === person.seat));
     return {
       kind: "direct",
       id: person.seat,
@@ -87,15 +103,23 @@ function personEntries(dir, views, names) {
       ended: Boolean(sub && sub.state === "ended"),
     };
   });
-  const left = views
-    .filter(view => view.kind === "direct" && view.state === "ended")
-    .map(view => {
-      const other = (view.members || []).find(member => member.seat !== self);
-      if (!other || onRoster.has(other.seat)) return null;
-      const name = other.name || (view.owner !== dir.server ? view.owner_name : "") || "Someone";
+  // A left chat is an ended direct chat whose peer is gone or unknown; one per
+  // peer (or per chat when the peer is unknown), so it stays reachable.
+  const groups = new Map();
+  for (const view of views) {
+    if (view.kind !== "direct" || view.state !== "ended") continue;
+    if (view.peer && onRoster.has(view.peer.seat)) continue;
+    const key = view.peer ? "seat/" + view.peer.seat : "chat/" + view.chat;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(view);
+  }
+  const left = [...groups.values()]
+    .map(group => {
+      const view = pickSubscription(group);
+      const name = (view.peer && view.peer.name) || (view.owner !== dir.server ? view.owner_name : "") || "Someone";
       return {
         kind: "direct",
-        id: other.seat,
+        id: view.peer ? view.peer.seat : view.chat,
         label: name + " · left",
         joined: false,
         memberCount: 2,
@@ -105,20 +129,8 @@ function personEntries(dir, views, names) {
         ended: true,
       };
     })
-    .filter(Boolean)
     .sort((a, b) => compare(a.label, b.label));
   return [...present, ...left];
-}
-
-// directWith is the direct subscription whose members are exactly self and the
-// seat (or self alone for the chat with yourself).
-function directWith(views, self, seat) {
-  const want = seat === self ? [self] : [self, seat].sort();
-  return views.find(view => {
-    if (view.kind !== "direct") return false;
-    const got = (view.members || []).map(member => member.seat).sort();
-    return got.length === want.length && got.every((value, i) => value === want[i]);
-  });
 }
 
 // hubHeaderHTML is the section row: the fold button and the (+) button as two

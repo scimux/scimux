@@ -344,10 +344,10 @@ test('people: seats with the same name are ordered by seat id', () => {
 });
 
 test('people: an ended chat with yourself, or with no members, is not a left entry', () => {
-  const selfEnded = base({ chat: 'chat-self-ended', generation: 'g9', title: '', kind: 'direct', state: 'ended', members: [{ seat: ADA, name: 'Ada', access: 'write' }] });
-  const noMembers = base({ chat: 'chat-none', generation: 'g8', title: '', kind: 'direct', state: 'ended' });
-  const [s] = hubSections([{ server: SRV, self: ADA, rooms: [], seats: [{ id: ADA, name: 'Ada' }] }], [selfEnded, noMembers], servers, {});
-  assert.deepEqual(s.people.map(p => p.label), ['Ada (you)']);
+  const selfEnded = base({ chat: 'chat-self-ended', generation: 'g9', title: '', kind: 'direct', state: 'ended', peer: { seat: ADA, name: 'Ada' } });
+  const noPeer = base({ chat: 'chat-none', generation: 'g8', title: '', kind: 'direct', state: 'ended' });
+  const [s] = hubSections([{ server: SRV, self: ADA, rooms: [], seats: [{ id: ADA, name: 'Ada' }] }], [selfEnded, noPeer], servers, {});
+  assert.deepEqual(s.people.map(p => p.label), ['Ada (you)', 'Someone · left'], 'the ended chat with yourself is not a left entry; one with no known peer is');
 });
 
 test('people: a left chat falls back to its owner name, and a live chat with no members matches nobody', () => {
@@ -379,7 +379,7 @@ test('validRoomTitle: others default to none', () => {
 
 test('people: left chats are ordered by their labels', () => {
   const ERIN = '55555555555555555555555555555555';
-  const erin = base({ chat: 'chat-erin', generation: 'g10', title: '', kind: 'direct', state: 'ended', members: [{ seat: ADA, access: 'write' }, { seat: ERIN, name: 'Erin', access: 'write' }] });
+  const erin = base({ chat: 'chat-erin', generation: 'g10', title: '', kind: 'direct', state: 'ended', peer: { seat: ERIN, name: 'Erin' } });
   const [s] = hubSections([{ server: SRV, self: ADA, rooms: [], seats: [{ id: ADA, name: 'Ada' }] }], [erin, danaSub], servers, {});
   assert.deepEqual(s.people.map(p => p.label), ['Ada (you)', 'Dana · left', 'Erin · left']);
 });
@@ -434,4 +434,13 @@ test('V3: a live person subscription beats an ended one, whatever the dates', ()
   const live = base({ chat: 'chat-l', generation: 'l1', title: '', kind: 'direct', state: 'live', peer: { seat: BEN, name: 'Ben' }, first_seen: '2026-11-01T00:00:00Z' });
   const [s] = hubSections([dirLab], [ended, live], servers, {});
   assert.equal(s.people.find(p => p.id === BEN).activityId, sharedActivityId(live));
+});
+
+test('V3: a subscription without first_seen is older than a dated one, in either order', () => {
+  const undated = base({ chat: 'seminar-chat', generation: 'u1', title: 'seminar', kind: 'group', state: 'ended' });
+  const dated = base({ chat: 'seminar-chat', generation: 'd1', title: 'seminar', kind: 'group', state: 'ended', first_seen: '2026-11-05T00:00:00Z' });
+  for (const order of [[undated, dated], [dated, undated]]) {
+    const [s] = hubSections([dirLab], order, servers, people);
+    assert.equal(s.rooms.find(r => r.id === 'seminar-chat').activityId, sharedActivityId(dated));
+  }
 });
