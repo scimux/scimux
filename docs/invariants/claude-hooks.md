@@ -39,7 +39,14 @@ the same file also grants the node's staging dir through
   pre-session workspace-trust dialog is instead surfaced as an audited
   `y`/`n` web decision; generic lettered menus remain inert.
   Throwaway usage and model-probe sessions set the same narrow suppression:
-  no Claude process scimux starts may surface the survey.
+  no Claude process scimux starts may surface the survey. The bundle settings
+  also carry `skillOverrides: {"auto-mode-setup": "off"}`: the "Teach auto
+  mode about your environment?" offer is a numbered end-of-turn dialog that
+  would take the next delivered prompt as a menu answer. Claude deep-merges
+  this object with the user's own `skillOverrides`, so it masks nothing else;
+  `/auto-mode-setup` stays available in an unsupervised `claude`, and its
+  `~/.claude/settings.json` result applies to owned panes. Probes need no
+  entry: they never run in auto mode.
 - Only Claude's default `~/.claude` state root is supported;
   `CLAUDE_CONFIG_DIR` is deliberately not evaluated, and transcript-path
   validation stays anchored under `~/.claude/projects` unless that scope

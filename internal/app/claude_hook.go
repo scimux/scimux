@@ -304,7 +304,8 @@ func writeClaudeHookBundle(ops hookOps, root, hookID string, addDirs []string) (
 }
 
 // claudeHookSettingsJSON builds the per-launch --settings document: the scimux
-// hooks and, when addDirs is non-empty, permissions.additionalDirectories.
+// hooks, the auto-mode-setup offer suppression and, when addDirs is non-empty,
+// permissions.additionalDirectories.
 // Granting a directory here instead of --add-dir matters: Claude 2.1.328+
 // asks a per-session trust question before the session starts for every
 // untrusted --add-dir folder, while command-line settings grants apply
@@ -381,6 +382,12 @@ func claudeHookSettingsJSON(execPath, hookDir string, addDirs ...string) ([]byte
 			"Elicitation":       entry(elicitationCmd),
 			"ElicitationResult": entry(elicitationCmd),
 		},
+		// Claude Code's "Teach auto mode about your environment?" offer is a
+		// numbered end-of-turn dialog that would swallow the next delivered
+		// prompt as a menu answer. skillOverrides is the documented switch for
+		// the offer and the /auto-mode-setup command behind it; Claude
+		// deep-merges this object with the user's own skillOverrides.
+		"skillOverrides": map[string]any{"auto-mode-setup": "off"},
 	}
 	if len(addDirs) > 0 {
 		doc["permissions"] = map[string]any{"additionalDirectories": addDirs}
