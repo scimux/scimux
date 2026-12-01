@@ -3336,19 +3336,44 @@ test('readonly lookup handles empty bindings and vanished enumerated entries', a
   const x=retainedPendingLookupFixture();try{x.f.feature.tick();await x.f.feature.settled();const context=x.f.feature.localReviewContexts()[0],slot=x.storageKey('');x.values.set(slot,x.value());let result=x.f.feature.readRetainedPeoplePending(context);assert.equal(result.entries.length,1);assert.equal(result.entries[0].binding,'');assert.equal(result.unavailable,false);x.storage.keys=()=>[slot,x.storageKey('vanished')];result=x.f.feature.readRetainedPeoplePending(context);assert.equal(result.entries.length,1);assert.equal(result.unavailable,true);assert.equal(x.writes(),0);}finally{x.f.feature.destroy();}
 });
 
+// D6c (G9d, plan §2.4: the composer closes after a post or an upload answered 507): a room's
+// People file publish answered 507 is the room-full state, through the real send path (the
+// composer calls this same sendPeople with the staged file ids and its admission).
+test('D6c: a room that answers 507 to a People file publish is the room-full state; the publication is retired and a poll at 98 % keeps it full', async () => {
+  const x = await pendingFenceFixture({room:true});
+  try {
+    const {flight} = await x.start();
+    x.posts[0].reject(Object.assign(new Error('{"error":"server_full"}'), {status:507}));
+    const rejection = await flight.then(() => null, error => error);
+    assert.equal(rejection?.message, 'This group is full — ask the server operator', 'the publish says the group is full');
+    assert.equal(x.f.feature.peopleContext().writable, false, 'the room is full for the composer');
+    assert.equal(x.f.feature.pendingPeople(), null, 'the refused file message is not offered as an unconfirmed retry');
+    assert.equal((await x.state()).pending.length, 0, 'the durable file publication is retired');
+    assert.equal(x.f.get('gueststate').textContent, 'This group is full — ask the server operator', 'the header says the group is full');
+    assert.equal((await x.files()).length, 1, 'the staged file stays in the composer');
+    await x.f.feature.refresh();
+    await x.f.feature.settled();
+    assert.equal(x.f.feature.peopleContext().writable, false, 'a poll at 98 % keeps the room full');
+    assert.equal(x.f.get('gueststate').textContent, 'This group is full — ask the server operator', 'the header still says the group is full after a poll');
+  } finally {
+    x.posts.forEach(post => post.reject(Error('fixture cleanup')));
+    x.f.feature.destroy();
+  }
+});
+
 test('current People pending lookup returns null for an empty current slot', async () => {
   const view={...base,access:'write',people_copy_instance:'1'.repeat(32)},storage={persistent:true,getItem:()=>null,setItem(){},removeItem(){}};
   const f=nativeViewFixture(async path=>path==='/api/team/subscriptions'?list([view]):readAnswer([],0,false,view),undefined,undefined,{storage});
   try {f.feature.tick();await f.feature.settled();f.open();await f.feature.settled();assert.equal(f.feature.pendingPeople(),null);}finally{f.feature.destroy();}
 });
 
-async function pendingFenceFixture({abortOnSignal=false}={}) {
+async function pendingFenceFixture({abortOnSignal=false, room=false}={}) {
   const server='a'.repeat(32),owner='b'.repeat(32),chat='c'.repeat(16),generation='d'.repeat(16),key=[server,owner,chat,generation].join('/'),copyInstance='1'.repeat(32),binding='binding',scope=`people\0${key}\0binding:${binding}\0copy:${copyInstance}\0`,id='0123456789abcdef',revision='e'.repeat(64),posts=[],values=new Map(),waiters=[];
   let files=[],recovery=[{key:'allocator',epoch:'a'.repeat(32),next:1}],tail=Promise.resolve(),fail=false,reads=0,random=0;
   const writePeople=fn=>{const operation=tail.then(()=>{if(fail)throw Error('synthetic transaction failure');const next=fn({files,recovery});files=next.files;recovery=next.recovery;return next.value;});tail=operation.then(()=>{},()=>{});return operation;};
   const driver={read:async()=>files,readWrite:fn=>writePeople(({files,recovery})=>{const next=fn(files);return {files:next.rows,recovery,value:next.value};}),writePeople},store=createPeopleFileStore(driver),token=await store.save(scope,id,{name:'synthetic.txt',type:'text/plain',size:2});await store.setStageRevision(scope,id,revision,token);const draft=await store.savePeopleDraft({scope,text:'synthetic'});
   const storage={persistent:true,getItem:k=>values.get(k)??null,setItem:(k,v)=>values.set(k,v),removeItem(){assert.fail('legacy storage must not be removed');}};
-  const view={...base,server,owner,chat,generation,access:'write',people_copy_instance:copyInstance};
+  const view={...base,server,owner,chat,generation,access:'write',people_copy_instance:copyInstance,...(room?{kind:'group',title:'seminar',members:[{seat:owner,access:'write'}],usage:{log_bytes:98,log_max:100,blob_bytes:0,blob_max:100,blobs:0,blobs_max:10}}:{})};
   const api=async(path,options)=>{if(path==='/api/team/subscriptions')return {...list([view],[{id:server,delivery:'ok',people_files:'supported',people_file_binding:binding}]),people_attachments:{version:1,max_file_bytes:4194304,max_files:16,max_total_bytes:16777216}};if(options?.method==='POST'&&path.split('?')[0].endsWith('/comments'))return new Promise((resolve,reject)=>{posts.push({path,options,resolve,reject});for(const waiter of waiters.splice(0))waiter();if(abortOnSignal&&options.signal)options.signal.addEventListener('abort',()=>reject(Error('aborted')),{once:true});});assert.ok(path.startsWith('/api/team/subscriptions/'),'no Agent or unrelated API calls');assert.ok(!options?.method||options.method==='GET');reads++;return readAnswer([],0,false,view);};
   const f=nativeViewFixture(api,undefined,n=>new Uint8Array(n).fill(++random),{storage,peopleFileStore:store});
   const waitPost=async count=>{while(posts.length<count)await new Promise(resolve=>waiters.push(resolve));};
