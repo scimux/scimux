@@ -448,6 +448,14 @@ test('V3: a subscription without first_seen is older than a dated one, in either
 });
 
 // G6 C1: the status line of a hub card.
+// D3 (G9a, review-G8 Q3): a direct chat whose peer needs to update says so in its
+// status line; an ended chat stays "Ended".
+test('D3: hubStatusText says "needs to update" for a direct chat whose peer is not capable', () => {
+  const section = { serverName: 'lab' };
+  assert.equal(hubStatusText(section, { kind: 'direct', ended: false, memberCount: 2, usage: roomUsage(), needsUpdate: true }), 'Direct chat · needs to update');
+  assert.equal(hubStatusText(section, { kind: 'direct', ended: true, memberCount: 2, usage: roomUsage(), needsUpdate: true }), 'Ended');
+});
+
 test('C1: hubStatusText says what an entry is, with the limit words when high or full', () => {
   const section = { serverName: 'lab' };
   assert.equal(hubStatusText(section, { kind: 'direct', ended: false, memberCount: 2, usage: roomUsage() }), 'Direct chat');

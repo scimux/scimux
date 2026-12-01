@@ -269,6 +269,28 @@ test('C1: a person card shows the person, "Direct chat" and the person icon titl
   assert.match(card, /<span class="agent-logo" title="Direct chat">/);
 });
 
+// D3 (G9a, review-G8 Q3): a person card with a direct chat carries the same
+// hint as the open button: in its status line and in the open button's aria text.
+test('D3: a person card whose peer is not capable says "needs to update" in its status and aria', () => {
+  const chenLive = base({ chat: 'chat-chen-live', generation: 'g6', title: '', kind: 'direct', peer: { seat: CHEN, name: 'Chen' }, members: [{ seat: ADA, access: 'write' }, { seat: CHEN, access: 'write' }] });
+  const notCapable = [{ ...directory[0], capable_seats: [ADA, BEN] }];
+  const f = cardsFixture({ views: [generalSub, chenLive], dirInput: notCapable });
+  f.feature.render();
+  const card = cardOf(f.html(), sharedActivityId(chenLive));
+  assert.match(card, /<div class="status">Direct chat · needs to update<\/div>/);
+  assert.match(card, /aria-label="open Chen, needs to update"/);
+});
+
+test('D3: a person card whose peer is capable keeps "Direct chat" and no hint', () => {
+  const chenLive = base({ chat: 'chat-chen-live', generation: 'g6', title: '', kind: 'direct', peer: { seat: CHEN, name: 'Chen' }, members: [{ seat: ADA, access: 'write' }, { seat: CHEN, access: 'write' }] });
+  const capable = [{ ...directory[0], capable_seats: [ADA, BEN, CHEN] }];
+  const f = cardsFixture({ views: [generalSub, chenLive], dirInput: capable });
+  f.feature.render();
+  const card = cardOf(f.html(), sharedActivityId(chenLive));
+  assert.match(card, /<div class="status">Direct chat<\/div>/);
+  assert.match(card, /aria-label="open Chen"/);
+});
+
 test('C1: a group card shows its title, "Group · N members" and the group icon title', () => {
   const f = cardsFixture({ views: [generalSub, seminarSub] });
   f.feature.render();
