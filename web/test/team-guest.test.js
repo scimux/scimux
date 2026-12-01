@@ -566,7 +566,7 @@ test("native reader teardown drops pending data and removes native listeners", a
   const held = deferred();
   const f = nativeViewFixture(async path => path === "/api/team/subscriptions" ? list([base]) : held.promise);
   f.feature.tick(); await f.feature.settled(); f.open();
-  assert.deepEqual([...f.get("msgs").listeners.keys()].sort(), ["click", "keydown", "pointerdown", "pointermove"]);
+  assert.deepEqual([...f.get("msgs").listeners.keys()].sort(), ["click", "input", "keydown", "pointerdown", "pointermove"], "the editor adds the one input listener the bubbles delegate to");
   assert.equal(f.get("guestmore").listeners.size, 1);
   assert.equal(f.get("guestremove").listeners.size, 1);
   f.feature.destroy();
@@ -5772,7 +5772,7 @@ function editHarness({ owner = false, entries = [editOwn(1)], over = {}, extra =
   const cursor = path => Number(new URL(path, "http://scimux").searchParams.get("after"));
   const commentsApi = path => Promise.resolve({entries:model.entries.filter(e => e.seq > cursor(path) && e.seq <= model.visible), names:{}, last:model.visible, next:model.visible, more:false,
     edits:model.edits.filter(e => e.seq > cursor(path) && e.seq <= model.visible)});
-  const reactionsApi = path => Promise.resolve({copy_instance:EDIT_COPY, events:model.reactions.filter(e => e.seq > cursor(path) && e.seq <= model.visible), last:model.visible, next:model.visible, more:false});
+  const reactionsApi = path => Promise.resolve({copy_instance:v.people_copy_instance, events:model.reactions.filter(e => e.seq > cursor(path) && e.seq <= model.visible), last:model.visible, next:model.visible, more:false});
   const stubs = entries.map(entry => editStub(entry, guestKey(v)));
   const f = nativeViewFixture(api, commentsApi, n => Uint8Array.from({length:n}, (_, i) => (++counter + i) & 255), {
     reactionTurns:stubs.map(stub => stub.turn), reactionsApi, selectedNode:() => node, selectedUID:() => "c",
@@ -6070,6 +6070,7 @@ editTest("Retry resends the exact same key and body, and Discard drops the edit 
   editActClick(retry, 0, "save");
   await retry.f.feature.settled();
   editActClick(retry, 0, "retry", false);
+  await instantFlush();
   await retry.f.feature.settled();
   assert.equal(retry.model.posts.length, 2);
   assert.equal(retry.model.posts[1].path, retry.model.posts[0].path);
@@ -6162,7 +6163,7 @@ editTest("switching chats discards the editor and its draft without a write, and
   await editOpen(h);
   editType(h, 0, "draft v2");
   const writes = s.writes.body.length;
-  if (owner) h.setNode("n2");
+  if (owner) { h.setNode("n2"); h.f.setTime(20000); }
   else h.f.navigate("local");
   h.f.feature.tick();
   await h.f.feature.settled();
@@ -6184,5 +6185,104 @@ test("the editor is sized for the bubble, its controls keep 44 px targets, and n
   const rules = css.split("}").filter(rule => /message-edit|edit-act|edit-primary|edited-label/.test(rule));
   assert.ok(rules.length >= 4);
   for (const rule of rules) assert.doesNotMatch(rule, /transition|animation/);
-  for (const rule of rules) assert.doesNotMatch(rule, /font-size:\s*\d+px/, "text sizes scale with Dynamic Type");
+  /* The label keeps its established 12 px style from the rendering gate; the editor and its controls must scale with Dynamic Type. */
+  for (const rule of rules.filter(rule => !/edited-label/.test(rule))) assert.doesNotMatch(rule, /font-size:\s*\d+px/, "text sizes scale with Dynamic Type");
+});
+
+editTest("a file-only message with an empty caption opens an editor that can add text", async owner => {
+  const h = editHarness({owner, entries:[editOwn(1, {text:"", attachments:[EDIT_FILE]})]});
+  await editStart(h);
+  const s = h.stubs[0];
+  await editOpen(h);
+  assert.equal(s.turn.dataset.editing, "");
+  editType(h, 0, "a caption");
+  assert.equal(s.save.disabled, false);
+  h.f.feature.destroy();
+});
+
+editTest("an Edit button that was offered before the chance ended opens nothing once it has ended", async owner => {
+  const h = editHarness({owner});
+  await editStart(h);
+  const s = h.stubs[0];
+  editRow(h);
+  assert.match(s.writes.rows.at(-1), /data-gact="edit"/, "the row offered edit while the share was live");
+  Object.assign(h.v, {state:"ended"});
+  h.f.setTime(10000);
+  h.f.feature.tick();
+  await h.f.feature.settled();
+  const bodies = s.writes.body.length;
+  editAction(h, "edit");
+  assert.equal(s.turn.dataset.editing, undefined, "no editor opens");
+  assert.equal(s.writes.body.length, bodies);
+  h.f.feature.destroy();
+});
+
+editTest("a save that fails after the view is torn down announces nothing", async owner => {
+  const h = editHarness({owner});
+  h.model.failures.push({error:editRejected(403, "read_only")});
+  await editStart(h);
+  await editOpen(h);
+  editType(h, 0, "draft v2");
+  editActClick(h, 0, "save");
+  h.f.feature.destroy();
+  await h.f.feature.settled();
+  assert.equal(editNote(h), "", "the refusal belongs to a view that is gone");
+});
+
+editTest("a second Discard of the same uncertain edit does nothing", async owner => {
+  const h = editHarness({owner});
+  h.model.failures.push({error:editDropped()});
+  await editStart(h);
+  await editOpen(h);
+  editType(h, 0, "draft v2");
+  editActClick(h, 0, "save");
+  await h.f.feature.settled();
+  editActClick(h, 0, "discard", false);
+  editActClick(h, 0, "discard", false);
+  assert.equal(h.model.posts.length, 1);
+  h.f.feature.destroy();
+});
+
+editTest("input outside the open editor, or from another field, leaves Save alone", async owner => {
+  const h = editHarness({owner, entries:[editOwn(1), editOwn(2, {text:"other"})]});
+  await editStart(h);
+  const s = h.stubs[0];
+  const other = {value:"typed in another field"};
+  h.f.get("msgs").listeners.get("input")({target:other});
+  await editOpen(h);
+  editType(h, 0, "draft v1");
+  assert.equal(s.save.disabled, true);
+  other.value = "changed elsewhere";
+  h.f.get("msgs").listeners.get("input")({target:other});
+  assert.equal(s.save.disabled, true, "only the editor's own field decides Save");
+  h.f.feature.destroy();
+});
+
+editTest("losing the chance while the draft has focus keeps the focus in the redrawn draft", async owner => {
+  const h = editHarness({owner});
+  await editStart(h);
+  const s = h.stubs[0];
+  await editOpen(h);
+  editType(h, 0, "draft v2");
+  h.f.doc.activeElement = s.field;
+  Object.assign(h.v, {state:"ended"});
+  h.f.setTime(10000);
+  h.f.feature.tick();
+  await h.f.feature.settled();
+  assert.match(s.writes.body.at(-1), /message-edit-reason/);
+  assert.equal(s.field.focused, 2, "the redrawn field is focused again");
+  h.f.feature.destroy();
+});
+
+editTest("a click in the field edits the text and never opens the bubble's action row", async owner => {
+  const h = editHarness({owner});
+  await editStart(h);
+  const s = h.stubs[0];
+  await editOpen(h);
+  const rows = s.writes.rows.length;
+  h.f.click("msgs", {closest: sel => sel === ".message-editor" ? s.field : sel === "[data-cseq]" || sel === "[data-seq], [data-cseq]" ? s.turn : sel === ".bubble" ? s.bubble : null});
+  assert.equal(s.writes.rows.length, rows, "no action row is written");
+  assert.equal(s.turn.nextElementSibling, null);
+  assert.equal(s.turn.dataset.editing, "", "the editor stays open");
+  h.f.feature.destroy();
 });

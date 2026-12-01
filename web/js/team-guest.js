@@ -8,7 +8,9 @@ import { peoplePendingStorageKey, parsePeoplePendingSnapshot } from "./people-lo
 import { attachmentTileHTML, attachmentUnavailableHTML } from "./attachment-tile.js";
 import { activateBubbleKey, routeBubbleClick, renderBubbleTurn, renderActionRow, createBubbleActionController, dispatchBubbleAction } from "./menu.js";
 import { REACTIONS, reactionEligible, reactionControlHTML, reactionChipsHTML, replayReactionEvents, acceptedReactionEvents, projectReactionIntent, reactionParticipants, createReactionInteraction } from "./reactions.js";
-import { currentEdits, settledEditKeys, projectEditIntent, editedLabelHTML } from "./message-edits.js";
+import { currentEdits, settledEditKeys, projectEditIntent, editedLabelHTML, editEligible, editorHTML, editActionHTML, saveState, newEditKey, definiteEditRefusal, editRefusalText } from "./message-edits.js";
+import { shouldSendOnEnter } from "./composer.js";
+import { focusAtEnd } from "./caret.js";
 
 const LIST = "/api/team/subscriptions";
 
@@ -236,7 +238,7 @@ export function guestGroups(subs, servers, people = {}) {
   return result.filter(group => group.items.length || group.lanes.some(lane => lane.items.length));
 }
 
-export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes, uiMutate, bookmarks, openSendTo, toast, retainPeople, assetURL = path => path, people = () => ({}), localNodes = () => [], panel, bubbleController = createBubbleActionController(), storage = null, peopleFileStore = null, selectedNode, selectedUID, localAgentAvailable, confirmRemove, classificationTimeoutMs = 8000 }) {
+export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes, uiMutate, bookmarks, openSendTo, toast, retainPeople, assetURL = path => path, people = () => ({}), localNodes = () => [], panel, bubbleController = createBubbleActionController(), storage = null, peopleFileStore = null, selectedNode, selectedUID, localAgentAvailable, confirmRemove, classificationTimeoutMs = 8000, isPhoneTouch = () => false }) {
   let off = false;
   let destroyed = false;
   let answer = { subscriptions: [], servers: [], truncated: false };
@@ -248,6 +250,8 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
   let bound = false;
   let removeBubbleListeners = null;
   let removeReactionListeners = null;
+  /* The one open People-message editor, of any copy. Its draft lives only here and in its field. */
+  let editor = null;
   let open = null;
   let owner = null;
   const ownerCopies = new Map();
@@ -356,6 +360,7 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
      A turn whose editor is open is left exactly as it is. */
   function syncDecorations(current) {
     settleReactionOperations(current);
+    settleEditOperations(current);
     const summaries = reactionDisplay(current);
     const edits = editDisplay(current);
     for (const turn of doc.querySelectorAll("#msgs [data-cseq]")) {
@@ -380,7 +385,152 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
         turn.querySelector(".bubble")?.insertAdjacentHTML("beforeend", reactionControlHTML({target:entry.seq, key:current.key, copyInstance:current.reactionCopyInstance}));
       }
     }
+    syncEditor(current);
     reactionUI.sync();
+  }
+  /* An own People message the viewer may edit now, under the same rule as the row action. The copy instance must be
+     the 32-hex value the edits route is fenced by. */
+  function editableEntry(current, entry) {
+    const attachments = sharedAttachmentDescriptors(entry);
+    return /^[0-9a-f]{32}$/.test(current.reactionCopyInstance || "") && editEligible({shared:true, type:"people-comment", mine:entry.mine,
+      access:current.view.access, state:current.view.state, online:reactionOnline(current.view), text:entry.text || "", attachments});
+  }
+  /* A pending edit leaves the pending set only when a read carries its own key; the viewer hears that once. */
+  function settleEditOperations(current) {
+    if (current.editPending.size === 0) return;
+    const pending = [...current.editPending.values()];
+    const settled = settledEditKeys(pending, current.editEvents, reactionComments(current));
+    const confirmed = pending.filter(item => settled.has(item.key));
+    for (const item of confirmed) current.editPending.delete(item.key);
+    if (confirmed.length) $("guestnote").textContent = "Message edited.";
+  }
+  /* The row's edit action: the row closes, any other editor is cancelled first, and the field starts with the text the
+     bubble shows. The field is focused, and the bubble keeps its own text until the editor ends. */
+  function openEditor(current) {
+    const row = current.row;
+    /* The row's flag was set when it opened; a poll may have ended the chance since, so the rule is checked again. */
+    if (!editableEntry(current, row.entry)) return;
+    cancelEditor();
+    const turn = row.turn, entry = row.entry;
+    const original = displayedEntry(current, entry).text || "";
+    bubbleController.clear();
+    const body = turn.querySelector("[data-edit-body]");
+    const files = sharedAttachmentDescriptors(entry);
+    editor = {copy:current, seq:entry.seq, turn, body, bodyHTML:body.innerHTML, original, files:Boolean(files?.length), reason:""};
+    turn.dataset.editing = "";
+    body.innerHTML = editorHTML({text:original, disabled:true});
+    focusAtEnd(turn.querySelector("[data-edit-field]"));
+  }
+  /* Ends the editor and gives the bubble back its text through the same walker every poll uses. */
+  function endEditor() {
+    const done = editor;
+    editor = null;
+    delete done.turn.dataset.editing;
+    done.body.innerHTML = done.bodyHTML;
+    syncDecorations(done.copy);
+    return done;
+  }
+  function cancelEditor() {
+    if (!editor) return;
+    endEditor().turn.querySelector(".bubble").focus();
+  }
+  /* Save is ignored while it is disabled. The edit is pending at once, the editor closes, and only a read settles it. */
+  function saveEditor() {
+    if (!editor) return;
+    const draft = editor.turn.querySelector("[data-edit-field]").value;
+    if (saveState(editor.original, draft, editor.reason, editor.files).disabled) return;
+    const current = editor.copy, target = editor.seq;
+    const hex = newEditKey(bytes => bytes.set(randomBytes(bytes.length)));
+    const item = {target, text:draft, key:"e/" + hex, state:"saving", body:JSON.stringify({target, text:draft, key:hex})};
+    current.editPending.set(item.key, item);
+    endEditor();
+    sendEdit(current, item);
+  }
+  /* One POST of an edit. Retry sends the same key and body again. A definite refusal drops the edit; anything else
+     may have been stored, so it stays uncertain until a read or a retry settles it. */
+  async function sendEdit(current, item) {
+    item.state = "saving";
+    syncDecorations(current);
+    const live = () => !destroyed && (open === current || ownerCopies.get(current.key) === current) && current.editPending.get(item.key) === item;
+    try {
+      await api(LIST + "/" + current.key + "/edits?copy_instance=" + encodeURIComponent(current.reactionCopyInstance), {method:"POST", body:item.body});
+    } catch (error) {
+      if (!live()) return;
+      let code = "";
+      try { code = JSON.parse(error.message).error; } catch {}
+      if (definiteEditRefusal(error.status)) {
+        current.editPending.delete(item.key);
+        syncDecorations(current);
+        $("guestnote").textContent = "Edit not saved: " + editRefusalText(code);
+        return;
+      }
+      item.state = "uncertain";
+      syncDecorations(current);
+      return;
+    }
+    if (live()) requestReactionRefresh(current);
+  }
+  /* Retry and Discard on an uncertain edit's label. */
+  function uncertainEditAction(act, kind) {
+    const turn = act.closest("[data-cseq]");
+    const copy = open && open.key === turn.dataset.gkey ? open : ownerCopies.get(turn.dataset.gkey);
+    const item = [...copy.editPending.values()].find(pending => pending.state === "uncertain" && pending.target === Number(turn.dataset.cseq));
+    if (!item) return;
+    if (kind === "retry") { sendEdit(copy, item); return; }
+    copy.editPending.delete(item.key);
+    syncDecorations(copy);
+  }
+  /* Keys typed in the open editor belong to it: Escape cancels, a send key saves, and any other key is the field's own
+     (a newline). A key the editor takes never reaches the bubble, which would otherwise open its action row. */
+  function editorKeydown(event) {
+    if (!editor || !event.target.closest(".message-editor")) return false;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      cancelEditor();
+      return true;
+    }
+    if (shouldSendOnEnter({key:event.key, shiftKey:event.shiftKey, altKey:event.altKey, metaKey:event.metaKey, ctrlKey:event.ctrlKey, isPhoneTouch:isPhoneTouch()})) {
+      event.preventDefault();
+      saveEditor();
+    }
+    return true;
+  }
+  /* The editor's own buttons and a failed edit's Retry and Discard. A click on any of them is never a bubble click. */
+  function editClick(event) {
+    if (!event.target.closest) return false;
+    const act = event.target.closest("[data-edit-act]");
+    /* A click in the field itself is the editor's, not the bubble's: it must not toggle the action row. */
+    if (!act) return Boolean(event.target.closest(".message-editor"));
+    const kind = act.dataset.editAct;
+    if (kind === "cancel") cancelEditor();
+    else if (kind === "save") saveEditor();
+    else uncertainEditAction(act, kind);
+    return true;
+  }
+  /* Save follows the field as the reader types. Input in any other field of the chat is not this editor's business. */
+  function editInput(event) {
+    if (!editor || event.target !== editor.turn.querySelector("[data-edit-field]")) return;
+    const state = saveState(editor.original, event.target.value, editor.reason, editor.files);
+    editor.turn.querySelector('[data-edit-act="save"]').disabled = state.disabled;
+  }
+  /* An open editor follows its own message. When the message can no longer be edited, Save is disabled with the reason and
+     the draft stays. The editor is redrawn only when the reason changes, and the draft is carried over. */
+  function syncEditor(current) {
+    if (!editor || editor.copy !== current) return;
+    const reason = editableEntry(current, current.entries.get("comments/" + editor.seq)) ? "" : "This chat can no longer be edited.";
+    if (reason === editor.reason) return;
+    editor.reason = reason;
+    const field = editor.turn.querySelector("[data-edit-field]");
+    const draft = field.value;
+    const focused = doc.activeElement === field;
+    const state = saveState(editor.original, draft, reason, editor.files);
+    editor.body.innerHTML = editorHTML({text:draft, reason:state.reason, disabled:state.disabled});
+    if (focused) focusAtEnd(editor.turn.querySelector("[data-edit-field]"));
+  }
+  /* A copy that is left or dropped takes its editor and draft with it, silently. */
+  function dropEditor(copy) {
+    if (editor && editor.copy === copy) editor = null;
   }
   /* Remembers each record once by sequence number; reactions and edits share this memory. */
   function rememberEvents(list, events) {
@@ -434,6 +584,7 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
   }
 
   function retireReactionInteraction(current) {
+    dropEditor(current);
     current.reactionRetired = true;
     current.reactionCopyInstance = "";
     current.reactionEvents = [];
@@ -830,6 +981,7 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
   }
   function openView(view) {
     reactionUI.close();
+    editor = null;
     readGeneration++;
     const key = guestKey(view);
   open = { key, view, visit:bubbleController.captureVisit(), next: 0, cnext: 0, rnext:0, reactionCopyInstance:view.people_copy_instance || "", reactionEvents:[], reactionPending:new Map(), editEvents:[], editPending:new Map(), first: true, seenAtOpen: view.seen_mirror, commentsAtOpen: view.seen_comments, seen: view.seen_mirror, commentsSeen: view.seen_comments, names: {}, entries: new Map(), markerHTML:new Map(), row: null, lastRead: 0, busy: false, failed: false, empty: false, removing: false, removeNote: false };
@@ -843,6 +995,7 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
   }
   function close() {
     for (const cancel of retentionCancels) cancel();
+    editor = null;
     if (bubbleController.current()?.kind === "shared") bubbleController.clear();
     open = null;
     readGeneration++;
@@ -1117,6 +1270,7 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
     answer.subscriptions = answer.subscriptions.filter(view => !gone.has(guestKey(view)));
     invalidateCards();
     if (open !== current) return;
+    dropEditor(current);
     open = null;
     reactionUI.close();
     readGeneration++;
@@ -1145,6 +1299,7 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
   }
   function actionView() { return open || (actionOwner && ownerCurrent(actionOwner) ? actionOwner : owner); }
   function sharedClick(event) {
+    if (editClick(event)) return;
     if (!open && event.target.closest) {
       const turn = event.target.closest("[data-cseq]");
       if (turn?.dataset.gkey) {
@@ -1190,14 +1345,16 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
     }});
     if (!selected) return;
     turn.classList?.add("bubble-selected");
-    renderActionRow({doc, turn, html:actionButtons(capture), shared:true});
-    current.row = { turn, capture, entry, renaming: false };
+    const editable = editableEntry(current, entry);
+    renderActionRow({doc, turn, html:actionButtons(capture, editable), shared:true});
+    current.row = { turn, capture, entry, renaming: false, editable };
   }
-  function actionButtons(capture) {
+  function actionButtons(capture, editable = false) {
     let buttons = panel.bubbleActions({time:capture.turnTime}, {
       shared:true, iconBranch:panel.branchIcon || "", iconInto:panel.promptIcon || "", iconCopy:panel.copyIcon || "",
       prompt:!!(actionView() && !open && canPreparePrompt(capture.team)),
     });
+    if (editable) buttons += editActionHTML({icon:panel.penIcon || ""});
     if (capture.role === "person") buttons += '<button data-gact="more" aria-label="more actions">' + (panel.moreIcon || "") + '</button>';
     return buttons;
   }
@@ -1208,7 +1365,7 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
     if (!current.row.renaming) return;
     const row = current.row.turn.nextElementSibling;
     current.row.renaming = false;
-    row.innerHTML = actionButtons(current.row.capture);
+    row.innerHTML = actionButtons(current.row.capture, current.row.editable);
     row.querySelector('[data-gact="more"]').focus();
   }
   function editPerson() {
@@ -1240,7 +1397,8 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
     if (!current.row) return;
     bubbleController.cancelAction();
     const capture = current.row.capture;
-    const attachmentFeedback = {attachmentNotice:() => toast?.("This action uses the text; attached files are not included."), unsupported:() => toast?.("This action does not support files without text.")};
+    if (action === "edit") { openEditor(current); return; }
+    const attachmentFeedback ={attachmentNotice:() => toast?.("This action uses the text; attached files are not included."), unsupported:() => toast?.("This action does not support files without text.")};
     if (action === "fork") { dispatchBubbleAction("fork", capture, {...attachmentFeedback, fork:panel.fork ? text => panel.fork({...capture,text}) : null}); return; }
     if (action === "desc") {
       dispatchBubbleAction("desc",capture,{...attachmentFeedback,controller:bubbleController,choose:panel.chooseDescription,nodes:localNodes,
@@ -1314,6 +1472,7 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
     answer.subscriptions = answer.subscriptions.filter(view => guestKey(view) !== current.key);
     invalidateCards();
     if (open !== current) return;
+    dropEditor(current);
     open = null;
     reactionUI.close();
     readGeneration++;
@@ -1321,6 +1480,7 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
     panel.removed();
   }
   function panelKeydown(event) {
+    if (editorKeydown(event)) return;
     if (event.key === "Escape" && event.target?.dataset?.grename === undefined) return;
     keydown(event);
   }
@@ -1329,6 +1489,7 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
     bound = true;
     $("guestmore").addEventListener("click", more);
     removeBubbleListeners = bubbleController.listen($("msgs"), {click:sharedClick, keydown:panelKeydown});
+    $("msgs").addEventListener("input", editInput);
     const messages = $("msgs");
     const reactionClick = event => reactionUI.handle(event);
     const reactionHover = event => reactionUI.hover(event);
@@ -1363,11 +1524,12 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
       $("guestmore").removeEventListener("click", more);
       removeBubbleListeners();
       removeBubbleListeners = null;
+      $("msgs").removeEventListener("input", editInput);
       removeReactionListeners?.();
       removeReactionListeners = null;
       $("guestremove").removeEventListener("click", removeClick);
     }
-    open = null; owner = null; ownerShare = null; ownerCopies.clear(); actionOwner = null;
+    open = null; owner = null; ownerShare = null; ownerCopies.clear(); actionOwner = null; editor = null;
     clearDisclosure();
     readGeneration++;
     bound = false;
@@ -1447,13 +1609,14 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
     const relevant = answer.subscriptions.filter(v => !!node && !!uid && v.access === "owner" && v.chat === uid);
     const keep = new Set(relevant.map(guestKey));
     let changed = false;
-    for (const [key, item] of ownerCopies) if (item.node !== node || !keep.has(key)) { ownerCopies.delete(key); changed = true; }
+    for (const [key, item] of ownerCopies) if (item.node !== node || !keep.has(key)) { ownerCopies.delete(key); dropEditor(item); changed = true; }
     let active = null;
     for (const view of relevant) {
       const key = guestKey(view);
       let current = ownerCopies.get(key);
       if (current && copyIdentity(current.view) !== copyIdentity(view)) {
         ownerCopies.delete(key);
+        dropEditor(current);
         current = null;
         changed = true;
       }

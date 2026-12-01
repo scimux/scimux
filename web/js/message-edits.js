@@ -110,3 +110,26 @@ export function newEditKey(random = bytes => globalThis.crypto.getRandomValues(b
   random(bytes);
   return Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
 }
+
+/* Only the statuses the relay answers for certain mean the edit was not stored. A dropped answer, a 502 or any other
+   5xx may have been stored, so the edit stays uncertain and is never replayed on its own. */
+const DEFINITE_EDIT_REFUSALS = new Set([400, 403, 404, 409, 413, 507]);
+export function definiteEditRefusal(status) {
+  return DEFINITE_EDIT_REFUSALS.has(status);
+}
+
+/* The reason shown after a definite refusal, in plain words. The Map keeps unknown codes, including prototype names, out. */
+const EDIT_REFUSAL_TEXT = new Map([
+  ["not_author", "only the author can edit this message"],
+  ["read_only", "this chat is read-only for you"],
+  ["not_active", "this chat has ended"],
+  ["copy_changed", "the chat changed; reopen it"],
+  ["copy_instance_required", "the chat changed; reopen it"],
+  ["not_found", "this message is no longer available"],
+  ["too_large", "the text is too long"],
+  ["server_full", "the server is full"],
+  ["bad_request", "the edit was refused"],
+]);
+export function editRefusalText(code) {
+  return EDIT_REFUSAL_TEXT.get(code) ?? "the server refused the edit";
+}
