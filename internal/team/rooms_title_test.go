@@ -53,3 +53,26 @@ func TestValidSeatIDIsThirtyTwoLowerHex(t *testing.T) {
 		}
 	}
 }
+
+// G4 fix-up V1: a direct chat's ID is derived from its two seats, so the seat
+// can resolve the peer of a chat that the server no longer lists (protocol §10).
+func TestDirectIDMatchesTheServerEncoding(t *testing.T) {
+	const ada = "11111111111111111111111111111111"
+	const ben = "22222222222222222222222222222222"
+	const chen = "33333333333333333333333333333333"
+	if got := DirectID(ada, ben); got != "de202864e38dd6b5" {
+		t.Fatalf("DirectID(ada, ben) = %q, want de202864e38dd6b5", got)
+	}
+	if DirectID(ben, ada) != DirectID(ada, ben) {
+		t.Fatal("the order of the seats does not matter")
+	}
+	if got := DirectID(ada, ada); got != "d3138bb9bc78df27" {
+		t.Fatalf("the chat with yourself = %q", got)
+	}
+	if got := DirectID(chen, ada); got != "d23c168c715a3e80" {
+		t.Fatalf("DirectID(chen, ada) = %q", got)
+	}
+	if got := DirectID(ada, ben); len(got) != 16 || got[0] != 'd' {
+		t.Fatalf("a direct chat ID is d plus fifteen hex digits: %q", got)
+	}
+}

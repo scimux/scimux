@@ -218,3 +218,8 @@ func ValidRoomChat(chat string) bool { return validHex(chat, 16) }
 // ValidSeatID reports whether a seat ID has the shape of a seat's: 32
 // lower-case hex digits.
 func ValidSeatID(seat string) bool { return validHex(seat, 32) }
+
+// DirectID is the chat ID of the direct chat between two seats: "d" and the
+// first 15 hex digits of SHA-256 of the two seat IDs, lower one first (protocol
+// §10). A chat with yourself uses one ID twice. G4 fix-up V1 red stub.
+func DirectID(a, b string) string { return "" }

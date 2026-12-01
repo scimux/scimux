@@ -271,12 +271,19 @@ type subView struct {
 	PeopleCopyInstance string              `json:"people_copy_instance,omitempty"`
 	Lane               *subLane            `json:"lane,omitempty"`
 	// Rooms only (G2): the room kind, members, usage and rename stamp.
-	Kind          string      `json:"kind,omitempty"`
-	Members       []subMember `json:"members,omitempty"`
-	Usage         *subUsage   `json:"usage,omitempty"`
-	RenamedBy     string      `json:"renamed_by,omitempty"`
-	RenamedByName string      `json:"renamed_by_name,omitempty"`
-	RenamedAt     string      `json:"renamed_at,omitempty"`
+	Kind          string       `json:"kind,omitempty"`
+	Peer          *subPeerView `json:"peer,omitempty"`
+	Members       []subMember  `json:"members,omitempty"`
+	Usage         *subUsage    `json:"usage,omitempty"`
+	RenamedBy     string       `json:"renamed_by,omitempty"`
+	RenamedByName string       `json:"renamed_by_name,omitempty"`
+	RenamedAt     string       `json:"renamed_at,omitempty"`
+}
+
+// subPeerView is the peer of a direct chat (G4 fix-up V1).
+type subPeerView struct {
+	Seat string `json:"seat"`
+	Name string `json:"name"`
 }
 
 type subMember struct {
