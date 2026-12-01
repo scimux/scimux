@@ -1093,7 +1093,8 @@ async function messageEdits(mode,s) {
     await edit.click();await turn.locator('[data-edit-field]').waitFor({timeout:10000});
     return {turn,rowOK};
   };
-  const go=async(page,id)=>{if(await page.locator('#chatback').isVisible())await page.locator('#chatback').click();await open(page,id);};
+  /* Opens a card from the list; a phone in a chat goes back first, unless the card is already on screen. */
+  const go=async(page,id)=>{if(!(await page.locator('[data-open="'+id+'"]').isVisible())&&await page.locator('#chatback').isVisible())await page.locator('#chatback').click();await open(page,id);};
   const EDIT_HINT="Earlier text stays in everyone's copy of this chat.";
 
   // A posts through the composer; the owner, on another chat, becomes unread (positive control for the unread check).
@@ -1183,7 +1184,7 @@ async function messageEdits(mode,s) {
   await go(owner,ownNode.id);
   await until(async()=>(await ownerSub())?.unread===false,30000,'owner reads the chat before the edit-only change');
   await go(owner,elsewhere.id);
-  if(mode==='phone'&&await owner.locator('#chatback').isVisible())await owner.locator('#chatback').click();
+  if(!(await owner.locator('#card-'+ownNode.id).isVisible())&&await owner.locator('#chatback').isVisible())await owner.locator('#chatback').click();
   const peerEdited='Peer note edited '+mode;
   const pe=await openEditor(peer,peerSeq);
   await pe.turn.locator('[data-edit-field]').fill(peerEdited);
