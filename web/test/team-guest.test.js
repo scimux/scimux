@@ -6085,3 +6085,25 @@ test('G6: a sheet answer with no readable code, or an unreachable server, says s
   assert.equal(f.get('roomsheetnote').textContent, 'The server could not be reached. Try again later.');
   assert.equal(f.counts.closes, 0);
 });
+
+// G6: a sheet answer that fails after the sheet was cancelled is dropped.
+test('G6: a sheet error that arrives after the sheet was cancelled is dropped', async () => {
+  const v = roomView({});
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const api = async (path, opts) => {
+    if (path === '/api/team/subscriptions') return roomAnswer([v]);
+    if (opts && opts.method === 'PUT') { await gate; throw Object.assign(new Error('{"error":"title_taken"}'), { status: 409 }); }
+  };
+  const f = roomFixture(api);
+  await openRoom(f, v);
+  click(f, 'roomrename');
+  f.get('roomsheettitle').value = 'Other';
+  f.feature.roomSheetInput();
+  click(f, 'roomsheetprimary');
+  click(f, 'roomsheetcancel');
+  release();
+  await f.feature.settled();
+  assert.equal(f.get('roomsheetnote').textContent, '');
+  assert.equal(f.counts.closes, 1, 'only the cancel closed the sheet');
+});
