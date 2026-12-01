@@ -465,7 +465,7 @@ export function createCardsFeature(deps){
       const status = n.hubStatus || (view.state === "ended" ? "Sharing ended" : view.access === "write" ? "Can comment" : "Can view");
       const indent = n.laneIndent ? " lane-indent" : "";
       return `<div class="card shared-card ${selected ? "selected" : ""} ${g("actionCard", "") === n.id ? "actions-open" : ""}${indent}" ${g("cardTab", "current") === "pinned" ? 'draggable="true"' : ""} id="card-${escape(n.id)}">
-        <span class="stripe"${laneBackground(n.laneColor)}></span><button class="go" data-open="${escape(n.id)}" aria-label="open ${escape(title)}"></button>
+        <span class="stripe"${laneBackground(n.laneColor)}></span><button class="go" data-open="${escape(n.id)}" aria-label="open ${escape(title)}${n.hubUpdate ? ", needs to update" : ""}"></button>
         <div class="row1"><span class="agent-logo" title="${n.hubKind === "direct" ? "Direct chat" : n.hubKind ? "Group" : "Shared activity"}">${(n.hubKind === "direct" ? icons.ICON_PERSON : icons.ICON_USERS) || ""}</span><span class="title">${escape(title)}</span>${pinned ? `<span class="pinflag" aria-label="pinned">${icons.ICON_PIN || ""}</span>` : ""}${view.unread ? '<span class="activity-unread" aria-label="unread"></span>' : view.unreadUnknown ? '<span title="Unread status unavailable" aria-label="Unread status unavailable">?</span>' : ""}</div>
         <div class="status">${escape(status)}</div><div class="actions roundactions"><button class="pin" data-pin-action="${escape(n.id)}" aria-label="${pinned ? "unpin" : "pin"}">${pinned ? (icons.ICON_UNPIN || "") : (icons.ICON_PIN || "")}</button></div></div>`;
     }
@@ -649,7 +649,7 @@ export function createCardsFeature(deps){
     for (const entry of [...section.rooms, ...section.people]) {
       if (entry.activityId) {
         const view = sharedViews().find(item => sharedActivityId(item) === entry.activityId);
-        if (view) out += cardHTML({ id: entry.activityId, shared: view, hubKind: entry.kind, hubLabel: entry.label, hubStatus: hubStatusText(section, entry) });
+        if (view) out += cardHTML({ id: entry.activityId, shared: view, hubKind: entry.kind, hubLabel: entry.label, hubStatus: hubStatusText(section, entry), hubUpdate: entry.needsUpdate });
       } else {
         out += hubEntryHTML(entry, { icons });
       }

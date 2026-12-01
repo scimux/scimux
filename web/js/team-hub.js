@@ -177,7 +177,7 @@ export function hubEntryHTML(entry, options = {}) {
 export function hubStatusText(section, entry) {
   let text;
   if (entry.ended) text = "Ended";
-  else if (entry.kind === "direct") text = "Direct chat";
+  else if (entry.kind === "direct") text = "Direct chat" + (entry.needsUpdate ? " · needs to update" : "");
   else if (entry.kind === "general") text = "Everyone on " + section.serverName;
   else text = "Group · " + membersText(entry.memberCount);
   if (entry.usage && entry.usage.level === "high") text += " · " + entry.usage.percent + " % full";
