@@ -330,6 +330,10 @@ func (h *teamHandler) appendPeopleAnnotation(w http.ResponseWriter, r *http.Requ
 		writeTeamError(w, http.StatusBadGateway, "refused")
 	case errors.Is(err, team.ErrUnreachable):
 		writeTeamError(w, http.StatusBadGateway, "offline")
+	case errors.Is(err, team.ErrQuota):
+		writeTeamError(w, http.StatusInsufficientStorage, "server_full")
+	case errors.Is(err, team.ErrTooLarge):
+		writeTeamError(w, http.StatusRequestEntityTooLarge, "too_large")
 	default:
 		writeTeamError(w, http.StatusBadGateway, "changed")
 	}
