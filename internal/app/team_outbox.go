@@ -57,6 +57,9 @@ type shareOutbox struct {
 	readLogAt func(path string, offset int64) ([]byte, error)
 	// statLog is the size and identity check for a session log. Nil uses os.Stat.
 	statLog func(path string) (os.FileInfo, error)
+	// readHead reads up to n bytes from the start of a session log, to check
+	// that a log with the same identity still begins as it did. Nil reads the file.
+	readHead func(path string, n int) ([]byte, error)
 	// files is the process lock for team-shares.json, shared with the routes.
 	// A test that builds an outbox alone leaves it nil.
 	files    *sync.Mutex
@@ -91,6 +94,7 @@ type logLook struct {
 	agent     string
 	info      os.FileInfo
 	haveInfo  bool
+	head      []byte
 }
 
 // logScan is one parse of a session log, kept until remember stores it.
@@ -100,6 +104,7 @@ type logScan struct {
 	segment int
 	agent   string
 	info    os.FileInfo
+	head    []byte
 }
 
 type mirrorStart struct {
@@ -644,6 +649,7 @@ func (o *shareOutbox) remember(share team.Share, size int64, done bool) {
 		look.agent = scan.agent
 		look.info = scan.info
 		look.haveInfo = true
+		look.head = scan.head
 	} else {
 		look.offset = prev.offset
 		look.records = prev.records
@@ -651,6 +657,7 @@ func (o *shareOutbox) remember(share team.Share, size int64, done bool) {
 		look.agent = prev.agent
 		look.info = prev.info
 		look.haveInfo = prev.haveInfo
+		look.head = prev.head
 	}
 	o.looks[share.UID] = look
 }
@@ -697,7 +704,13 @@ func (o *shareOutbox) grownLog(share team.Share, path string) (events []sessionl
 	// saved. Read the whole log again so the record numbers stay the ones
 	// ReadEvents uses. A record that sends nothing, such as a tool record,
 	// does not move that next, and the following tick still reads the tail.
-	if can && share.StartSent == prev.startSent && share.Next == prev.next {
+	// A file can keep its identity while its content is replaced: rewritten
+	// in place, or created on a filesystem that reuses a freed inode number.
+	// Its tail is read only if it still begins as it did at the last full read,
+	// whose header names the chat. Otherwise it is read from the start, where
+	// the identity check stops a share whose log is another chat's.
+	head := prev.head
+	if can && share.StartSent == prev.startSent && share.Next == prev.next && o.sameHead(path, prev.head) {
 		start = prev.offset
 		base = prev.records
 		segment = prev.segment
@@ -709,6 +722,7 @@ func (o *shareOutbox) grownLog(share team.Share, path string) (events []sessionl
 	}
 	parsed, watermark, records, seg, ag := parseLogTail(bytes.NewReader(raw), base, segment, agent)
 	if start == 0 {
+		head = bytes.Clone(raw[:min(len(raw), logHeadBytes)])
 		if !logIdentityOK(parsed, share.UID) {
 			return nil, size, nil, 0, 0, "", true
 		}
@@ -721,8 +735,34 @@ func (o *shareOutbox) grownLog(share team.Share, path string) (events []sessionl
 		segment: seg,
 		agent:   ag,
 		info:    info,
+		head:    head,
 	})
 	return parsed, size, nil, base, segment, agent, false
+}
+
+// logHeadBytes bounds the start of a log kept to recognise it. It covers the
+// meta header that names the chat.
+const logHeadBytes = 4096
+
+// sameHead reports whether the log still begins with head. A read that
+// fails or comes up short is not proof, so the caller reads from the start.
+func (o *shareOutbox) sameHead(path string, head []byte) bool {
+	got, err := o.logHead(path, len(head))
+	return err == nil && bytes.Equal(got, head)
+}
+
+func (o *shareOutbox) logHead(path string, n int) ([]byte, error) {
+	if o.readHead != nil {
+		return o.readHead(path, n)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	buf := make([]byte, n)
+	got, err := io.ReadFull(f, buf)
+	return buf[:got], err
 }
 
 func (o *shareOutbox) statPath(path string) (os.FileInfo, error) {

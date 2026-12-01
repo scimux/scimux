@@ -957,6 +957,9 @@ func TestSubListReportsTruncatedAtTheCap(t *testing.T) {
 		seatsBody:    `{"seats":[]}`,
 	}
 	h, dir, _ := subSurface(t, script)
+	// The cap is about the subscription list. Establishing 4096 durable People
+	// copy identities is filesystem-bound and exceeded CI's package timeout.
+	asTeamHandler(t, h).peopleCapabilitiesReady = false
 	if err := team.SaveSubs(dir, subs); err != nil {
 		t.Fatal(err)
 	}

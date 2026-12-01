@@ -359,3 +359,26 @@ func TestPeopleCapabilityExposesDurableCopyInstance(t *testing.T) {
 		t.Fatal("old request staged bytes in the replacement copy")
 	}
 }
+
+func TestSubscriptionListUsesTheListedCopyInstance(t *testing.T) {
+	original := listSubscriptionCopyInstance
+	t.Cleanup(func() { listSubscriptionCopyInstance = original })
+	var asked []team.CopyID
+	listSubscriptionCopyInstance = func(dataDir string, id team.CopyID) (string, error) {
+		asked = append(asked, id)
+		return strings.Repeat("a", 32), nil
+	}
+	handler, _ := testTeamSurface(t, team.NewClient())
+	h := handler.(*teamHandler)
+	view := h.subscriptionView([]team.Subscription{baseSub()}, nil, false)
+	want := team.CopyID{Server: teamServerID, Owner: subOwner, Chat: subChat, Generation: subGen}
+	if len(asked) != 1 || asked[0] != want || view.Subscriptions[0].PeopleCopyInstance != strings.Repeat("a", 32) {
+		t.Fatalf("listing asked %v and exposed %q", asked, view.Subscriptions[0].PeopleCopyInstance)
+	}
+	asked = nil
+	h.peopleCapabilitiesReady = false
+	view = h.subscriptionView([]team.Subscription{baseSub()}, nil, false)
+	if len(asked) != 0 || view.Subscriptions[0].PeopleCopyInstance != "" {
+		t.Fatalf("listing without People capability asked %v", asked)
+	}
+}
