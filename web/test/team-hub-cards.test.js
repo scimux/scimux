@@ -29,7 +29,7 @@ const directory = [{
 }];
 const servers = [{ id: SRV, delivery: 'ok' }, { id: 'aaaa', delivery: 'ok' }];
 
-function cardsFixture({ views = [generalSub, seminarSub, benSub], dirInput = directory, tab = 'shared', storage: suppliedStorage, icons = ICONS, hubJoin, hubDirect, hubNew, pinned = [] } = {}) {
+function cardsFixture({ views = [generalSub, seminarSub, benSub], dirInput = directory, tab = 'shared', storage: suppliedStorage, icons = ICONS, hubJoin, hubDirect, hubNew, pinned = [], hubOverride } = {}) {
   const handlers = {};
   let sig = '';
   let writes = 0;
@@ -54,7 +54,7 @@ function cardsFixture({ views = [generalSub, seminarSub, benSub], dirInput = dir
     tabHTML: () => '<button data-tab="shared">Shared with me</button>',
     activities: () => views,
     groups: () => sharedActivityGroups(views, [], {}),
-    hub: () => hubSections(dir, views.filter(view => view.kind), servers, {}),
+    hub: () => (hubOverride ? hubOverride() : hubSections(dir, views.filter(view => view.kind), servers, {})),
     hubJoin: hubJoin || ((server, chat) => { calls.push(['hubJoin', server, chat]); return new Promise(() => {}); }),
     hubDirect: hubDirect || ((server, seat) => { calls.push(['hubDirect', server, seat]); }),
     hubNew: hubNew || (server => calls.push(['hubNew', server])),
@@ -321,4 +321,19 @@ test('C1: an ordinary shared card keeps its own title and status', () => {
   assert.match(card, /<span class="title">Ben chat<\/span>/);
   assert.match(card, /<div class="status">Can comment<\/div>/);
   assert.match(card, /<span class="agent-logo" title="Shared activity">/);
+});
+
+// G7 pin (the false arm of hubSectionHTML's `if (view)`): an entry whose
+// subscription the shared tab does not list renders no card, and the other
+// entries still render.
+test('G7 pin: an entry whose activity the shared tab does not list renders no card and no error', () => {
+  const sections = hubSections(directory, [seminarSub, generalSub], servers, {});
+  const seminar = sections[0].rooms.find(r => r.id === 'seminar-chat');
+  assert.ok(seminar && seminar.activityId, 'the seminar entry has a subscription');
+  seminar.activityId = 'team/not-listed';
+  const f = cardsFixture({ views: [generalSub], hubOverride: () => sections });
+  f.feature.render();
+  assert.equal(f.html().includes('not-listed'), false);
+  assert.equal(f.html().includes('seminar'), false, 'no card for the unlisted entry');
+  assert.match(f.html(), /general/);
 });

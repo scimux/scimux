@@ -479,3 +479,15 @@ test('G6b B5: the server (+) carries the Activities plus class', () => {
   const [, plus] = buttons(hubHeaderHTML({ key: 'server/' + SRV, server: SRV, serverName: 'lab', label: 'Server · lab', offline: false, unread: false, unreadUnknown: false, rooms: [], people: [] }, false, { icons: ICONS }));
   assert.match(plus.attrs, /class="plus hub-new"/);
 });
+
+// G7 pins (else-less if arms the branch gate cannot see): the false arm of
+// pickSubscription's live test. A live subscription listed first keeps its place
+// against a later ended one for the same room.
+test('G7 pin: a live subscription listed first stays chosen over a later ended one', () => {
+  const newLive = base({ chat: 'seminar-chat', generation: 'new', title: 'seminar', kind: 'group', state: 'live', first_seen: '2026-11-20T00:00:00Z' });
+  const oldEnded = base({ chat: 'seminar-chat', generation: 'old', title: 'seminar', kind: 'group', state: 'ended', first_seen: '2026-11-01T00:00:00Z' });
+  const [s] = hubSections([dirLab], [newLive, oldEnded], servers, {});
+  const seminar = s.rooms.find(r => r.id === 'seminar-chat');
+  assert.equal(seminar.activityId, sharedActivityId(newLive));
+  assert.equal(seminar.ended, false);
+});

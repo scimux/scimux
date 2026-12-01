@@ -6218,3 +6218,46 @@ test('G6b B4: Enter does nothing while the title is invalid', async () => {
   await f.feature.settled();
   assert.equal(makes, 0);
 });
+
+// G7 pins (else-less if arms the branch gate cannot see).
+// The false arm of the list's reset of roomFullByPost: a list that still shows the
+// room full keeps the composer closed, and a later list below full reopens it.
+test('G7 pin: a list that still shows the room full keeps the composer closed, and one below full reopens it', async () => {
+  const v = roomView({});
+  const full = { log_bytes: 100, log_max: 100, blob_bytes: 0, blob_max: 100, blobs: 0, blobs_max: 10 };
+  const ok = { log_bytes: 10, log_max: 100, blob_bytes: 0, blob_max: 100, blobs: 0, blobs_max: 10 };
+  let subs = [v];
+  const api = async (path, opts) => {
+    if (path === '/api/team/subscriptions') return roomAnswer(subs);
+    if (opts && opts.method === 'POST') throw Object.assign(new Error('{"error":"storage_full"}'), { status: 507 });
+  };
+  const f = roomFixture(api);
+  await openRoom(f, v);
+  await f.feature.sendPeople(guestKey(v), 'hello').catch(() => {});
+  assert.equal(f.feature.peopleContext().writable, false);
+  subs = [roomView({ usage: full })];
+  await f.feature.refresh();
+  await f.feature.settled();
+  assert.equal(f.feature.peopleContext().writable, false, 'still full: closed');
+  assert.match(f.get('gueststate').textContent, /This group is full/, 'the header is refreshed after the full list');
+  subs = [roomView({ usage: ok })];
+  await f.feature.refresh();
+  await f.feature.settled();
+  assert.equal(f.feature.peopleContext().writable, true, 'below full: reopened');
+});
+
+// The false arm of hubFailed's toast guard: with no toast callback a failed join
+// opens nothing and does not throw.
+test('G7 pin: a failed join with no toast callback opens nothing and does not throw', async () => {
+  const opened = [];
+  const api = async (path) => {
+    if (path === LIST_PATH) return hubAnswer([hubRoom({})], false);
+    throw Object.assign(new Error('{"error":"unreachable"}'), { status: 502 });
+  };
+  const f = hubFixture(api, { panel: { select(id) { opened.push(id); } } });
+  await f.feature.refresh();
+  await f.feature.settled();
+  await f.feature.tab.hubJoin(HUB_SRV, 'journal-chat');
+  await f.feature.settled();
+  assert.deepEqual(opened, []);
+});
