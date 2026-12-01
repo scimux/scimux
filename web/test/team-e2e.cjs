@@ -178,21 +178,41 @@ async function showCardList(page) {
 function cardOf(page,id) { return page.locator('.card:has([data-open="'+id+'"])'); }
 /* Card controls sit in an overlay that a user reveals: hover with a fine pointer,
    a swipe on touch. The helpers reveal it the same way, then return the control. */
-async function cardControl(page,card,selector) {
-  await showCardList(page);
-  await card.scrollIntoViewIfNeeded();
-  /* The list's slide-in and the scroll can still be moving: reveal only once the card's box holds
-     still, i.e. two reads about 100 ms apart are equal, polled up to 5 s. */
+/* The list's slide-in and the scroll can still be moving: reveal only once the card's box holds
+   still, i.e. two reads about 100 ms apart are equal, polled up to 5 s. */
+async function settleBox(card) {
   const same=(a,b)=>!!a&&!!b&&a.x===b.x&&a.y===b.y&&a.width===b.width&&a.height===b.height;
   for(let box=await card.boundingBox(),deadline=Date.now()+5000;;) {
     await delay(100);const next=await card.boundingBox();
     if(same(box,next)||Date.now()>=deadline)break;
     box=next;
   }
+}
+/* A clear leftward swipe starting well inside the card (not on the trailing .chev, which a tap
+   would hit). A short gesture can read as a tap on the full-size .go button and open the chat. */
+async function swipeCard(page,card) {
+  const box=await card.boundingBox(),cdp=await page.context().newCDPSession(page),y=box.y+box.height/2,x=box.x+box.width*0.8;
+  await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x,y}]});
+  for(let i=1;i<=6;i++){await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:x-20*i,y}]});await delay(16);}
+  await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+  await cdp.detach();
+}
+async function cardControl(page,card,selector) {
+  await showCardList(page);
+  await card.scrollIntoViewIfNeeded();
+  await settleBox(card);
   const control=card.locator(selector);
   if(!await control.isVisible()) {
     if(await page.evaluate(()=>matchMedia('(hover: hover) and (pointer: fine)').matches)) await card.hover();
-    else {const box=await card.boundingBox(),cdp=await page.context().newCDPSession(page);await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:box.x+box.width-20,y:box.y+box.height/2}]});await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:box.x+box.width-120,y:box.y+box.height/2}]});await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});await cdp.detach();}
+    else {
+      /* Up to 3 swipes. If the control is still hidden after one, a tap may have opened the chat:
+         bring the list back, settle the card again and retry. The last wait below stays loud. */
+      for(let attempt=1;attempt<=3&&!await control.isVisible();attempt++) {
+        if(attempt>1) {await showCardList(page);await card.scrollIntoViewIfNeeded();await settleBox(card);}
+        await swipeCard(page,card);
+        await control.waitFor({state:'visible',timeout:2000}).catch(()=>{});
+      }
+    }
     await control.waitFor({state:'visible',timeout:30000});
   }
   return control;
