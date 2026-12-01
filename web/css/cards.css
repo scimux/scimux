@@ -221,7 +221,7 @@
    height with a muted Join chip. Nothing has a fixed height (Dynamic Type). */
 #cardlist .hub-header { display: flex; align-items: stretch; gap: 6px; margin: 14px 2px 6px; }
 #cardlist .hub-header .activity-group { flex: 1; min-width: 0; margin: 0; }
-#cardlist .hub-new { flex: none; min-width: 44px; min-height: 44px; border: 0; border-radius: 22px; background: var(--bg); color: var(--ink); display: inline-flex; align-items: center; justify-content: center; }
+#cardlist .hub-new { flex: none; width: 44px; height: 44px; border-radius: 22px; display: inline-flex; align-items: center; justify-content: center; }
 #cardlist .hub-new:disabled { opacity: .4; }
 #cardlist .hub-open { display: flex; align-items: center; gap: 10px; width: calc(100% - 4px); min-height: 44px; margin: 2px; padding: 8px 12px; border: 0; background: transparent; color: var(--ink); font: inherit; text-align: left; }
 #cardlist .hub-open .hub-name { flex: 1; min-width: 0; overflow-wrap: break-word; }

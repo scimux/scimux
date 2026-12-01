@@ -341,3 +341,41 @@ func TestRoomSheetMarkup(t *testing.T) {
 		t.Error("the field needs a placeholder")
 	}
 }
+
+// cssRule returns the declarations of the first rule whose selector starts with
+// head (for example "#cardlist .hub-new {"), or fails the test.
+func cssRule(t *testing.T, css, head string) string {
+	t.Helper()
+	start := strings.Index(css, head)
+	if start < 0 {
+		t.Fatalf("the stylesheet has no rule %q", head)
+	}
+	body := css[start+len(head):]
+	end := strings.Index(body, "}")
+	if end < 0 {
+		t.Fatalf("the rule %q is not closed", head)
+	}
+	return body[:end]
+}
+
+// The server header's (+) is the Activities (+) look at 44 px: it takes the
+// .plus fill and hairline border and only restates its size and round shape.
+func TestHubNewUsesTheActivitiesPlusLook(t *testing.T) {
+	layout := readWebFile(t, "web/css/layout.css")
+	cards := readWebFile(t, "web/css/cards.css")
+	plus := cssRule(t, layout, ".plus {")
+	if !strings.Contains(plus, "background: var(--surface)") || !strings.Contains(plus, "border: 1px solid var(--hairline)") {
+		t.Errorf(".plus no longer has the surface fill and hairline border the server (+) takes: %q", plus)
+	}
+	hubNew := cssRule(t, cards, "#cardlist .hub-new {")
+	for _, decl := range []string{"background:", "border:", "color:"} {
+		if strings.Contains(hubNew, decl) {
+			t.Errorf("#cardlist .hub-new restates %q; it must take the look of .plus", decl)
+		}
+	}
+	for _, decl := range []string{"width: 44px", "height: 44px", "border-radius: 22px"} {
+		if !strings.Contains(hubNew, decl) {
+			t.Errorf("#cardlist .hub-new must keep %q (44×44, round)", decl)
+		}
+	}
+}
