@@ -10,6 +10,8 @@ import { activateBubbleKey, routeBubbleClick, renderBubbleTurn, renderActionRow,
 import { REACTIONS, reactionEligible, reactionControlHTML, reactionChipsHTML, replayReactionEvents, acceptedReactionEvents, projectReactionIntent, reactionParticipants, createReactionInteraction } from "./reactions.js";
 
 const LIST = "/api/team/subscriptions";
+// SHARED_CHAT_REMOVE_MESSAGE is the confirmation for removing a received chat's copy.
+export const SHARED_CHAT_REMOVE_MESSAGE = "Leave this shared chat and remove its saved copy from this computer? The owner's chat will not be deleted.";
 
 export function guestKey(view) {
   return [view.server, view.owner, view.chat, view.generation].join("/");
@@ -115,8 +117,16 @@ export function guestCapture(entry, view, names, people = {}) {
   return capture;
 }
 
-function compare(a, b) {
+export function compare(a, b) {
   return a.localeCompare(b, undefined, { sensitivity: "base" });
+}
+
+// deliveryLabelSuffix is the words a server's delivery state adds to a label.
+export function deliveryLabelSuffix(delivery) {
+  if (delivery === "offline") return " · offline";
+  if (delivery === "refused") return " · access ended";
+  if (delivery === "changed") return " · not the same server";
+  return "";
 }
 
 function isLaneIndex(view) {
@@ -192,11 +202,7 @@ export function guestGroups(subs, servers, people = {}) {
       let label = ownerName + " · " + view.server_name;
       if (mine) label = "Mine · " + view.server_name;
       const server = servers.find(item => item.id === view.server);
-      if (server) {
-        if (server.delivery === "offline") label += " · offline";
-        if (server.delivery === "refused") label += " · access ended";
-        if (server.delivery === "changed") label += " · not the same server";
-      }
+      if (server) label += deliveryLabelSuffix(server.delivery);
       groups.set(key, { key, label, ownerName, serverName: view.server_name, owner: view.owner, server: view.server, mine, items: [] });
     }
     groups.get(key).items.push(view);
@@ -1039,7 +1045,7 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
     const lane = laneForChat(current.view, answer.subscriptions);
     const message = lane
       ? "Leave the shared lane " + lane.name + " and remove its saved chats from this computer? The owner's chats will not be deleted."
-      : "Leave this shared chat and remove its saved copy from this computer? The owner's chat will not be deleted.";
+      : SHARED_CHAT_REMOVE_MESSAGE;
     if (!confirmRemove(message)) {
       $("guestremove").focus();
       return;
