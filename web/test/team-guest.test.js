@@ -3365,6 +3365,67 @@ test('D6c: a room that answers 507 to a People file publish is the room-full sta
 // D6c (upload): plan §2.4. A room's People file upload answered 507 is the room-full state.
 // The composer's upload is the real path: composer.addFiles stages the file and POSTs it to
 // the room's attachments route; the 507 answer must reach the guest.
+// D6c (codes): a 507 is a room refusal only when the body says the room refused (server_full: its
+// message log; relay_quota: its blob quota). storage_full is the seat's own disk budget and says
+// nothing about the room.
+test('D6c: a 507 storage_full on a People file publish is the seat\'s own disk, not the room: the room stays open', async () => {
+  const x = await pendingFenceFixture({room:true});
+  try {
+    const {flight} = await x.start();
+    x.posts[0].reject(Object.assign(new Error('{"error":"storage_full"}'), {status:507}));
+    const rejection = await flight.then(() => null, error => error);
+    assert.equal(rejection?.status, 507, 'the seat\'s own 507 comes through');
+    assert.equal(x.f.feature.peopleContext().writable, true, 'the room is not full: the disk is');
+  } finally {
+    x.posts.forEach(post => post.reject(Error('fixture cleanup')));
+    x.f.feature.destroy();
+  }
+});
+
+test('D6c: a 507 storage_full on a People file upload is the seat\'s own disk, not the room: the room stays open', async () => {
+  const x = await pendingFenceFixture({room:true});
+  const f = x.f;
+  const uploads = [];
+  const roots = {};
+  for (const id of ['recovery', 'destinationPeople', 'destinationAgent', 'destination', 'sendbtn', 'promptbar', 'prompt', 'attstage', 'attmenu', 'attimg', 'attfile', 'attadd']) roots[id] = composerElement();
+  let composer = null;
+  const fetchImpl = refusalWatchingFetch(async path => { uploads.push(String(path)); return new Response(JSON.stringify({error:'storage_full'}), {status:507}); }, f.feature);
+  try {
+    composer = createComposerFeature({
+      roots,
+      document: { execCommand: () => false, activeElement: null, body: composerElement(), documentElement: composerElement(), createElement: () => composerElement(), addEventListener() {}, removeEventListener() {} },
+      storage: { getItem: () => null, setItem() {}, removeItem() {} },
+      sel: () => 'team/' + x.key,
+      nodeById: () => null,
+      alert: () => {},
+      esc: text => String(text),
+      icons: {},
+      now: () => 1_000_000,
+      agentAllowed: () => false,
+      peopleContext: () => f.feature.peopleContext(),
+      sendPeople: (...args) => f.feature.sendPeople(...args),
+      peopleFileStore: x.store,
+      randomBytes: () => new Uint8Array([9,8,7,6,5,4,3,2]),
+      fetchImpl,
+      withCsrf: opts => opts,
+      FormData: globalThis.FormData,
+      URL: { createObjectURL: () => 'blob:synthetic', revokeObjectURL() {} },
+    });
+    composer.bind();
+    composer.onSelect();
+    await f.feature.settled();
+    await composer.addFiles([new File(['abc'], 'synthetic.txt', {type:'text/plain'})], 'team/' + x.key);
+    for (let i = 0; i < 200 && uploads.length === 0; i++) await new Promise(resolve => setTimeout(resolve, 5));
+    await new Promise(resolve => setTimeout(resolve, 50));
+    assert.equal(uploads.length, 1, 'the file was uploaded once');
+    assert.equal(f.feature.peopleContext().writable, true, 'the seat\'s own disk does not make the room full');
+  } finally {
+    composer?.destroy();
+    x.posts.forEach(post => post.reject(Error('fixture cleanup')));
+    f.feature.destroy();
+  }
+});
+
 test('D6c: a room whose People file upload answers 507 is the room-full state, through the composer', async () => {
   const x = await pendingFenceFixture({room:true});
   const f = x.f;
