@@ -246,10 +246,19 @@ const ROOM_FULL_TEXT = "This group is full — ask the server operator";
 // D6c (upload): the composer's fetch, with each answer reported to the guest so a room's 507
 // upload makes the room full (plan §2.4). Other requests pass through unchanged.
 export function refusalWatchingFetch(fetchImpl, guest) {
-  return (path, options) => fetchImpl(path, options).then(response => {
-    guest.observeUpload(String(path), response.status);
+  return async (path, options) => {
+    const response = await fetchImpl(path, options);
+    if (response.status === 507) guest.observeUpload(String(path), await response.clone().text());
     return response;
-  });
+  };
+}
+// A 507 is the room's refusal only when its body says so: server_full (the room's message log)
+// or relay_quota (the room's blob quota). storage_full is the seat's own disk budget.
+export function isRoomRefusal(body) {
+  try {
+    const code = JSON.parse(String(body))?.error;
+    return code === "server_full" || code === "relay_quota";
+  } catch { return false; }
 }
 export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes, uiMutate, bookmarks, openSendTo, toast, retainPeople, assetURL = path => path, people = () => ({}), localNodes = () => [], panel, bubbleController = createBubbleActionController(), storage = null, peopleFileStore = null, selectedNode, selectedUID, localAgentAvailable, confirmRemove, classificationTimeoutMs = 8000, hubSections = () => [], openSheet, closeSheets }) {
   let off = false;
@@ -1973,9 +1982,9 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
   }
   // D6c (upload): a People file upload to a room answered 507. The route is the room's attachments
   // route; the room is full until a list shows it below high.
-  function observeUpload(path, status) {
-    const match = status === 507 ? /^\/api\/team\/subscriptions\/([^?]+)\/attachments(?:\?|$)/.exec(path) : null;
-    if (match) refuseRoom(match[1].split("/").map(decodeURIComponent).join("/"));
+  function observeUpload(path, body) {
+    const match = /^\/api\/team\/subscriptions\/([^?]+)\/attachments(?:\?|$)/.exec(path);
+    if (match && isRoomRefusal(body)) refuseRoom(match[1].split("/").map(decodeURIComponent).join("/"));
   }
   function postCommentRequest(key, pending) {
     return api(LIST + "/" + key + "/comments", { method: "POST", body: JSON.stringify(pending) }).catch(error => {
@@ -2020,7 +2029,7 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
           return {...result, peoplePending:snapshot};
         });
       } catch (error) {
-        if (error.status !== 507 || open?.key !== key || !open.view.kind) throw error;
+        if (error.status !== 507 || !isRoomRefusal(error.message) || open?.key !== key || !open.view.kind) throw error;
         // D6c: a room that answers 507 to a file publish stored nothing. Retire the file publication
         // (its files stay staged in the composer) and report the room as full.
         await peopleFileStore.decidePeoplePublication({scope, publication:snapshot.publication, expected:snapshot, proof:{state:"locally_discarded"}, current:admission.current});
