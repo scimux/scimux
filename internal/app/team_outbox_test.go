@@ -1764,6 +1764,22 @@ func TestOutboxRereadsAShorterLog(t *testing.T) {
 	}
 }
 
+// removeKeepingIdentity unlinks path but holds the file open until the test
+// ends. Its inode stays allocated, so a file created at path next has a
+// different identity on every filesystem. Without the hold, tmpfs or ext4
+// may give the freed inode number straight to the replacement.
+func removeKeepingIdentity(t *testing.T, path string) {
+	t.Helper()
+	held, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = held.Close() })
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestOutboxRereadsAReplacedLog(t *testing.T) {
 	script := &outboxScript{}
 	box, dir, calls, _ := newShareBox(t, script)
@@ -1777,9 +1793,7 @@ func TestOutboxRereadsAReplacedLog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Remove(chatLogPath(dir, shareNode)); err != nil {
-		t.Fatal(err)
-	}
+	removeKeepingIdentity(t, chatLogPath(dir, shareNode))
 	appendOutbox(t, dir, sessionlog.Event{T: "meta", Time: "2026-11-12T09:30:00Z", Meta: &sessionlog.MetaEvent{Node: shareNode, UID: shareUID, Agent: "claude", Created: "2026-11-12T09:30:00Z"}})
 	appendOutbox(t, dir, sessionlog.Event{T: "user", Time: "2026-11-12T09:31:00Z", Text: "one"})
 	appendOutbox(t, dir, sessionlog.Event{T: "user", Time: "2026-11-12T09:32:00Z", Text: "extra"})
@@ -2399,9 +2413,7 @@ func TestOutboxReplacedLogWithAnotherUIDStopsTheShare(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Remove(chatLogPath(dir, shareNode)); err != nil {
-		t.Fatal(err)
-	}
+	removeKeepingIdentity(t, chatLogPath(dir, shareNode))
 	writeChatLog(t, dir, shareNode, shareUIDB, 2)
 	second, err := os.Stat(chatLogPath(dir, shareNode))
 	if err != nil {
