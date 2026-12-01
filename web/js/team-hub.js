@@ -165,8 +165,7 @@ export function hubEntryHTML(entry, options = {}) {
   const isGroup = entry.kind !== "direct";
   const icon = isGroup ? (icons.ICON_USERS || "") : (icons.ICON_PERSON || "");
   const unjoined = isGroup && !entry.joined;
-  const update = entry.needsUpdate ? ", needs to update" : "";
-  const aria = isGroup ? entry.label + ", " + membersText(entry.memberCount) : entry.label + ", direct chat" + update;
+  const aria = isGroup ? entry.label + ", " + membersText(entry.memberCount) : entry.label + ", direct chat" + (entry.needsUpdate ? ", needs to update" : "");
   const chip = unjoined ? '<span class="hub-join">Join</span>' : "";
   const text = unjoined ? "Join " + aria : aria;
   return `<button class="hub-open" data-hub-open="${esc(entry.kind + ":" + entry.id)}" data-hub-kind="${esc(entry.kind)}" data-hub-id="${esc(entry.id)}" data-hub-server="${esc(entry.server)}" aria-label="${esc(text)}"><span class="agent-logo">${icon}</span><span class="hub-name">${esc(entry.label)}</span>${entry.needsUpdate ? '<span class="hub-update">· needs to update</span>' : ""}${chip}</button>`;
