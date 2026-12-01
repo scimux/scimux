@@ -340,23 +340,29 @@ func (h *teamHandler) listSubscriptions(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	now := h.now().UTC()
-	due := h.dueServers(entries, now)
-	outcomes := make([]subOutcome, 0, len(due))
-	for _, entry := range due {
-		outcomes = append(outcomes, h.askChannels(r.Context(), entry))
-	}
-	seatDue := h.planSeats(string(inst), outcomes, now)
-	seats := make([]seatOutcome, 0, len(seatDue))
-	for _, entry := range seatDue {
-		seats = append(seats, h.askSeats(r.Context(), entry))
-	}
-	view, err := h.commitSubs(string(inst), outcomes, seats, now)
+	view, err := h.syncServers(r.Context(), string(inst), h.dueServers(entries, now), now)
 	if err != nil {
 		writeTeamError(w, http.StatusInternalServerError, "store_unavailable")
 		return
 	}
 	h.attachLanes(r, &view)
 	writeJSONStatus(w, http.StatusOK, view)
+}
+
+// syncServers asks each due server for its channels, reads the seat rosters
+// that the plan asks for, and commits the answer. The list tick and a room
+// refresh both run through it.
+func (h *teamHandler) syncServers(ctx context.Context, inst string, due []team.Entry, now time.Time) (subListResponse, error) {
+	outcomes := make([]subOutcome, 0, len(due))
+	for _, entry := range due {
+		outcomes = append(outcomes, h.askChannels(ctx, entry))
+	}
+	seatDue := h.planSeats(inst, outcomes, now)
+	seats := make([]seatOutcome, 0, len(seatDue))
+	for _, entry := range seatDue {
+		seats = append(seats, h.askSeats(ctx, entry))
+	}
+	return h.commitSubs(inst, outcomes, seats, now)
 }
 
 func (h *teamHandler) attachLanes(r *http.Request, view *subListResponse) {

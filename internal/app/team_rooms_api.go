@@ -136,17 +136,13 @@ func (h *teamHandler) openDirect(w http.ResponseWriter, r *http.Request, id, sea
 // name the stored server, and the server must advertise rooms. It answers the
 // error itself and reports false when the request must stop.
 func (h *teamHandler) roomsServer(w http.ResponseWriter, r *http.Request, entry team.Entry) bool {
-	hello, err := h.client.Hello(r.Context(), entry.URL)
+	hello, err := confirmHello(r.Context(), h.client, entry)
 	if err != nil {
 		if errors.Is(err, team.ErrUnreachable) {
 			writeTeamError(w, http.StatusBadGateway, "unreachable")
 		} else {
 			writeTeamError(w, http.StatusBadGateway, "bad_server")
 		}
-		return false
-	}
-	if hello.ID != entry.ID {
-		writeTeamError(w, http.StatusBadGateway, "bad_server")
 		return false
 	}
 	if !hello.Rooms {
@@ -234,13 +230,7 @@ func (h *teamHandler) refreshRoom(ctx context.Context, entry team.Entry, ch team
 	ask.channels = now
 	h.subAsks[entry.ID] = ask
 	h.mu.Unlock()
-	outcomes := []subOutcome{h.askChannels(ctx, entry)}
-	seatDue := h.planSeats(string(inst), outcomes, now)
-	seats := make([]seatOutcome, 0, len(seatDue))
-	for _, due := range seatDue {
-		seats = append(seats, h.askSeats(ctx, due))
-	}
-	view, err := h.commitSubs(string(inst), outcomes, seats, now)
+	view, err := h.syncServers(ctx, string(inst), []team.Entry{entry}, now)
 	if err != nil {
 		return subscriptionView{}, false, "", err
 	}

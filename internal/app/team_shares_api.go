@@ -419,14 +419,21 @@ func openChannel(ctx context.Context, client *team.Client, entry team.Entry, ins
 }
 
 func confirmEntry(ctx context.Context, client *team.Client, entry team.Entry) error {
+	_, err := confirmHello(ctx, client, entry)
+	return err
+}
+
+// confirmHello runs hello on the stored URL and checks that it names the stored
+// server. It returns the hello, which carries the server's capabilities.
+func confirmHello(ctx context.Context, client *team.Client, entry team.Entry) (team.Server, error) {
 	hello, err := client.Hello(ctx, entry.URL)
 	if err != nil {
-		return err
+		return team.Server{}, err
 	}
 	if hello.ID != entry.ID {
-		return errHelloMismatch
+		return team.Server{}, errHelloMismatch
 	}
-	return nil
+	return hello, nil
 }
 
 // stopShare reads the installation and the server before it marks the share
