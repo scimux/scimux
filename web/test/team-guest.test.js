@@ -421,17 +421,23 @@ test("items sort live first, then case-insensitive title and first seen", () => 
 
 // Exercises the same native roots wired by app.js, with selection routed through
 // the panel callback just as an Activities card routes it in the application.
+// A class list for the fake elements (D5 reads and sets chathead classes).
+function classListOf() {
+  const names = new Set();
+  return { add(n) { names.add(n); }, remove(n) { names.delete(n); }, contains(n) { return names.has(n); },
+    toggle(n, on) { const value = on === undefined ? !names.has(n) : Boolean(on); if (value) names.add(n); else names.delete(n); return value; } };
+}
 function nativeViewFixture(api, commentsApi = async () => ({ entries: [], names: {}, next: 0, more: false }), randomBytes = n => new Uint8Array(n), extra = {}) {
   let time = 0, invalidations = 0, selected = "";
   const elements = new Map();
   const docListeners = new Map();
   const doc = { activeElement: null, querySelector: selector => elements.get(selector) || null,
-    addEventListener(type,listener) { docListeners.set(type,listener); }, removeEventListener(type) { docListeners.delete(type); } };
-  const ids = ["cardlist", "cardtabs", "chattitle", "chatmission", "gueststate", "msgs", "guestmore", "guestnote", "guestremove", "roomrename", "roomsheet", "roomsheet_title", "roomsheettitle", "roomsheetnote", "roomsheetprimary", "roomsheetcancel", "chatmembers", "chatdetails"];
+    addEventListener(type,listener) { docListeners.set(type,[...(docListeners.get(type)||[]),listener]); }, removeEventListener(type,listener) { docListeners.set(type,(docListeners.get(type)||[]).filter(fn=>fn!==listener)); } };
+  const ids = ["cardlist", "cardtabs", "chattitle", "chatmission", "gueststate", "msgs", "guestmore", "guestnote", "guestremove", "roomrename", "roomsheet", "roomsheet_title", "roomsheettitle", "roomsheetnote", "roomsheetprimary", "roomsheetcancel", "chatmembers", "chatdetails", "infobtn"];
   if (!extra.omitChatHead) ids.push("chathead");
   for (const id of ids) {
     const listeners = new Map();
-    const el = { id, innerHTML: "", textContent: "", value: "", disabled: false, hidden: false, dataset: {}, scrollTop: 0, scrollHeight: 1000, clientHeight: 200, listeners,
+    const el = { id, innerHTML: "", textContent: "", value: "", disabled: false, hidden: false, dataset: {}, scrollTop: 0, scrollHeight: 1000, clientHeight: 200, listeners, classList: classListOf(),
       addEventListener(type, fn) { listeners.set(type, fn); }, removeEventListener(type) { listeners.delete(type); },
       attrs: {}, title: "", setAttribute(name, value) { this.attrs[name] = String(value); }, getAttribute(name) { return Object.prototype.hasOwnProperty.call(this.attrs, name) ? this.attrs[name] : null; },
       focus() { doc.activeElement = el; }, contains(node) { return node === el; }, getBoundingClientRect() { return {left:0, top:0, right:400, bottom:600, width:400, height:600}; },
@@ -542,7 +548,7 @@ function nativeViewFixture(api, commentsApi = async () => ({ entries: [], names:
   const get = id => elements.get("#" + id);
   feature.bind();
   return { feature, doc, get, actionRoot: "msgs", setTime: n => { time = n; }, invalidations: () => invalidations, selected: () => selected,
-    dispatchDocument(type,event) { docListeners.get(type)?.(event); },
+    dispatchDocument(type,event) { for (const fn of docListeners.get(type)||[]) fn(event); },
     open(id = "team/" + guestKey(base)) { feature.tab.open(id); },
     navigate(id = "local") { selected = id; feature.selectActivity(id); },
     click(id, target = get(id)) { get(id).listeners.get("click")({ target }); } };
@@ -5768,6 +5774,46 @@ test('G6: a post answered 507 closes the composer until a later list shows the r
   await f.feature.refresh();
   await f.feature.settled();
   assert.equal(f.feature.peopleContext().writable, true);
+});
+
+// D5 (G9b, G10 dry run): a room's ⓘ opens its details, which hold only the members
+// and the Renamed-by line. app.js used to hide ⓘ and the panel for every received chat,
+// so the decision now lives here (syncHeaderButtons) and app.js does not override it.
+test('D5: a room shows ⓘ, and ⓘ opens its members and Renamed-by line only', async () => {
+  const room = roomView({ renamed_by: RBEN, renamed_by_name: 'Ben', renamed_at: '2026-11-30T09:00:00.000Z' });
+  const f = roomFixture(async () => roomAnswer([room]));
+  await openRoom(f, room);
+  // The state app.js left before D5 for a received chat: ⓘ and the panel hidden.
+  f.get('infobtn').hidden = true;
+  f.get('chatdetails').hidden = true;
+  f.feature.syncHeaderButtons(true);
+  assert.equal(f.get('infobtn').hidden, false, 'a room shows ⓘ');
+  assert.equal(f.get('chathead').classList.contains('room-info'), true, 'the room hides its description controls');
+  assert.equal(f.get('chathead').classList.contains('details-open'), false, 'the details start closed');
+  let stopped = 0;
+  f.dispatchDocument('click', { target: f.get('infobtn'), stopPropagation() { stopped++; } });
+  assert.equal(f.get('chathead').classList.contains('details-open'), true, 'ⓘ opens the details');
+  assert.equal(f.get('chatdetails').hidden, false);
+  assert.equal(f.get('infobtn').attrs['aria-label'], 'hide details');
+  assert.match(f.get('chatmembers').innerHTML, /Renamed by Ben/);
+  assert.equal(stopped, 1, 'the click does not reach the chat\'s own details toggle');
+  f.dispatchDocument('click', { target: f.get('infobtn'), stopPropagation() { stopped++; } });
+  assert.equal(f.get('chathead').classList.contains('details-open'), false, 'a second click closes them');
+  assert.equal(f.get('infobtn').attrs['aria-label'], 'show details');
+});
+
+test('D5: a received chat without a room has no ⓘ, and an own chat keeps its own ⓘ', async () => {
+  const room = roomView({});
+  const f = roomFixture(async () => roomAnswer([room]));
+  f.get('infobtn').hidden = false;
+  f.feature.syncHeaderButtons(true);
+  assert.equal(f.get('infobtn').hidden, true, 'nothing is open, so a received chat has no ⓘ');
+  f.get('infobtn').hidden = true;
+  f.feature.syncHeaderButtons(false);
+  assert.equal(f.get('infobtn').hidden, true, 'an own chat is left to the chat\'s ⓘ');
+  f.get('infobtn').hidden = false;
+  f.feature.syncHeaderButtons(false);
+  assert.equal(f.get('infobtn').hidden, false, 'an own chat\'s ⓘ is not hidden by the guest');
 });
 
 test('G6: the details list the members A–Z and say who renamed the group', async () => {
