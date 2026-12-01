@@ -6120,6 +6120,8 @@ test('G6: the sheet sends nothing with no sheet open or an invalid title', async
   await openRoom(f, v);
   click(f, 'roomsheetprimary');
   await f.feature.settled();
+  click(f, 'roomsheetcancel');
+  assert.equal(f.counts.closes, 0, 'cancel with no sheet open closes nothing');
   click(f, 'roomrename');
   f.get('roomsheettitle').value = '';
   f.feature.roomSheetInput();
