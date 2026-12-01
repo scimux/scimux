@@ -3792,10 +3792,10 @@ test('People recovery loads text for missing and invalid copy identities and inv
  }
 });
 
-async function durableTextRetirementGuestFixture() {
+async function durableTextRetirementGuestFixture({room=false}={}) {
  const server='a'.repeat(32),owner='b'.repeat(32),chat='c'.repeat(16),generation='d'.repeat(16),key=[server,owner,chat,generation].join('/'),copyInstance='1'.repeat(32),binding='binding',scope=`people\0${key}\0binding:${binding}\0copy:${copyInstance}\0`;let files=[],recovery=[{key:'allocator',epoch:'a'.repeat(32),next:1}],random=0,serverBinding=binding;const posts=[],waiters=[];
  const driver={read:async()=>files,readWrite:async fn=>{const next=fn(files);files=next.rows;return next.value;},writePeople:async fn=>{const next=fn({files,recovery});files=next.files;recovery=next.recovery;return next.value;}},store=createPeopleFileStore(driver),draft=await store.savePeopleDraft({scope,text:'saved'}),capture=await store.freezePeopleDraft({scope,text:'saved',...draft}),expected={peopleKey:key,copyInstance,binding,native:'',...capture,request:{text:'saved',anchor:0,key:'2'.repeat(16)}},created=await store.beginPeopleTextPublication({scope,...expected});await store.save(scope,'3'.repeat(16),{name:'kept.txt',type:'text/plain',size:1});
- const storageValues=new Map([['synthetic-legacy','unchanged']]),storage={persistent:true,getItem:k=>storageValues.get(k)??null,setItem:(k,v)=>storageValues.set(k,v),removeItem:()=>assert.fail('legacy deletion')},view={...base,server,owner,chat,generation,access:'write',people_copy_instance:copyInstance};
+ const storageValues=new Map([['synthetic-legacy','unchanged']]),storage={persistent:true,getItem:k=>storageValues.get(k)??null,setItem:(k,v)=>storageValues.set(k,v),removeItem:()=>assert.fail('legacy deletion')},view={...base,server,owner,chat,generation,access:'write',people_copy_instance:copyInstance,...(room?{kind:'group',title:'seminar',members:[{seat:owner,access:'write'}],usage:{log_bytes:98,log_max:100,blob_bytes:0,blob_max:100,blobs:0,blobs_max:10}}:{})};
  const api=async(path,opts)=>{if(path==='/api/team/subscriptions')return list([view],[{id:server,people_file_binding:serverBinding}]);if(opts?.method==='POST'){assert.equal(path,`/api/team/subscriptions/${key}/comments`);return new Promise((resolve,reject)=>{posts.push({body:JSON.parse(opts.body),resolve,reject});for(const wake of waiters.splice(0))wake();});}assert.ok(!opts?.method||opts.method==='GET');assert.ok(path.startsWith('/api/team/subscriptions/'));return readAnswer([],0,false,view);};
  const make=async(selectedKey=key)=>{let f;f=nativeViewFixture(api,undefined,n=>new Uint8Array(n).fill(++random),{storage,peopleFileStore:store,selectedNode:()=>f?.selected()||''});f.feature.tick();await f.feature.settled();f.open('team/'+selectedKey);await f.feature.settled();assert.equal(f.selected(),'team/'+selectedKey);assert.equal(f.feature.peopleContext()?.key,selectedKey);await f.feature.refreshPeopleRecovery(scope);return f;};
  const waitPost=async count=>{while(posts.length<count)await new Promise(resolve=>waiters.push(resolve));};
@@ -3815,6 +3815,47 @@ test('stale guest retry after another graph retires its exact text request refus
  try{assert.equal(first.feature.pendingPeopleText().publication,x.publication);assert.equal(second.feature.pendingPeopleText().publication,x.publication);assert.equal(typeof x.store.retirePeopleTextPublication,'function','future text retirement API is not implemented');await x.store.retirePeopleTextPublication({scope:x.scope,publication:x.publication,expected:x.expected,current:()=>true});const before=JSON.stringify(x.recovery());
   flight=first.feature.sendPeople(x.key,'saved',undefined,'',x.admission);flight.then(()=>{settled=true;},()=>{settled=true;});for(let i=0;i<4&&!settled&&!x.posts.length;i++)await new Promise(resolve=>setImmediate(resolve));assert.equal(x.posts.length,0);assert.equal(settled,true,'retry must settle without a network request');await assert.rejects(flight,/retired|review|changed/i);assert.equal(x.posts.length,0);assert.equal(JSON.stringify(x.recovery()),before);assert.equal(x.storageValues.get('synthetic-legacy'),'unchanged');
  }finally{x.posts.forEach(post=>post.reject(Error('fixture cleanup')));if(flight)await Promise.race([flight.catch(()=>{}),new Promise(resolve=>setImmediate(resolve))]);first.feature.destroy();second.feature.destroy();}
+});
+
+// D6 (G9b, G10 dry run): a room's 507 on a People text means nothing was stored. The
+// composer's send must not leave the text in "Review unconfirmed People text"; it sets
+// the room-full state and the message says so.
+test('D6: a room answers a People text 507 with the room-full state, and no unconfirmed text is left for review', async () => {
+  const x = await durableTextRetirementGuestFixture({room:true}), f = await x.make();
+  let flight;
+  try {
+    flight = f.feature.sendPeople(x.key, 'saved', undefined, '', x.admission);
+    flight.catch(() => {});
+    await x.waitPost(1);
+    x.posts[0].reject(Object.assign(new Error('{"error":"quota"}'), { status: 507 }));
+    const rejection = await flight.then(() => null, error => error);
+    assert.equal(rejection?.message, 'This group is full — ask the server operator', 'the room says it is full');
+    assert.equal(f.feature.peopleContext().writable, false, 'the composer is off while the group is full');
+    assert.equal(f.feature.pendingPeopleText(), null, 'the refused text is not offered as an unconfirmed retry');
+    assert.deepEqual((await x.store.listPeopleRecovery(x.scope)).textPending, [], 'the durable retry is retired, not left pending');
+  } finally {
+    x.posts.forEach(post => post.reject(Error('fixture cleanup')));
+    if (flight) await flight.catch(() => {});
+    f.feature.destroy();
+  }
+});
+
+test('D6 pin: a 507 from a chat that is not a room keeps the ordinary error and its durable retry', async () => {
+  const x = await durableTextRetirementGuestFixture(), f = await x.make();
+  let flight;
+  try {
+    flight = f.feature.sendPeople(x.key, 'saved', undefined, '', x.admission);
+    flight.catch(() => {});
+    await x.waitPost(1);
+    x.posts[0].reject(Object.assign(new Error('{"error":"quota"}'), { status: 507 }));
+    const rejection = await flight.then(() => null, error => error);
+    assert.equal(rejection?.status, 507, 'the ordinary error comes through');
+    assert.equal((await x.store.listPeopleRecovery(x.scope)).textPending.length, 1, 'the ordinary path keeps its durable retry, as before');
+  } finally {
+    x.posts.forEach(post => post.reject(Error('fixture cleanup')));
+    if (flight) await flight.catch(() => {});
+    f.feature.destroy();
+  }
 });
 
 test('fresh explicit text send after retirement uses a new key and leaves the old decision',async()=>{
