@@ -1,5 +1,5 @@
 /* Shared subscription list and read-only guest view. */
-import { esc, md, stripAssetRefs, bubbleTitle, bubbleSpeaker } from "./format.js";
+import { esc, md, stripAssetRefs, bubbleTitle, bubbleSpeaker, ageText } from "./format.js";
 import { fixedProviderVendor, sharingTermsAnchor } from "./harness.js";
 import { usageAgentDisplayName } from "./usage.js";
 import { pinnedOrder } from "./map-model.js";
@@ -7,7 +7,7 @@ import { promptSourceKey } from "./storage.js";
 import { peoplePendingStorageKey, parsePeoplePendingSnapshot } from "./people-local-review.js";
 import { attachmentTileHTML, attachmentUnavailableHTML } from "./attachment-tile.js";
 import { activateBubbleKey, routeBubbleClick, renderBubbleTurn, renderActionRow, createBubbleActionController, dispatchBubbleAction } from "./menu.js";
-import { SHARED_CHAT_REMOVE_MESSAGE, roomActions, roomUsage, roomUsageText } from "./team-room.js";
+import { SHARED_CHAT_REMOVE_MESSAGE, roomActions, roomUsage, roomUsageText, validRoomTitle } from "./team-room.js";
 export { SHARED_CHAT_REMOVE_MESSAGE } from "./team-room.js";
 import { REACTIONS, reactionEligible, reactionControlHTML, reactionChipsHTML, replayReactionEvents, acceptedReactionEvents, projectReactionIntent, reactionParticipants, createReactionInteraction } from "./reactions.js";
 
@@ -241,7 +241,7 @@ export function guestGroups(subs, servers, people = {}) {
   return result.filter(group => group.items.length || group.lanes.some(lane => lane.items.length));
 }
 
-export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes, uiMutate, bookmarks, openSendTo, toast, retainPeople, assetURL = path => path, people = () => ({}), localNodes = () => [], panel, bubbleController = createBubbleActionController(), storage = null, peopleFileStore = null, selectedNode, selectedUID, localAgentAvailable, confirmRemove, classificationTimeoutMs = 8000, hubSections = () => [] }) {
+export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes, uiMutate, bookmarks, openSendTo, toast, retainPeople, assetURL = path => path, people = () => ({}), localNodes = () => [], panel, bubbleController = createBubbleActionController(), storage = null, peopleFileStore = null, selectedNode, selectedUID, localAgentAvailable, confirmRemove, classificationTimeoutMs = 8000, hubSections = () => [], openSheet = () => {}, closeSheets = () => {} }) {
   let off = false;
   let destroyed = false;
   let answer = { subscriptions: [], servers: [], truncated: false };
@@ -649,6 +649,21 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
       for (const key of classificationResults.keys()) if (!present.has(key)) classificationResults.delete(key);
       classifyList(next.subscriptions);
       if (wanted && activities().some(view => "team/" + guestKey(view) === wanted)) openActivity(wanted);
+      if (open && open.view.kind) {
+        const listed = next.subscriptions.find(view => guestKey(view) === open.key);
+        if (!listed) {
+          open = null;
+          reactionUI.close();
+          readGeneration++;
+          clearDisclosure();
+          panel.removed();
+        } else {
+          if (roomUsage(listed.usage).level !== "full") open.roomFullByPost = false;
+          open.view = listed;
+          header(listed);
+          panel.changed();
+        }
+      }
       if (open && !next.subscriptions.some(view => guestKey(view) === open.key)) {
         readGeneration++;
         open.busy = false;
@@ -749,6 +764,13 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
      changed. Assigning #msgs.innerHTML would drop the reader's scroll position. */
   function syncNotice(current) {
     const body = $("msgs");
+    if (current.view.kind) {
+      const first = body.firstElementChild;
+      if (first && first.classList.contains("sharing-notice")) first.remove();
+      noticeHTML = "";
+      syncDisclosure("");
+      return;
+    }
     const ownerName = guestName(current.view.server, current.view.owner, current.view.owner_name, knownPeople);
     const found = laneForChat(current.view, answer.subscriptions);
     const html = sharingNoticeHTML(ownerName, mirrorEntries(current), found ? found.name : "");
@@ -786,7 +808,58 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
     reactionUI.sync();
     return changed;
   }
+  /* The room panel (G6): a room's header names it by kind; its status line is the
+     limit text when the room is high or full; its details list the members. */
+  function roomSelf(view) {
+    return answer.directory?.find(dir => dir.server === view.server)?.self || "";
+  }
+  function roomHeaderTitle(view) {
+    if (view.kind !== "direct") return view.title || "Untitled chat";
+    if (!view.peer) return "Someone";
+    const name = guestName(view.server, view.peer.seat, view.peer.name, knownPeople);
+    return view.peer.seat === roomSelf(view) ? name + " (you)" : name;
+  }
+  function roomFull(view, current) {
+    return roomUsage(view.usage).level === "full" || Boolean(current?.roomFullByPost);
+  }
+  function renderRoomDetails(view) {
+    const list = $("chatmembers");
+    let seats = view.members || [];
+    if (!seats.length && view.kind === "direct") {
+      seats = [view.peer, { seat: roomSelf(view) }].filter(seat => seat && seat.seat);
+    }
+    const names = seats.map(seat => guestName(view.server, seat.seat, seat.name, knownPeople));
+    names.sort(compare);
+    const items = names.map(name => "<li>" + esc(name) + "</li>");
+    if (view.renamed_by) {
+      const who = guestName(view.server, view.renamed_by, view.renamed_by_name, knownPeople);
+      const age = view.renamed_at ? ageText(Date.parse(view.renamed_at), now()) : "";
+      items.push("<li>Renamed by " + esc(who) + (age ? " · " + esc(age) : "") + "</li>");
+    }
+    list.innerHTML = items.join("");
+    list.hidden = false;
+  }
+  function roomHeader(view) {
+    const title = roomHeaderTitle(view);
+    const actions = roomActions(view);
+    $("chattitle").textContent = title;
+    $("chatmission").dataset.seat = "";
+    $("chatmission").textContent = (view.kind === "direct" ? "Direct chat" : "Group") + " · " + view.server_name;
+    const usage = roomUsage(view.usage);
+    $("gueststate").textContent = usage.level === "ok" ? guestStateText(view) : roomUsageText(view.title || title, usage);
+    const remove = $("guestremove");
+    remove.hidden = !actions.leave;
+    if (actions.leave) {
+      remove.setAttribute("aria-label", actions.leave.label);
+      remove.title = actions.leave.label;
+    }
+    $("roomrename").hidden = !actions.rename;
+    renderRoomDetails(view);
+  }
   function header(view) {
+    if (view.kind) return roomHeader(view);
+    $("roomrename").hidden = true;
+    $("chatmembers").hidden = true;
     let title = view.title;
     if (!title) title = "Untitled chat";
     let owner = guestName(view.server, view.owner, view.owner_name, knownPeople);
@@ -1044,13 +1117,87 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
       if (JSON.stringify(view) !== before) invalidateCards();
     } catch {}
   }
+  const roomSheetMessages = { empty: "Use 1–80 characters", too_long: "Use 1–80 characters", control: "No control characters", spaces: "No spaces at the start or end", taken: "A group with this name exists" };
+  let roomSheet = null;
+  let roomSheetSeq = 0;
+  function roomSheetOthers(server, chat) {
+    const dir = answer.directory?.find(item => item.server === server);
+    return (dir?.rooms || []).filter(room => room.chat !== chat).map(room => room.title);
+  }
+  function roomSheetCheck() {
+    const error = validRoomTitle($("roomsheettitle").value, roomSheet ? roomSheetOthers(roomSheet.server, roomSheet.chat) : []);
+    $("roomsheetnote").textContent = error ? roomSheetMessages[error] : "";
+    $("roomsheetprimary").disabled = Boolean(error) || !roomSheet;
+    return !error;
+  }
+  function openRoomSheet(mode, server, chat, title, opener) {
+    roomSheetSeq++;
+    roomSheet = { mode, server, chat, opener, session: roomSheetSeq };
+    $("roomsheettitle").value = title;
+    $("roomsheetprimary").textContent = mode === "create" ? "Create" : "Rename";
+    roomSheetCheck();
+    openSheet("#roomsheet");
+    $("roomsheettitle").focus();
+  }
+  function renameClick() {
+    if (!open || !open.view.kind) return;
+    openRoomSheet("rename", open.view.server, open.view.chat, open.view.title || "", $("roomrename"));
+  }
+  function hubNew(server) {
+    openRoomSheet("create", server, "", "", doc.activeElement || null);
+  }
+  function roomSheetCancel() {
+    if (!roomSheet) return;
+    const opener = roomSheet.opener;
+    roomSheet = null;
+    closeSheets();
+    opener?.focus?.();
+  }
+  async function roomSheetSubmit() {
+    if (!roomSheet || !roomSheetCheck()) return;
+    const sheet = roomSheet;
+    const current = open;
+    const title = $("roomsheettitle").value;
+    const base = "/api/team/servers/" + encodeURIComponent(sheet.server) + "/rooms";
+    $("roomsheetprimary").disabled = true;
+    try {
+      const view = sheet.mode === "create"
+        ? await api(base, { method: "POST", body: JSON.stringify({ title }) })
+        : await api(base + "/" + encodeURIComponent(sheet.chat), { method: "PUT", body: JSON.stringify({ title }) });
+      if (roomSheet !== sheet || open !== current) return;
+      roomSheet = null;
+      closeSheets();
+      if (sheet.mode === "create") openAfterList = "team/" + guestKey(view);
+      refresh();
+      if (sheet.mode === "rename") sheet.opener?.focus?.();
+    } catch (error) {
+      if (roomSheet !== sheet) return;
+      $("roomsheetprimary").disabled = false;
+      let code = "";
+      try { code = JSON.parse(error.message).error; } catch {}
+      $("roomsheetnote").textContent = code === "title_taken" ? roomSheetMessages.taken : code === "unreachable" ? "The server could not be reached. Try again later." : "That did not work. Try again.";
+      $("roomsheettitle").focus();
+    }
+  }
+  /* The remove button: a room's visibility follows its actions, which the app
+     must not override on selection. */
+  function syncHeaderButtons(received) {
+    const room = open?.view?.kind ? open.view : null;
+    const actions = room ? roomActions(room) : null;
+    $("guestremove").hidden = !received || Boolean(actions && !actions.leave);
+    $("roomrename").hidden = !(received && actions?.rename);
+  }
   function removeClick() {
     if (!open || open.removing) return;
     const current = open;
     const lane = laneForChat(current.view, answer.subscriptions);
-    const message = lane
-      ? "Leave the shared lane " + lane.name + " and remove its saved chats from this computer? The owner's chats will not be deleted."
-      : SHARED_CHAT_REMOVE_MESSAGE;
+    const actions = current.view.kind ? roomActions(current.view) : null;
+    const lastMember = (current.view.members || []).length === 1;
+    const message = actions?.leave
+      ? actions.leave.confirm(lastMember)
+      : lane
+        ? "Leave the shared lane " + lane.name + " and remove its saved chats from this computer? The owner's chats will not be deleted."
+        : SHARED_CHAT_REMOVE_MESSAGE;
     if (!confirmRemove(message)) {
       $("guestremove").focus();
       return;
@@ -1288,6 +1435,7 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
     reactionUI.close();
     readGeneration++;
     clearDisclosure();
+    if (current.view.kind) $("cardlist")?.focus?.();
     panel.removed();
   }
   function panelKeydown(event) {
@@ -1326,6 +1474,10 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
       (doc.body || doc.documentElement)?.classList?.remove("reaction-input-mouse");
     };
     $("guestremove").addEventListener("click", removeClick);
+    $("roomrename").addEventListener("click", renameClick);
+    $("roomsheetprimary").addEventListener("click", () => track(roomSheetSubmit()));
+    $("roomsheetcancel").addEventListener("click", roomSheetCancel);
+    $("roomsheettitle").addEventListener("input", roomSheetCheck);
   }
   function destroy() {
     reactionUI.close();
@@ -1595,7 +1747,7 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
     const writable = item => item && item.state === "live" && (item.access === "write" || item.access === "owner");
     const attachments = fileCapability(view);
     const binding = answer.servers.find(item => item.id === view.server)?.people_file_binding || "";
-    return { key: current.key, binding, copyInstance:listed?.people_copy_instance || "", copyIdentityMissing:relayFileCapability(view) && !attachments, owner: current === owner, writable: !off && !current.failed && !!writable(view) && !!writable(listed) && (!current.share || current.share.state === "active"), attachments };
+    return { key: current.key, binding, copyInstance:listed?.people_copy_instance || "", copyIdentityMissing:relayFileCapability(view) && !attachments, owner: current === owner, writable: !off && !current.failed && !!writable(view) && !!writable(listed) && !roomFull(view, current) && (!current.share || current.share.state === "active"), attachments };
   }
   function relayFileCapability(view) {
     const limits = answer.people_attachments;
@@ -1782,6 +1934,17 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
       return onConfirmed(result);
     } finally { peopleFileFlights.delete(flight); }
   }
+  async function postCommentRequest(key, pending) {
+    try {
+      return await api(LIST + "/" + key + "/comments", { method: "POST", body: JSON.stringify(pending) });
+    } catch (error) {
+      if (error.status === 507 && open?.key === key) {
+        open.roomFullByPost = true;
+        panel.changed();
+      }
+      throw error;
+    }
+  }
   async function sendPeople(key, text, attachments, instance = "", admission = null) {
     const context = peopleContext();
     const current = open || (context?.owner ? owner : null);
@@ -1853,7 +2016,7 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
       peopleTextPending.set(scope, pending);
     }
     if (!durable && typeof toast === "function") toast("People message retry is available only while this page remains open." + (storageUnavailable ? " Previous saved retries could not be checked." : ""));
-    const result = await api(LIST + "/" + key + "/comments", { method: "POST", body: JSON.stringify(pending) });
+    const result = await postCommentRequest(key, pending);
     if (!Number.isSafeInteger(result?.seq) || result.seq <= 0) throw new Error("Comment delivery is unconfirmed");
     if (storageUnavailable) result.peopleTextStorageUnavailable = true;
     if (peopleTextPending.get(scope) === pending) peopleTextPending.delete(scope);
@@ -1968,7 +2131,7 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
     if (!resolved || anchor.getAttribute?.('href') !== resolved) return null;
     return {url:anchor.href || resolved, name:file.name};
   }
-  return { tick, refresh, refreshMarkers, bind, destroy, settled, selectActivity, setOwnerShare, localIdentityChanged, ownerSnapshot, ownerSnapshots, localReviewContexts, readRetainedPeoplePending, readRetainedPeopleTextPending, retirePeopleText, canPreparePrompt, capturePromptAuthority, sharedPreview, peopleContext, sendPeople, pendingPeople, pendingPeopleText, retryPeople, finishPeople, clearPeoplePending, fencePeoplePending, refreshPeopleRecovery, refreshRetainedPeopleRecovery, jumpToSource, loaded: () => hasAnswer, hasActivity: id => activities().some(view => "team/" + guestKey(view) === id), tab: { tabHTML, activities, groups, mineUnread, mineUnknown, ownerUnread, ownerUnreadStatus, open: openActivity, selected: selectedActivity, hub, hubJoin, hubDirect } };
+  return { tick, refresh, refreshMarkers, bind, syncHeaderButtons, roomSheetInput: () => roomSheetCheck(),  destroy, settled, selectActivity, setOwnerShare, localIdentityChanged, ownerSnapshot, ownerSnapshots, localReviewContexts, readRetainedPeoplePending, readRetainedPeopleTextPending, retirePeopleText, canPreparePrompt, capturePromptAuthority, sharedPreview, peopleContext, sendPeople, pendingPeople, pendingPeopleText, retryPeople, finishPeople, clearPeoplePending, fencePeoplePending, refreshPeopleRecovery, refreshRetainedPeopleRecovery, jumpToSource, loaded: () => hasAnswer, hasActivity: id => activities().some(view => "team/" + guestKey(view) === id), tab: { tabHTML, activities, groups, mineUnread, mineUnknown, ownerUnread, ownerUnreadStatus, open: openActivity, selected: selectedActivity, hub, hubJoin, hubDirect, hubNew } };
 }
 
 export function guestStateText(view) {

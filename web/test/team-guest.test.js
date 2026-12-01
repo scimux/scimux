@@ -5673,7 +5673,17 @@ const roomAnswer = (subs, dir) => ({ subscriptions: subs, servers: [{ id: RS, de
 function roomFixture(api, extra = {}) {
   const sheets = [];
   const counts = { closes: 0, confirms: [], selects: [], removed: 0 };
-  const f = nativeViewFixture(api, undefined, undefined, {
+  // A room's read answers its own view (the list is answered by the test's api).
+  const reading = async (path, opts) => {
+    const read = !opts || !opts.method || opts.method === 'GET';
+    if (read && path.startsWith('/api/team/subscriptions/')) {
+      const key = path.slice('/api/team/subscriptions/'.length).split('?')[0];
+      const listed = (await api('/api/team/subscriptions')).subscriptions.find(view => guestKey(view) === key);
+      return readAnswer([], 0, false, listed || {});
+    }
+    return api(path, opts);
+  };
+  const f = nativeViewFixture(reading, undefined, undefined, {
     hubSections,
     openSheet: id => sheets.push(id),
     closeSheets: () => { counts.closes++; },
@@ -5753,7 +5763,7 @@ test('G6: a post answered 507 closes the composer until a later list shows the r
   const f = roomFixture(api);
   await openRoom(f, v);
   assert.equal(f.feature.peopleContext().writable, true);
-  await f.feature.sendPeople('team/' + guestKey(v), 'hello').catch(() => {});
+  await f.feature.sendPeople(guestKey(v), 'hello').catch(() => {});
   assert.equal(f.feature.peopleContext().writable, false);
   subs = [roomView({ usage: { log_bytes: 10, log_max: 100, blob_bytes: 0, blob_max: 100, blobs: 0, blobs_max: 10 } })];
   await f.feature.refresh();
@@ -5777,7 +5787,7 @@ test('G6: the header buttons follow the room kind: group rename and leave; gener
   assert.equal(f.get('guestremove').hidden, false);
   assert.equal(f.get('guestremove').attrs['aria-label'], 'Leave group');
   assert.equal(f.get('roomrename').hidden, false);
-  const general = roomView({ chat: '0000000000000000', title: 'general', generation: 'g0', members: undefined });
+  const general = roomView({ chat: '0000000000000000', title: 'general', kind: 'general', generation: 'g0', members: undefined });
   const g = roomFixture(async () => roomAnswer([general], roomDir([{ chat: '0000000000000000', title: 'general', kind: 'general', member_count: 3, joined: true }])));
   await openRoom(g, general);
   assert.equal(g.get('guestremove').hidden, true);
@@ -5946,9 +5956,10 @@ test('G6: a late rename answer after the sheet closed is dropped', async () => {
 test('G6: the create sheet from (+) opens a new group and shows it', async () => {
   const v = roomView({});
   const created = roomView({ chat: 'new-chat', generation: 'n1', title: 'Journal club' });
+  let makes = false;
   const api = async (path, opts) => {
-    if (path === '/api/team/subscriptions') return roomAnswer([v]);
-    if (opts && opts.method === 'POST') return created;
+    if (path === '/api/team/subscriptions') return roomAnswer(makes ? [v, created] : [v]);
+    if (opts && opts.method === 'POST') { makes = true; return created; }
     return { subscriptions: [], servers: [], truncated: false };
   };
   const f = roomFixture(api);
@@ -5968,9 +5979,10 @@ test('G6: a late create answer after the sheet was cancelled opens nothing', asy
   const v = roomView({});
   let release;
   const gate = new Promise(resolve => { release = resolve; });
+  const late = roomView({ chat: 'late', generation: 'l1', title: 'Late' });
   const api = async (path, opts) => {
     if (path === '/api/team/subscriptions') return roomAnswer([v]);
-    if (opts && opts.method === 'POST') { await gate; return roomView({ chat: 'late', generation: 'l1', title: 'Late' }); }
+    if (opts && opts.method === 'POST') { await gate; return late; }
     return { subscriptions: [], servers: [], truncated: false };
   };
   const f = roomFixture(api);
@@ -5982,7 +5994,7 @@ test('G6: a late create answer after the sheet was cancelled opens nothing', asy
   click(f, 'roomsheetcancel');
   release();
   await f.feature.settled();
-  assert.deepEqual(f.counts.selects, ['team/' + guestKey(v)], 'nothing new opened');
+  assert.deepEqual(f.counts.selects, [], 'nothing new opened');
 });
 
 test('G6: a poll that removes the open room closes it and reports it removed', async () => {
@@ -5994,5 +6006,6 @@ test('G6: a poll that removes the open room closes it and reports it removed', a
   await f.feature.refresh();
   await f.feature.settled();
   assert.equal(f.counts.removed, 1);
-  assert.equal(f.get('chattitle').textContent, 'scimux');
+  click(f, 'roomrename');
+  assert.deepEqual(f.sheets, [], 'a closed room cannot be renamed');
 });

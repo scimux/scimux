@@ -93,6 +93,7 @@
         <button class="headtoggle" id="infobtn" aria-label="show details"></button>
         <button class="headtoggle" id="sharebtn" aria-label="share chat" title="Share chat" hidden></button>
         <button class="headtoggle" id="guestremove" type="button" aria-label="Leave shared chat and remove local copy" title="Leave shared chat and remove local copy" hidden></button>
+        <button class="headtoggle" id="roomrename" type="button" aria-label="Rename group" title="Rename group" hidden></button>
         <button class="headtoggle" id="bookmarksbtn" aria-label="open bookmarks"></button>
         <!-- dock only: closes the wall map's chat pop-out. Trailing, so it sits
              top-right where the bookmarks chevron does outside the dock. -->
@@ -106,6 +107,7 @@
           <span class="agent-logo" id="chatagentlogo"></span>
           <span class="meta" id="chatmeta"></span>
         </div>
+        <ul class="roommembers" id="chatmembers" hidden></ul>
         <button type="button" class="foldall" id="chatfoldall" hidden>Fold all intermediate agent bubbles</button>
         <div class="chatdesc" id="chatdesc"></div>
         <textarea class="chatdescbox" id="chatdescinput"></textarea>
@@ -362,6 +364,18 @@
   <div class="grab"></div>
   <h3 id="sendto_title">Send to&#8230;</h3>
   <div class="sect" id="sendto_list"></div>
+</div>
+
+<!-- New group and rename group (G6): one sheet for both. Its primary button is
+     Create or Rename; the error text sits in the note under the field. -->
+<div class="sheet" id="roomsheet" role="dialog" aria-labelledby="roomsheet_title">
+  <div class="grab"></div>
+  <h3 id="roomsheet_title">New group</h3>
+  <label class="sr-only" for="roomsheettitle">Group name</label>
+  <input id="roomsheettitle" type="text" maxlength="200" autocomplete="off" aria-describedby="roomsheetnote">
+  <div id="roomsheetnote" role="status"></div>
+  <button class="cta" id="roomsheetcancel" type="button">Cancel</button>
+  <button class="cta" id="roomsheetprimary" type="button" disabled>Create</button>
 </div>
 
 <div class="sheet" id="sharesheet">

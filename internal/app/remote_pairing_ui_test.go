@@ -257,6 +257,11 @@ func TestShareSheetSlotsAndConstruction(t *testing.T) {
 	if !strings.Contains(html, `<button class="headtoggle" id="sharebtn" aria-label="share chat" title="Share chat" hidden></button>`) {
 		t.Error("share button markup drifted")
 	}
+	guest := strings.Index(html, `id="guestremove"`)
+	rename := strings.Index(html, `id="roomrename"`)
+	if guest < 0 || rename < guest {
+		t.Error("the rename group button must follow the leave button in the chat header")
+	}
 	toprow := strings.Index(html, `class="toprow"`)
 	status := strings.Index(html, `id="sharestatus"`)
 	mission := strings.Index(html, `id="chatmission"`)
