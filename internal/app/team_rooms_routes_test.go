@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/scimux/scimux/internal/identity"
 	"github.com/scimux/scimux/internal/team"
 )
 
@@ -448,5 +449,170 @@ func TestRoomDocsCarryTheApprovedSentenceAndTheStorageNote(t *testing.T) {
 	}
 	if !strings.Contains(string(storage), "never written to `team-subs.json`") {
 		t.Error("storage invariant does not state that room data is not persisted")
+	}
+}
+
+// Coverage of the room routes' remaining paths: unknown shapes, unjoined
+// servers, a hello that fails, a write that is dropped, and a refresh that
+// fails, is refused, or does not list the room (G3 new-code rule).
+func TestRoomRoutesRefuseUnknownShapesAndUnjoinedServers(t *testing.T) {
+	script := newRoomScript()
+	h, _, _ := subSurface(t, script)
+	base := "/api/team/servers/" + teamServerID
+	for _, tc := range []struct{ method, path string }{
+		{http.MethodGet, base + "/rooms"},
+		{http.MethodPut, base + "/rooms"},
+		{http.MethodPost, base + "/rooms/" + roomChat},
+		{http.MethodPut, base + "/direct"},
+		{http.MethodPut, base + "/rooms/" + roomChat + "/membership/extra"},
+	} {
+		assertAPIError(t, doTeam(h, tc.method, tc.path, ""), http.StatusNotFound, "not_found")
+	}
+	unjoined := "/api/team/servers/" + teamOtherID
+	for _, tc := range []struct{ method, path, body string }{
+		{http.MethodPut, unjoined + "/rooms/" + roomChat, `{"title":"seminar"}`},
+		{http.MethodPut, unjoined + "/rooms/" + roomChat + "/membership", ""},
+		{http.MethodPut, unjoined + "/direct/" + subOwnerB, ""},
+	} {
+		assertAPIError(t, doTeam(h, tc.method, tc.path, tc.body), http.StatusNotFound, "not_found")
+	}
+	if n := len(script.snapshot()); n != 0 {
+		t.Fatalf("%d requests for unknown shapes or unjoined servers", n)
+	}
+}
+
+func TestRoomRenameRefusesAMalformedChat(t *testing.T) {
+	script := newRoomScript()
+	h, _, _ := subSurface(t, script)
+	assertAPIError(t, doTeam(h, http.MethodPut, routeRooms+"/NOTHEX", `{"title":"seminar"}`), http.StatusBadRequest, "bad_request")
+	if n := len(script.snapshot()); n != 0 {
+		t.Fatalf("%d requests for a malformed chat", n)
+	}
+}
+
+func TestRoomRoutesAnswerHelloFailures(t *testing.T) {
+	for _, tc := range []struct {
+		name, word string
+		helloCode  int
+		drop       string
+		status     int
+	}{
+		{"hello protocol", "bad_server", http.StatusInternalServerError, "", 502},
+		{"hello offline", "unreachable", 0, "/v1/hello", 502},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			script := newRoomScript()
+			script.helloStatus = tc.helloCode
+			script.dropPath = tc.drop
+			h, _, _ := subSurface(t, script)
+			assertAPIError(t, doTeam(h, http.MethodPost, routeRooms, `{"title":"seminar"}`), tc.status, tc.word)
+			for _, c := range script.snapshot() {
+				if c.auth != "" {
+					t.Fatalf("the token was sent after a failed hello: %s %s", c.method, c.path)
+				}
+			}
+		})
+	}
+}
+
+func TestRoomWriteDroppedAnswersUnreachable(t *testing.T) {
+	script := newRoomScript()
+	script.dropPath = "/v1/rooms"
+	h, _, _ := subSurface(t, script)
+	assertAPIError(t, doTeam(h, http.MethodPost, routeRooms, `{"title":"seminar"}`), http.StatusBadGateway, "unreachable")
+}
+
+func TestRoomWriteWhoseRefreshIsRefusedOrDoesNotListTheRoomAnswersItsWord(t *testing.T) {
+	group := roomChannel(roomChat, "seminar", "group", member(subOwner, "write"), "", "", 0)
+	for _, tc := range []struct {
+		name, word string
+		channels   string
+		status     int
+		code       int
+	}{
+		{"refused refresh", "refused", "", http.StatusUnauthorized, http.StatusBadGateway},
+		{"listed without the room", "store_unavailable", channelsOf(), 0, http.StatusInternalServerError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			script := newRoomScript()
+			script.answer("POST /v1/rooms", http.StatusCreated, group)
+			script.channelsStatus = tc.status
+			script.setChannels(channelsOf())
+			if tc.channels != "" {
+				script.setChannels(tc.channels)
+			}
+			h, _, _ := subSurface(t, script)
+			rec := doTeam(h, http.MethodPost, routeRooms, `{"title":"seminar"}`)
+			if rec.Code != tc.code {
+				t.Fatalf("status %d %s, want %d", rec.Code, rec.Body.String(), tc.code)
+			}
+			if tc.word != "store_unavailable" {
+				assertAPIError(t, rec, tc.code, tc.word)
+			}
+		})
+	}
+}
+
+func TestRoomWriteWithDamagedStateAnswersStoreUnavailable(t *testing.T) {
+	script := newRoomScript()
+	group := roomChannel(roomChat, "seminar", "group", member(subOwner, "write"), "", "", 0)
+	script.answer("POST /v1/rooms", http.StatusCreated, group)
+	script.setChannels(channelsOf(group))
+	h, dir, _ := subSurface(t, script)
+	if err := os.WriteFile(filepath.Join(dir, team.SubsFile), []byte("not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	assertAPIError(t, doTeam(h, http.MethodPost, routeRooms, `{"title":"seminar"}`), http.StatusInternalServerError, "store_unavailable")
+
+	script2 := newRoomScript()
+	script2.answer("POST /v1/rooms", http.StatusCreated, group)
+	h2, dir2, _ := subSurface(t, script2)
+	if err := os.WriteFile(filepath.Join(dir2, identity.InstallationFile), []byte("not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	assertAPIError(t, doTeam(h2, http.MethodPost, routeRooms, `{"title":"seminar"}`), http.StatusInternalServerError, "store_unavailable")
+}
+
+// The room routes sit behind the same mutation guard as the other team writes:
+// a missing CSRF token is refused before any request reaches the server.
+func TestRoomRoutesAreBehindTheMutationGuard(t *testing.T) {
+	script := newRoomScript()
+	group := roomChannel(roomChat, "seminar", "group", member(subOwner, "write"), "", "", 0)
+	script.answer("POST /v1/rooms", http.StatusCreated, group)
+	script.setChannels(channelsOf(group))
+	h, _, _ := subSurface(t, script)
+	guarded := guardMutations(h)
+	call := func(withToken bool) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8787"+routeRooms, strings.NewReader(`{"title":"seminar"}`))
+		req.Header.Set("Content-Type", "application/json")
+		if withToken {
+			req.Header.Set("X-Scimux-CSRF", csrfToken)
+		}
+		rec := httptest.NewRecorder()
+		guarded.ServeHTTP(rec, req)
+		return rec
+	}
+	if rec := call(false); rec.Code != http.StatusForbidden {
+		t.Fatalf("a write without the CSRF token: %d %s", rec.Code, rec.Body.String())
+	}
+	if n := len(callsWith(script.snapshot(), http.MethodPost, "/v1/rooms")); n != 0 {
+		t.Fatalf("a write without the CSRF token reached the server %d times", n)
+	}
+	if rec := call(true); rec.Code != http.StatusCreated {
+		t.Fatalf("a write with the CSRF token: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// Join and direct need the rooms capability just as create does.
+func TestJoinAndDirectNeedTheRoomsCapability(t *testing.T) {
+	script := newRoomScript()
+	script.roomsHeader = false
+	h, _, _ := subSurface(t, script)
+	assertAPIError(t, doTeam(h, http.MethodPut, routeRooms+"/"+roomChat+"/membership", ""), http.StatusNotFound, "not_found")
+	assertAPIError(t, doTeam(h, http.MethodPut, routeRooms[:len(routeRooms)-len("/rooms")]+"/direct/"+subOwnerB, ""), http.StatusNotFound, "not_found")
+	for _, c := range script.snapshot() {
+		if c.path != "/v1/hello" {
+			t.Fatalf("a request reached a server without rooms: %s %s", c.method, c.path)
+		}
 	}
 }
