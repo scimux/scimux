@@ -278,3 +278,81 @@ func TestCreateRoomSendsTheTitleAndOpenDirectReportsCreated(t *testing.T) {
 		t.Fatalf("a new direct chat answers 201: created=%v err=%v", created, err)
 	}
 }
+
+// Error paths of the room calls (G2 coverage): transport failure, bodies that
+// are not valid room answers, and a body that cannot be encoded.
+func TestRoomCallsReportUnreachableServerAndBadAnswers(t *testing.T) {
+	gone := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	gone.Close()
+	c := NewClient()
+	ctx := context.Background()
+	if _, err := c.Rooms(ctx, gone.URL, rToken); !errors.Is(err, ErrUnreachable) {
+		t.Fatalf("Rooms on a closed server: %v", err)
+	}
+	if _, _, err := c.OpenDirect(ctx, gone.URL, rToken, rBen); !errors.Is(err, ErrUnreachable) {
+		t.Fatalf("OpenDirect on a closed server: %v", err)
+	}
+	if _, err := c.JoinRoom(ctx, gone.URL, rToken, rGroup); !errors.Is(err, ErrUnreachable) {
+		t.Fatalf("JoinRoom on a closed server: %v", err)
+	}
+
+	bad := map[string]canned{
+		"GET /v1/rooms":                           {status: 200, body: "{\"rooms\":[{\"chat\":\"\xff\"}],\"capable_seats\":[]}"},
+		"POST /v1/rooms":                          {status: 201, body: `{}`},
+		"PUT /v1/direct/" + rBen:                  {status: 201, body: `{}`},
+		"PUT /v1/rooms/" + rGroup + "/membership": {status: 200, body: `{}`},
+	}
+	srv, _ := newRoomsFake(t, bad)
+	if _, err := c.Rooms(ctx, srv.URL, rToken); !errors.Is(err, ErrProtocol) {
+		t.Fatalf("a room answer that is not UTF-8: %v", err)
+	}
+	if _, err := c.CreateRoom(ctx, srv.URL, rToken, "seminar"); !errors.Is(err, ErrProtocol) {
+		t.Fatalf("a create answer without a channel: %v", err)
+	}
+	if _, _, err := c.OpenDirect(ctx, srv.URL, rToken, rBen); !errors.Is(err, ErrProtocol) {
+		t.Fatalf("a direct answer without a channel: %v", err)
+	}
+	if _, err := c.JoinRoom(ctx, srv.URL, rToken, rGroup); !errors.Is(err, ErrProtocol) {
+		t.Fatalf("a join answer without a channel: %v", err)
+	}
+
+	entry, _ := newRoomsFake(t, map[string]canned{"GET /v1/rooms": {status: 200, body: `{"rooms":[1],"capable_seats":[]}`}})
+	if _, err := c.Rooms(ctx, entry.URL, rToken); !errors.Is(err, ErrProtocol) {
+		t.Fatalf("a room entry that is not an object: %v", err)
+	}
+}
+
+// A body that cannot be encoded refuses the create and the rename before any
+// request is sent (the hook is the one channel writes already use in tests).
+func TestRoomTitleBodyThatCannotBeEncodedSendsNothing(t *testing.T) {
+	orig := marshalChannelBody
+	t.Cleanup(func() { marshalChannelBody = orig })
+	marshalChannelBody = func(any) ([]byte, error) { return nil, errors.New("synthetic encode failure") }
+	srv, f := newRoomsFake(t, map[string]canned{})
+	c := NewClient()
+	if _, err := c.CreateRoom(context.Background(), srv.URL, rToken, "seminar"); !errors.Is(err, ErrProtocol) {
+		t.Fatalf("create: %v", err)
+	}
+	if _, err := c.RenameRoom(context.Background(), srv.URL, rToken, rGroup, "seminar"); !errors.Is(err, ErrProtocol) {
+		t.Fatalf("rename: %v", err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.calls) != 0 {
+		t.Fatalf("a body that cannot be encoded sent %d requests", len(f.calls))
+	}
+}
+
+// A room listed with an unknown kind, or with a rename stamp that is not a
+// seat ID, is refused as a protocol error (§10, §6 rules).
+func TestRoomListingRefusesUnknownKindAndBadStamp(t *testing.T) {
+	member := `{"seat":"` + rAda + `","access":"write"}`
+	badKind := roomObj(rGroup, "weird", "write", member)
+	badStamp := `{"owner":"` + rSrv + `","chat":"` + rGroup + `","title":"seminar","generation":"` + rGroupG + `","created_at":"` + rCreated + `","access":"write","mirror_last":0,"comments_last":0,"kind":"group","members":[` + member + `],"renamed_by":"not-a-seat"}`
+	for name, obj := range map[string]string{"kind": badKind, "stamp": badStamp} {
+		srv, _ := newRoomsFake(t, map[string]canned{"GET /v1/channels": {status: 200, body: `{"channels":[` + obj + `]}`}})
+		if _, err := NewClient().ChannelsRooms(context.Background(), srv.URL, rToken, true, true); !errors.Is(err, ErrProtocol) {
+			t.Fatalf("a room with a bad %s: %v, want ErrProtocol", name, err)
+		}
+	}
+}

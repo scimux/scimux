@@ -420,3 +420,20 @@ func TestRoomSubscriptionsDecodeWithTheBaseStruct(t *testing.T) {
 		t.Fatalf("the room is not in the file: %s", raw)
 	}
 }
+
+// TestRoomOwnerNameFollowsTheServerName: a room subscription whose owner name
+// is stale takes the server's current name on the next listing (G2).
+func TestRoomOwnerNameFollowsTheServerName(t *testing.T) {
+	script := roomsScript(roomChannel(roomChat, "Synthetic room", "group", member(subOwner, "write"), "", "", 0))
+	h, dir, _ := subSurface(t, script)
+	seedSub(t, dir, team.Subscription{
+		Server: teamServerID, Owner: teamServerID, Chat: roomChat, Generation: subGen,
+		ServerName: "Lab One", OwnerName: "Old name", Title: "Synthetic room",
+		Access: "write", State: "live", FirstSeen: "2026-11-12T09:30:00Z",
+	})
+	holdClock(t, h)
+	list, _ := readSubList(t, h)
+	if sub := mustFindSub(t, list, teamServerID, roomChat, subGen); sub.OwnerName != "Lab One" {
+		t.Fatalf("a room's owner name is the server name: %+v", sub)
+	}
+}
