@@ -83,9 +83,12 @@ func ReplayEdits(records []MirrorRecord) map[uint64]EditEvent {
 }
 
 // peopleCommentHasFiles reports whether a body that already passed
-// ValidPeopleCommentRecord carries at least one attachment.
+// ValidPeopleCommentRecord carries at least one stored file. Files live under
+// people_attachments, the key scimux writes for file comments.
 func peopleCommentHasFiles(raw []byte) bool {
-	var body peopleCommentBody
+	var body struct {
+		Files []json.RawMessage `json:"people_attachments"`
+	}
 	_ = json.Unmarshal(raw, &body)
-	return len(body.Attachments) > 0
+	return len(body.Files) > 0
 }
