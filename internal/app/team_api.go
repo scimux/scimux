@@ -112,6 +112,10 @@ func (h *teamHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.serveSubscriptions(w, r)
 		return
 	}
+	if roomsRoute(r.URL.Path) {
+		h.serveRooms(w, r)
+		return
+	}
 	id, action, ok := splitTeamServerPath(r.URL.Path)
 	if !ok {
 		writeTeamError(w, http.StatusNotFound, "not_found")

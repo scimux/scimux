@@ -42,3 +42,14 @@ func TestValidRoomChatIsSixteenLowerHex(t *testing.T) {
 		}
 	}
 }
+
+func TestValidSeatIDIsThirtyTwoLowerHex(t *testing.T) {
+	if !ValidSeatID("11111111111111111111111111111111") {
+		t.Fatal("thirty-two lower-case hex digits are a seat ID")
+	}
+	for _, seat := range []string{"", "1111111111111111111111111111111", "111111111111111111111111111111111", "1111111111111111111111111111111G", "1111111111111111111111111111111A"} {
+		if ValidSeatID(seat) {
+			t.Errorf("%q is not a seat ID", seat)
+		}
+	}
+}

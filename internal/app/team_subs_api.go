@@ -1740,6 +1740,10 @@ func (h *teamHandler) removeSubscription(w http.ResponseWriter, r *http.Request,
 			return
 		}
 	}
+	if sub.State == "live" && roomSubscriptionCannotLeave(id) {
+		writeTeamError(w, http.StatusConflict, "cannot_leave")
+		return
+	}
 	if sub.State == "live" {
 		if joined {
 			err = h.confirmed(r.Context(), server)

@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -194,9 +196,25 @@ func (c *Client) roomWrite(ctx context.Context, method, baseURL, path, token str
 
 // ValidRoomTitle reports whether a room title is allowed (protocol §10): 1 to
 // 80 bytes of UTF-8, no control character, no leading or trailing space.
-// G3 red stub: always false until the green commit.
-func ValidRoomTitle(title string) bool { return false }
+func ValidRoomTitle(title string) bool {
+	if len(title) < 1 || len(title) > 80 || !utf8.ValidString(title) {
+		return false
+	}
+	if strings.TrimSpace(title) != title {
+		return false
+	}
+	for _, r := range title {
+		if unicode.IsControl(r) {
+			return false
+		}
+	}
+	return true
+}
 
-// ValidRoomChat reports whether a chat ID has the shape of a room's (16
-// lower-case hex digits). G3 red stub.
-func ValidRoomChat(chat string) bool { return false }
+// ValidRoomChat reports whether a chat ID has the shape of a room's: 16
+// lower-case hex digits (protocol §10).
+func ValidRoomChat(chat string) bool { return validHex(chat, 16) }
+
+// ValidSeatID reports whether a seat ID has the shape of a seat's: 32
+// lower-case hex digits.
+func ValidSeatID(seat string) bool { return validHex(seat, 32) }

@@ -103,7 +103,7 @@ func TestRoomCreateAnswersTheRoomViewAfterAnImmediateRefresh(t *testing.T) {
 
 func TestRoomRoutesRefuseBadInputBeforeAnyNetworkCall(t *testing.T) {
 	long := `{"title":"` + strings.Repeat("x", 5000) + `"}`
-	chatPath := routeRooms + "/rooms/" + roomChat
+	chatPath := routeRooms + "/" + roomChat
 	for _, tc := range []struct{ name, method, path, body string }{
 		{"empty body", http.MethodPost, routeRooms, ""},
 		{"not JSON", http.MethodPost, routeRooms, "{"},
@@ -117,7 +117,7 @@ func TestRoomRoutesRefuseBadInputBeforeAnyNetworkCall(t *testing.T) {
 		{"rename empty", http.MethodPut, chatPath, `{"title":""}`},
 		{"rename unknown field", http.MethodPut, chatPath, `{"title":"x","x":1}`},
 		{"join with a body", http.MethodPut, chatPath + "/membership", `{"x":1}`},
-		{"join with a malformed chat", http.MethodPut, routeRooms + "/rooms/NOTHEX/membership", ""},
+		{"join with a malformed chat", http.MethodPut, routeRooms + "/NOTHEX/membership", ""},
 		{"direct with a malformed seat", http.MethodPut, routeRooms[:len(routeRooms)-len("/rooms")] + "/direct/bad", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -164,7 +164,7 @@ func TestRoomRoutesSendNoTokenToAServerThatIsNotTheStoredOne(t *testing.T) {
 
 func TestRoomRoutesMapEveryStatusToItsWord(t *testing.T) {
 	group := roomChannel(roomChat, "seminar", "group", member(subOwner, "write"), "", "", 0)
-	chatPath := routeRooms + "/rooms/" + roomChat
+	chatPath := routeRooms + "/" + roomChat
 	type route struct {
 		name, method, path, body, key string
 		statuses                      []int
@@ -205,7 +205,7 @@ func TestRoomRoutesMapEveryStatusToItsWord(t *testing.T) {
 func TestRoomRoutesAnswerTheRoomViewOfEachWrite(t *testing.T) {
 	group := roomChannel(roomChat, "seminar", "group", member(subOwner, "write"), "", "", 0)
 	direct := roomChannel(routeDirect, "", "direct", member(subOwner, "write")+","+member(subOwnerB, "write"), "", "", 0)
-	chatPath := routeRooms + "/rooms/" + roomChat
+	chatPath := routeRooms + "/" + roomChat
 	directPath := routeRooms[:len(routeRooms)-len("/rooms")] + "/direct/" + subOwnerB
 	for _, tc := range []struct {
 		name, method, path, body, key string
@@ -427,5 +427,26 @@ func TestLastLeaverRemovesTheRoomFromTheList(t *testing.T) {
 	list, _ := readSubList(t, h)
 	if _, ok := findSub(list, teamServerID, roomChat, subGen); ok {
 		t.Fatalf("the deleted room is still listed: %+v", list.Subscriptions)
+	}
+}
+
+// The maintainer-approved Non-goals sentence (H9) and the storage note for room
+// data are part of the documented contract; both are checked against the files.
+func TestRoomDocsCarryTheApprovedSentenceAndTheStorageNote(t *testing.T) {
+	root := filepath.Join("..", "..")
+	readme, err := os.ReadFile(filepath.Join(root, "README.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sentence := "Colleagues on a team server can also talk in shared groups and direct chats; no agent takes part in them."
+	if !strings.Contains(strings.Join(strings.Fields(string(readme)), " "), sentence) {
+		t.Error("README missing the approved rooms sentence")
+	}
+	storage, err := os.ReadFile(filepath.Join(root, "docs", "invariants", "storage.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(storage), "never written to `team-subs.json`") {
+		t.Error("storage invariant does not state that room data is not persisted")
 	}
 }

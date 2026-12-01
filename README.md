@@ -330,7 +330,7 @@ scimux is not a scheduler, task queue, browser terminal, plugin host, or
 cloud store. It manages only chats it started, and never takes over unrelated
 agent processes or histories. It is a single-user supervisor for agents
 running on your machine: invite colleagues to watch a chat live and weigh in,
-but your agent takes orders from you alone.
+but your agent takes orders from you alone. Colleagues on a team server can also talk in shared groups and direct chats; no agent takes part in them.
 
 ## Development
 
