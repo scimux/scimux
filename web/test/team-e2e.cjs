@@ -765,6 +765,10 @@ async function stage2SharedActions(mode,ownerSeat,otherSeat,readerSeat,observerS
   await ownerReaction.click();await ownerMessage.locator('[data-reaction-choice="thumbs_up"]').click();
   await ownerMessage.locator('[data-reaction="thumbs_up"] span').last().filter({hasText:'1'}).waitFor({timeout:40000});
   assertID('stage2-reaction-independent-remove-'+mode,await ownerMessage.locator('[data-reaction="thumbs_up"].mine').count()===0&&await readerMessage.locator('[data-reaction="thumbs_up"].mine').count()===0&&await observerMessage.locator('[data-reaction="thumbs_up"].mine').count()===1);
+  /* The owner's view shows the removal at once; the reload checks retention only after the removal has reached the relay
+     (on desktop the relay has just restarted, and an unsent intent is page-local by design). */
+  await readerMessage.locator('[data-reaction="thumbs_up"] span').last().filter({hasText:'1'}).waitFor({timeout:40000});
+  await observerMessage.locator('[data-reaction="thumbs_up"] span').last().filter({hasText:'1'}).waitFor({timeout:40000});
   await owner.reload({waitUntil:'networkidle'});await owner.locator('#msgs .gmsg[data-cseq="'+seq+'"] [data-reaction="thumbs_up"]').waitFor({timeout:40000});
   await reader.reload({waitUntil:'networkidle'});await reader.locator('#msgs .gmsg[data-cseq="'+seq+'"] [data-reaction="thumbs_up"]').waitFor({timeout:40000});
   await observer.reload({waitUntil:'networkidle'});await observer.locator('#msgs .gmsg[data-cseq="'+seq+'"] [data-reaction="thumbs_up"]').waitFor({timeout:40000});
