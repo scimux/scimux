@@ -3361,6 +3361,54 @@ test('D6c: a room that answers 507 to a People file publish is the room-full sta
   }
 });
 
+// D6c (upload): plan §2.4. A room's People file upload answered 507 is the room-full state.
+// The composer's upload is the real path: composer.addFiles stages the file and POSTs it to
+// the room's attachments route; the 507 answer must reach the guest.
+test('D6c: a room whose People file upload answers 507 is the room-full state, through the composer', async () => {
+  const x = await pendingFenceFixture({room:true});
+  const f = x.f;
+  const uploads = [];
+  const roots = {};
+  for (const id of ['recovery', 'destinationPeople', 'destinationAgent', 'destination', 'sendbtn', 'promptbar', 'prompt', 'attstage', 'attmenu', 'attimg', 'attfile', 'attadd']) roots[id] = composerElement();
+  let composer = null;
+  const fetchImpl = async path => { uploads.push(String(path)); return new Response(JSON.stringify({error:'server_full'}), {status:507}); };
+  try {
+    composer = createComposerFeature({
+      roots,
+      document: { execCommand: () => false, activeElement: null, body: composerElement(), documentElement: composerElement(), createElement: () => composerElement(), addEventListener() {}, removeEventListener() {} },
+      storage: { getItem: () => null, setItem() {}, removeItem() {} },
+      sel: () => 'team/' + x.key,
+      nodeById: () => null,
+      alert: () => {},
+      esc: text => String(text),
+      icons: {},
+      now: () => 1_000_000,
+      agentAllowed: () => false,
+      peopleContext: () => f.feature.peopleContext(),
+      sendPeople: (...args) => f.feature.sendPeople(...args),
+      peopleFileStore: x.store,
+      randomBytes: () => new Uint8Array([9,8,7,6,5,4,3,2]),
+      fetchImpl,
+      withCsrf: opts => opts,
+      FormData: globalThis.FormData,
+      URL: { createObjectURL: () => 'blob:synthetic', revokeObjectURL() {} },
+    });
+    composer.bind();
+    composer.onSelect();
+    await f.feature.settled();
+    await composer.addFiles([new File(['abc'], 'synthetic.txt', {type:'text/plain'})], 'team/' + x.key);
+    for (let i = 0; i < 200 && (uploads.length === 0 || f.feature.peopleContext()?.writable !== false); i++) await new Promise(resolve => setTimeout(resolve, 5));
+    assert.equal(uploads.length, 1, 'the file was uploaded once');
+    assert.match(uploads[0], /\/attachments\?/);
+    assert.equal(f.feature.peopleContext().writable, false, 'an upload answered 507 makes the room full');
+    assert.equal(f.get('gueststate').textContent, 'This group is full — ask the server operator', 'the header says the group is full');
+  } finally {
+    composer?.destroy();
+    x.posts.forEach(post => post.reject(Error('fixture cleanup')));
+    f.feature.destroy();
+  }
+});
+
 test('current People pending lookup returns null for an empty current slot', async () => {
   const view={...base,access:'write',people_copy_instance:'1'.repeat(32)},storage={persistent:true,getItem:()=>null,setItem(){},removeItem(){}};
   const f=nativeViewFixture(async path=>path==='/api/team/subscriptions'?list([view]):readAnswer([],0,false,view),undefined,undefined,{storage});
