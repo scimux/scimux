@@ -94,14 +94,17 @@ func TestClaudeHookSettingsGrantsAddDirs(t *testing.T) {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-	if !reflect.DeepEqual(keys, []string{"hooks", "permissions"}) {
-		t.Fatalf("top-level keys = %v, want [hooks permissions]", keys)
+	if !reflect.DeepEqual(keys, []string{"hooks", "permissions", "skillOverrides"}) {
+		t.Fatalf("top-level keys = %v, want [hooks permissions skillOverrides]", keys)
 	}
 	if got := grantedClaudeDirs(t, grant); !reflect.DeepEqual(got, []string{dir}) {
 		t.Fatalf("additionalDirectories = %v, want [%s]", got, dir)
 	}
 	if !reflect.DeepEqual(grant["hooks"], bare["hooks"]) {
 		t.Fatalf("granting a dir changed the hooks document:\nwith:    %s\nwithout: %s", grantRaw, bareRaw)
+	}
+	if !reflect.DeepEqual(grant["skillOverrides"], bare["skillOverrides"]) {
+		t.Fatalf("granting a dir changed skillOverrides:\nwith:    %s\nwithout: %s", grantRaw, bareRaw)
 	}
 }
 

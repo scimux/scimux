@@ -317,8 +317,11 @@ func TestClaudeHookSettingsJSONIsPrivateSessionStartOnly(t *testing.T) {
 		t.Fatalf("settings JSON: %v\n%s", err, raw)
 	}
 	hooks, _ := doc["hooks"].(map[string]any)
-	if hooks == nil || len(doc) != 1 {
-		t.Fatalf("settings must contain only hooks, got %s", raw)
+	// The only other top-level key without granted dirs is the
+	// auto-mode-setup offer suppression pinned by
+	// TestClaudeHookSettingsTurnOffAutoModeSetupOffer.
+	if hooks == nil || len(doc) != 2 || doc["skillOverrides"] == nil {
+		t.Fatalf("settings must contain only hooks and skillOverrides, got %s", raw)
 	}
 	starts, _ := hooks["SessionStart"].([]any)
 	if len(starts) != 1 {
