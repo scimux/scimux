@@ -503,10 +503,7 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
     if (!event.target.closest) return false;
     const act = event.target.closest("[data-edit-act]");
     /* A click in the field itself is the editor's, not the bubble's: it must not toggle the action row. */
-    if (!act) {
-      trackField(event.target);
-      return Boolean(event.target.closest(".message-editor"));
-    }
+    if (!act) { trackField(event.target); return Boolean(event.target.closest(".message-editor")); }
     const kind = act.dataset.editAct;
     if (kind === "cancel") cancelEditor();
     else if (kind === "save") saveEditor();
@@ -519,22 +516,14 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
     const state = saveState(editor.original, editor.draft, editor.reason, editor.files);
     editor.turn.querySelector('[data-edit-act="save"]').disabled = state.disabled;
   }
-  /* The draft and the caret of the open field, kept as the reader types or moves, so a rebuild can put them back. */
+  /* The draft and caret of the open field, kept as the reader types or moves, so a rebuild can put them back. */
   function trackField(target) {
     if (!editor || target !== editor.turn.querySelector("[data-edit-field]")) return false;
-    editor.draft = target.value;
-    editor.start = target.selectionStart;
-    editor.end = target.selectionEnd;
+    Object.assign(editor, {draft:target.value, start:target.selectionStart, end:target.selectionEnd});
     return true;
   }
-  /* Keyboard and selection changes move the caret the rebuild restores; the event target is the field or it is nothing. */
-  function editCaret(event) {
-    trackField(event.target);
-  }
-  /* Why the open editor's Save is off for its message, or "" while the message can still be edited. */
-  function editorReason(current, entry) {
-    return editableEntry(current, entry) ? "" : "This chat can no longer be edited.";
-  }
+  function editCaret(event) { trackField(event.target); }
+  function editorReason(current, entry) { return editableEntry(current, entry) ? "" : "This chat can no longer be edited."; }
   /* An open editor follows its own message. When the message can no longer be edited, Save is disabled with the reason and
      the draft stays. The editor is redrawn only when the reason changes, and the draft is carried over. */
   function syncEditor(current) {
@@ -553,18 +542,14 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
   function dropEditor(copy) {
     if (editor && editor.copy === copy) editor = null;
   }
-  /* A timeline rebuild replaces the editor's turn. The editor is put back on the turn that now shows the same comment, with its
-     draft, reason and caret. Focus returns only when it had fallen to nothing. A comment that is no longer shown ends the editor silently. */
+  /* A rebuild replaces the editor's turn: the editor goes back on the turn showing the same comment, else ends silently. */
   function restoreEditor() {
     if (!editor) return;
     const {copy, seq} = editor;
     const turn = [...doc.querySelectorAll("#msgs [data-cseq]")].find(item => item.dataset.gkey === copy.key && item.dataset.cseq === String(seq));
     const body = turn?.querySelector("[data-edit-body]");
     const entry = copy.entries.get("comments/" + seq);
-    if (!body || !entry) {
-      editor = null;
-      return;
-    }
+    if (!body || !entry) { editor = null; return; }
     if (turn === editor.turn) return;
     const reason = editorReason(copy, entry);
     const state = saveState(editor.original, editor.draft, reason, editor.files);
@@ -1534,8 +1519,7 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
     $("guestmore").addEventListener("click", more);
     removeBubbleListeners = bubbleController.listen($("msgs"), {click:sharedClick, keydown:panelKeydown});
     $("msgs").addEventListener("input", editInput);
-    $("msgs").addEventListener("keyup", editCaret);
-    $("msgs").addEventListener("select", editCaret);
+    for (const type of ["keyup", "select"]) $("msgs").addEventListener(type, editCaret);
     const messages = $("msgs");
     const reactionClick = event => reactionUI.handle(event);
     const reactionHover = event => reactionUI.hover(event);
@@ -1571,8 +1555,7 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
       removeBubbleListeners();
       removeBubbleListeners = null;
       $("msgs").removeEventListener("input", editInput);
-      $("msgs").removeEventListener("keyup", editCaret);
-      $("msgs").removeEventListener("select", editCaret);
+      for (const type of ["keyup", "select"]) $("msgs").removeEventListener(type, editCaret);
       removeReactionListeners?.();
       removeReactionListeners = null;
       $("guestremove").removeEventListener("click", removeClick);

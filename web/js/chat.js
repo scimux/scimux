@@ -3094,7 +3094,6 @@ export function createChatFeature(deps){
     renderPeekHost(n, paneState);
 
     renderBubbleActions();
-    /* A rebuilt timeline drops any open People editor; the owner's editor is put back on its turn here. */
     d.discussionRendered?.();
     const foldScrolled = !!foldAnchor;
     if (foldAnchor) restoreFoldAnchor(el);
