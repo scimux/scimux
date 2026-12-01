@@ -765,8 +765,11 @@ body.cards-open #msgs { overflow: hidden; }
 .chat-subtitle .mission { flex: 1 1 0; min-width: 0; }
 #chathead.compact .chat-subtitle:has(#gueststate:not([hidden])) .mission { max-height: 40px; opacity: 1; }
 #gueststate { flex: 0 1 auto; max-width: 45%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-/* A room near or at its limit says so in the warning colour (review-G6 B6). */
-#gueststate.warn { color: var(--attn); font-weight: 600; }
+/* A room near or at its limit says so in the warning colour (review-G6 B6). The
+   attention yellow is too light for text on a light header (1.4:1), so the warning
+   is a filled chip: --attn behind ink text, the pattern of the attention chips in
+   map.css. Ink on --attn is 11:1 in light and 12:1 in dark (D7, G9b). */
+#gueststate.warn { color: #1C1C1E; background: var(--attn); font-weight: 600; border-radius: 6px; padding: 0 6px; }
 #chathead #guestremove { width: 44px; height: 44px; }
 #msgs .turn.user .gwho { color: #fff; }
 @media (prefers-color-scheme: dark) {
