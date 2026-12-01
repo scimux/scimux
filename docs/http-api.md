@@ -1866,7 +1866,9 @@ The list answer adds `directory`, one entry per joined server whose last hello
 had rooms: `{"server","self","rooms":[{"chat","title","kind","member_count","joined"}],"seats":[{"id","name"}]}`.
 A room in `rooms` carries `usage` when the seat has joined it. `self` is this seat's
 ID. `seats` are in the order the server sent them. `capable_seats` lists the seats
-that asked for rooms since the server started, when the server sent them. `stale`
+that asked for rooms since the server started. It is `[]` when the server answered
+with no capable seats, and absent until the server has answered (or from an old
+server); the page shows "needs to update" only when the list is present. `stale`
 is `true` when the last `GET /v1/rooms` failed; the channel answer is still applied
 and `servers[].delivery` is unchanged. A server that is offline or refused keeps its
 last entry with no extra field. The directory is built on the existing 10-second

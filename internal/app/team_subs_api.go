@@ -45,9 +45,11 @@ type subAsk struct {
 	peopleProbe   uint64
 	// Rooms (G2): the last hello's capability, the room objects of the last
 	// channels answer, the last GET /v1/rooms answer and its roster.
-	rooms      bool
-	roomList   map[subKey]team.Channel
-	dirRooms   []team.RoomEntry
+	rooms    bool
+	roomList map[subKey]team.Channel
+	dirRooms []team.RoomEntry
+	// dirCapable is nil until an answer has been applied; an answer always
+	// carries capable_seats, possibly empty, so the copy below is non-nil.
 	dirCapable []string
 	dirStale   bool
 	dirSeats   []team.Seat
@@ -180,7 +182,7 @@ type directoryEntry struct {
 	Self         string          `json:"self"`
 	Rooms        []directoryRoom `json:"rooms"`
 	Seats        []directorySeat `json:"seats"`
-	CapableSeats []string        `json:"capable_seats,omitempty"`
+	CapableSeats *[]string       `json:"capable_seats,omitempty"`
 	Stale        bool            `json:"stale,omitempty"`
 }
 
@@ -741,7 +743,8 @@ func rememberRooms(asks map[string]subAsk, outcome subOutcome, now time.Time) {
 	if outcome.roomsAsked && outcome.delivery == "ok" {
 		ask.dirStale = !outcome.roomsOK
 		if outcome.roomsOK {
-			ask.dirRooms, ask.dirCapable = outcome.roomsAns.Rooms, outcome.roomsAns.CapableSeats
+			ask.dirRooms = outcome.roomsAns.Rooms
+			ask.dirCapable = append([]string{}, outcome.roomsAns.CapableSeats...)
 		}
 	}
 	asks[outcome.entry.ID] = ask
@@ -1057,7 +1060,12 @@ func (h *teamHandler) directoryLocked(inst string, entries []team.Entry) []direc
 		if !ask.rooms {
 			continue
 		}
-		dir := directoryEntry{Server: entry.ID, Self: inst, Rooms: []directoryRoom{}, Seats: []directorySeat{}, CapableSeats: ask.dirCapable, Stale: ask.dirStale}
+		dir := directoryEntry{Server: entry.ID, Self: inst, Rooms: []directoryRoom{}, Seats: []directorySeat{}, Stale: ask.dirStale}
+		if ask.dirCapable != nil {
+			// Present as [] when the server has no capable seats; absent until it answers.
+			capable := ask.dirCapable
+			dir.CapableSeats = &capable
+		}
 		for _, room := range ask.dirRooms {
 			dir.Rooms = append(dir.Rooms, directoryRoom{Chat: room.Chat, Title: room.Title, Kind: room.Kind, MemberCount: room.MemberCount, Joined: room.Joined, Usage: room.Usage})
 		}
