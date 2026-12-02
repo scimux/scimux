@@ -2,6 +2,7 @@ package findindex
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -182,5 +183,21 @@ func TestSweepDefersANewLogBeyondItsBound(t *testing.T) {
 	}
 	if swHas(t, m, "newborn") || !swHas(t, m, "retry") {
 		t.Fatal("a deferred new log is in the answer, or the examined logs are not")
+	}
+}
+
+func TestSweepBoundedPassOfAVanishedLogIsNotDeferred(t *testing.T) {
+	m := NewMaintainer()
+	in, a, _ := swLogs(t)
+	mustUpdate(t, m, in)
+	if err := os.Remove(a); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := m.Sweep(in, Sweep{Bound: TopUpBytes})
+	if err != nil || len(rep.Deferred) != 0 || len(rep.Skipped) != 0 {
+		t.Fatalf("bounded pass of a vanished log: err %v deferred %q skipped %q", err, rep.Deferred, rep.Skipped)
+	}
+	if swHas(t, m, "retry a1") {
+		t.Fatal("a vanished log is still answered")
 	}
 }
