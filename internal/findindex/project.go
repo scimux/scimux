@@ -450,11 +450,7 @@ func availability(src ChatSource, eff assetMeta) Availability {
 
 // noteItems returns one item per current note section, or one item for a note
 // without sections. Archived notes are not listed by the store.
-func noteItems(s *notestore.Store) ([]Item, error) {
-	notes, err := s.List()
-	if err != nil {
-		return nil, err
-	}
+func noteItems(notes []notestore.Note) []Item {
 	var out []Item
 	for _, n := range notes {
 		if len(n.Sections) == 0 {
@@ -479,7 +475,7 @@ func noteItems(s *notestore.Store) ([]Item, error) {
 			})
 		}
 	}
-	return out, nil
+	return out
 }
 
 func containsRef(refs []ChatRef, ref ChatRef) bool {
@@ -551,23 +547,31 @@ type logState struct {
 	items []Item
 	pos   map[string]int
 	owned map[string]Item
-	segs  []*Index // one per chunkItems items, the first with the chat item; nil = stale
+	segs  []*Index // one per chunk, the first with the chat item; nil = stale
+	cuts  []int    // the first item of each chunk; cuts[0] is 0
+	open  int      // the text weight of the last chunk
 }
 
-// chunkItems is how many of a log's items share one segment. An append rebuilds
-// only the segment of the last chunk, so a log's size does not set the cost.
-const chunkItems = 256
+// Chunks close at chunkItems items or at chunkWeight of text, whichever comes
+// first; an item weighs its text plus itemOverhead. An append rebuilds only the
+// segment of the last chunk, so neither a log's size nor a few large turns set
+// the cost of an update.
+const (
+	chunkItems   = 256
+	chunkWeight  = 32 << 10
+	itemOverhead = 64
+)
 
 // newLogState starts a log's state at fr.
 func newLogState(src ChatSource, fr Frontier) *logState {
-	return &logState{src: src, fr: fr, pos: map[string]int{}, owned: map[string]Item{}}
+	return &logState{src: src, fr: fr, pos: map[string]int{}, owned: map[string]Item{}, cuts: []int{0}}
 }
 
 // clone copies a state's slices and maps.
 func (st *logState) clone() *logState {
 	c := &logState{src: st.src, fr: st.fr, chat: st.chat, segs: append([]*Index(nil), st.segs...),
 		items: append([]Item(nil), st.items...), pos: make(map[string]int, len(st.pos)),
-		owned: make(map[string]Item, len(st.owned))}
+		owned: make(map[string]Item, len(st.owned)), cuts: append([]int(nil), st.cuts...), open: st.open}
 	for k, v := range st.pos {
 		c.pos[k] = v
 	}
@@ -582,7 +586,7 @@ func (st *logState) clone() *logState {
 // segment of its chunk.
 func (st *logState) apply(items []Item, replace bool) {
 	if replace {
-		st.items, st.pos, st.owned, st.segs = nil, map[string]int{}, map[string]Item{}, nil
+		st.items, st.pos, st.owned, st.segs, st.cuts, st.open = nil, map[string]int{}, map[string]Item{}, nil, []int{0}, 0
 	}
 	for _, it := range items {
 		if it.Kind == KindBookmark {
@@ -596,13 +600,25 @@ func (st *logState) apply(items []Item, replace bool) {
 		}
 		st.pos[it.ID] = len(st.items)
 		st.items = append(st.items, it)
+		st.place(it)
 		st.stale(len(st.items) - 1)
 	}
 }
 
+// place closes the last chunk when it is full and counts the new item into the
+// chunk that now ends the state.
+func (st *logState) place(it Item) {
+	n := len(st.items) - 1
+	if n-st.cuts[len(st.cuts)-1] >= chunkItems || st.open >= chunkWeight {
+		st.cuts = append(st.cuts, n)
+		st.open = 0
+	}
+	st.open += len(it.Title) + len(it.Heading) + len(it.Body) + len(it.Context) + itemOverhead
+}
+
 // stale marks the segment that holds item i for rebuilding.
 func (st *logState) stale(i int) {
-	k := i / chunkItems
+	k := sort.Search(len(st.cuts), func(k int) bool { return st.cuts[k] > i }) - 1
 	for len(st.segs) <= k {
 		st.segs = append(st.segs, nil)
 	}
@@ -612,7 +628,7 @@ func (st *logState) stale(i int) {
 // segments returns the state's segments, building the stale ones. The first
 // segment carries the chat item.
 func (st *logState) segments() []*Index {
-	n := max(1, (len(st.items)+chunkItems-1)/chunkItems)
+	n := len(st.cuts)
 	for len(st.segs) < n {
 		st.segs = append(st.segs, nil)
 	}
@@ -620,12 +636,15 @@ func (st *logState) segments() []*Index {
 		if st.segs[k] != nil {
 			continue
 		}
-		lo, hi := min(k*chunkItems, len(st.items)), min((k+1)*chunkItems, len(st.items))
+		hi := len(st.items)
+		if k+1 < n {
+			hi = st.cuts[k+1]
+		}
 		var items []Item
 		if k == 0 {
 			items = append(items, st.chatItem())
 		}
-		st.segs[k] = Build(append(items, st.items[lo:hi]...))
+		st.segs[k] = Build(append(items, st.items[st.cuts[k]:hi]...))
 	}
 	return st.segs[:n]
 }
@@ -645,11 +664,19 @@ func assemble(states []*logState, in Input) ([]Item, error) {
 		out = append(out, st.chatItem())
 		out = append(out, st.items...)
 	}
-	central, err := centralItems(states, in)
+	notes, err := storeNotes(in.Notes)
 	if err != nil {
 		return nil, err
 	}
-	return append(out, central...), nil
+	return append(out, centralItems(states, in.Bookmarks, notes)...), nil
+}
+
+// storeNotes lists a store's notes for a one-shot projection; nil means no notes.
+func storeNotes(s *notestore.Store) ([]notestore.Note, error) {
+	if s == nil {
+		return nil, nil
+	}
+	return s.List()
 }
 
 // chatItem is the state's chat title item.
@@ -657,15 +684,8 @@ func (st *logState) chatItem() Item { return chatItem(st.chatRef()) }
 
 // centralItems are the notes and bookmarks of the answer: every bookmark, owned
 // by the chat its first-identity log resolved it in.
-func centralItems(states []*logState, in Input) ([]Item, error) {
-	var out []Item
-	if in.Notes != nil {
-		notes, err := noteItems(in.Notes)
-		if err != nil {
-			return nil, err
-		}
-		out = notes
-	}
+func centralItems(states []*logState, bms []Bookmark, notes []notestore.Note) []Item {
+	out := noteItems(notes)
 	chats := make([]chat, len(states))
 	owners := map[string]ChatRef{}
 	decided := map[string]bool{}
@@ -680,5 +700,5 @@ func centralItems(states []*logState, in Input) ([]Item, error) {
 			owners[id] = it.Chat
 		}
 	}
-	return append(out, bookmarkItems(in.Bookmarks, chats, owners)...), nil
+	return append(out, bookmarkItems(bms, chats, owners)...)
 }

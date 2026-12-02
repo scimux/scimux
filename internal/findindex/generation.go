@@ -3,10 +3,13 @@ package findindex
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"reflect"
+	"sort"
 	"sync"
 
 	"github.com/scimux/scimux/internal/findquery"
+	"github.com/scimux/scimux/internal/notestore"
 )
 
 // Page and generation bounds. A page holds at most MaxLimit rows; the store
@@ -55,8 +58,9 @@ type Maintainer struct {
 	cur     *Generation
 	held    []*Generation // older generations, newest first, at most MaxHeld
 	logs    map[string]*logState
-	central []Item          // the notes and bookmarks of the current generation
-	marked  map[string]bool // bookmark IDs as of the last successful update
+	notes   map[string]noteFile // each note as last read, by ID (the stat gate)
+	central []Item              // the notes and bookmarks of the current generation
+	marked  map[string]bool     // bookmark IDs as of the last successful update
 	partial bool
 	next    uint64
 }
@@ -112,10 +116,11 @@ func (m *Maintainer) Update(in Input) (Report, error) {
 			changed = true // the log left the input
 		}
 	}
-	central, err := centralItems(states, in)
+	notes, err := m.listNotes(in.Notes)
 	if err != nil {
 		return rep, err
 	}
+	central := centralItems(states, in.Bookmarks, notes)
 	partial := len(rep.Skipped) > 0
 	changed = changed || partial != m.partial || !reflect.DeepEqual(central, m.central)
 	m.logs, m.marked = next, marked
@@ -155,13 +160,23 @@ func syncLog(src ChatSource, old *logState, marks []Bookmark, named map[string]b
 		from = old.fr
 	}
 	forced := old != nil && (from.uid != "" && named[from.uid])
-	if fi, err := os.Stat(src.Path); old != nil && err == nil && fi.Size() < from.offset {
+	fi, serr := os.Stat(src.Path)
+	if old != nil && serr == nil && fi.Size() < from.offset {
 		forced = true
 	}
 	if forced {
 		from = Frontier{}
 	}
-	pass, err := ProjectFrom(src, from, marks)
+	var pass Pass
+	var err error
+	if old != nil && !forced && serr == nil && fi.Size() == from.offset {
+		if src == old.src {
+			return old, info, nil // same size and source: the state stands, not opened (G0-2)
+		}
+		pass = Pass{Next: from}
+	} else {
+		pass, err = ProjectFrom(src, from, marks)
+	}
 	info.bytes, info.verify = pass.BytesRead, pass.VerifyBytes
 	if err != nil {
 		if old != nil && (forced || pass.Rebuilt) {
@@ -214,6 +229,63 @@ func namedLogs(bms []Bookmark, marked map[string]bool) (map[string]bool, map[str
 		}
 	}
 	return named, now
+}
+
+// noteFile is one note file as the last update read it: its size and
+// modification time, and the note when it parsed.
+type noteFile struct {
+	size, mtime int64
+	note        notestore.Note
+	ok          bool
+}
+
+// listNotes returns the store's notes in the order notestore.List gives. A note
+// file whose size and modification time are unchanged is not read again (the
+// stat gate, G0-2); a note that cannot be read is left out until its file
+// changes. A store that cannot be listed is an error, and the cache is kept.
+func (m *Maintainer) listNotes(s *notestore.Store) ([]notestore.Note, error) {
+	if s == nil {
+		m.notes = nil
+		return nil, nil
+	}
+	entries, err := os.ReadDir(s.Dir)
+	if os.IsNotExist(err) {
+		m.notes = nil
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	next := make(map[string]noteFile, len(entries))
+	var out []notestore.Note
+	for _, e := range entries {
+		id := e.Name()
+		if !e.IsDir() || !notestore.ValidID(id) {
+			continue
+		}
+		fi, err := os.Stat(filepath.Join(s.Dir, id, "note.json"))
+		if err != nil {
+			continue
+		}
+		nf := noteFile{size: fi.Size(), mtime: fi.ModTime().UnixNano()}
+		if old, ok := m.notes[id]; ok && old.size == nf.size && old.mtime == nf.mtime {
+			nf.note, nf.ok = old.note, old.ok
+		} else if nf.note, err = s.Get(id); err == nil {
+			nf.ok = true
+		}
+		next[id] = nf
+		if nf.ok {
+			out = append(out, nf.note)
+		}
+	}
+	m.notes = next
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Order != out[j].Order {
+			return out[i].Order < out[j].Order
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out, nil
 }
 
 // Search answers q from the generation its cursor names, or from the current
