@@ -546,6 +546,9 @@ export function createSearchFeature(deps){
   let localTokens = [];
   let chips = [];
   let origin = null;
+  /* the clock snapshot of the visit: taken when a new visit opens, kept by a left visit
+     that comes back, sent with every request of the visit (G10F-F4) */
+  let visitNow = 0;
   let sent = "";
   let bare = false;
   /* The preview window of the previewed row (G8 f): pvKey is the row it belongs to,
@@ -663,6 +666,7 @@ export function createSearchFeature(deps){
     else {
       /* a new visit: its origin is frozen now (a dismissed visit already left the field empty) */
       origin = typeof d.origin === "function" ? d.origin() : null;
+      visitNow = now();
       const val = composed();
       if (normalizeSearchQuery(val).length < SEARCH_MIN && !bareCategory(val)) searchBlank();
       renderAll();
@@ -737,7 +741,7 @@ export function createSearchFeature(deps){
     return "/api/search?q=" + encodeURIComponent(q) +
       (o ? "&origin=" + encodeURIComponent(o) : "") +
       "&tz=" + encodeURIComponent(zoneName) +
-      "&now=" + encodeURIComponent(new Date(now()).toISOString());
+      "&now=" + encodeURIComponent(new Date(visitNow).toISOString());
   }
 
   function unavailable(){
