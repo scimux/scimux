@@ -681,6 +681,7 @@ func noteStandingExternal(perm string, note claudeAskedNotice) {
 		st.Status = standingExternal
 		st.Reason = "transcript"
 		_ = writeClaudePermFile(filepath.Join(bundle, "perm", "interact", "standing", st.ID+".json"), st)
+		expireActiveInteractionIf(bundle, func(rec claudeInteractionRequest) bool { return rec.ID == st.ID })
 		return
 	}
 }
@@ -705,6 +706,11 @@ func invalidateStandingSession(perm, session, reason string) {
 		st.Reason = reason
 		_ = writeClaudePermFile(filepath.Join(bundle, "perm", "interact", "standing", st.ID+".json"), st)
 	}
+	// The active request ends with its session even when it has no standing
+	// record (ExitPlanMode has none), so its helper cannot emit after the reset.
+	expireActiveInteractionIf(bundle, func(rec claudeInteractionRequest) bool {
+		return session == "" || rec.SessionID == "" || rec.SessionID == session
+	})
 }
 
 // standingHelperCanDeliver is true only while the structured helper can still

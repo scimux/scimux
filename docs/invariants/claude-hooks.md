@@ -278,17 +278,30 @@ helper deadline. An emitted cancellation keeps only a minimal fence — action, 
 and turn generation — so settlement still works after the payload is gone,
 including across a worker restart. That fence is not hook stdout and is not
 replayed. The helper
-deadline for these two tools is 150 seconds inside a 180-second hook
-registration, and the app stops accepting decisions at 135 seconds. The
-ordinary 5-second auxiliary permission deadline is unchanged. The timeout is a
+deadline for these two tools is the hook registration minus 30 seconds. The
+registration is 2,000,000 seconds (about 23 days, below the 2^31 millisecond
+hook limit), so the helper stops at 1,999,970 seconds, and the app stops
+accepting decisions 15 seconds before that. The helper polls every 25 ms for
+the first 10 seconds, then every 250 ms. The ordinary 5-second auxiliary
+permission deadline is unchanged. The timeout is a
 field in the settings document before serialization, never a JSON byte patch.
 Immutable capability manifests are cached with file-identity checks; enabled
 bundles still check that the baked executable remains usable.
 
+A settled request ends its helper. When transcript evidence retires the asked
+notice, or the session is invalidated (including the turn reset after
+Interrupt), scimux expires the active request under the interaction fence, so
+the helper exits without stdout.
+A terminal answer never ends the hook on its own: Claude keeps the hook running
+after the terminal dialog is answered (measured on Claude 2.1.334). A chat
+launched before this change keeps the registration and the content-addressed
+helper executable baked into its bundle, so it keeps the old 180/150/135-second
+deadlines until it is relaunched.
+
 An unanswered `AskUserQuestion` outlives all of those helper clocks. Its
 normalized question record remains under the private hook bundle after the raw
 request is retired, and matching asked-notice evidence is retained past the
-ordinary four-hour leak backstop. The 135-second answer cutoff only transfers
+ordinary four-hour leak backstop. The answer cutoff only transfers
 authority from the structured helper to the current native dialog; it never
 removes the chat card or its question attention. The poller still snapshots
 the current pane and never infers a dialog from quietness.
@@ -297,8 +310,8 @@ Native submission rechecks the session binding, current notification epoch,
 visible prompt text, and numbered option labels while holding the interaction
 fence. Immediately before a key can be sent, scimux records a durable
 no-replay marker and an unconfirmed delivery state. That marker prevents a
-helper that is still alive between 135 and 150 seconds from emitting a
-structured answer too. A successful `SendKeys` changes the audit to `sent`,
+helper that is still alive between the answer cutoff and the helper deadline
+from emitting a structured answer too. A successful `SendKeys` changes the audit to `sent`,
 not consumed; an I/O error or process crash stays unconfirmed. A new
 notification epoch cannot replay an answer for the same request. When a
 structured answer file or claim already exists, native delivery refuses it.

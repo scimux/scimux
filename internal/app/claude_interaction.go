@@ -20,9 +20,10 @@
 //	plan text:                           32768
 //	rendered question/plan payload:      49152
 //
-// A capable bundle's PermissionRequest command timeout is 180 seconds.
-// The helper stops at 150 seconds. The app accepts a decision only until
-// 135 seconds. The ordinary 5 second permission deadline is unchanged.
+// A capable bundle's PermissionRequest command timeout is 2,000,000 seconds
+// (about 23 days, below the 2^31 millisecond hook limit). The helper stops 30
+// seconds earlier. The app accepts a decision only until 15 seconds before the
+// helper stops. The ordinary 5 second permission deadline is unchanged.
 // Multi-select labels join with ", " in option order. That join was observed
 // on Claude Code 2.1.304; it is not a claim about every later version.
 package app
@@ -52,8 +53,8 @@ const (
 	interactionHeaderMax       = 80
 	interactionPreviewMax      = 2048
 	interactionPlanTextMax     = 32 * 1024
-	interactionHookTimeoutSec  = 180
-	interactionHelperDeadline  = 150 * time.Second
+	interactionHookTimeoutSec  = 2000000
+	interactionHelperDeadline  = time.Duration(interactionHookTimeoutSec-30) * time.Second
 	interactionRejectMargin    = 15 * time.Second
 	interactionAnswerWindow    = interactionHelperDeadline - interactionRejectMargin
 	interactionMultiJoin       = ", "
