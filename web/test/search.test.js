@@ -2990,3 +2990,176 @@ test("G10F-F2 a bound note without times names only the chat", () => {
   assert.match(html, /Only in <strong>harbor sync<\/strong><\/div>/);
   assert.doesNotMatch(html, /created|last activity/);
 });
+
+/* ---------- G10F3-F5b: the composer's caret through a Find visit ----------
+   A DOM with the parts of the Range and Selection contract a browser keeps:
+   a boundary point is checked (an offset past the node's length throws, as
+   IndexSizeError does), a range's text is what lies between its points in
+   document order, and focusing an editable host that does not hold the
+   selection moves the caret to its start (Chromium and WebKit do that for a
+   script's focus()). Focusing the Find input takes the selection out of the
+   composer, as a real page does. */
+function richText(data){
+  return { nodeType: 3, data, childNodes: [], parentNode: null, get length(){ return this.data.length; } };
+}
+function richEl(tag, { editable = false } = {}){
+  const n = {
+    nodeType: 1, tagName: tag.toUpperCase(), childNodes: [], parentNode: null,
+    isContentEditable: editable, attrs: {},
+    appendChild(c){ c.parentNode = n; n.childNodes.push(c); return c; },
+    setAttribute(k, v){ n.attrs[k] = String(v); },
+    getAttribute(k){ return k in n.attrs ? n.attrs[k] : null; },
+  };
+  return n;
+}
+function lengthOf(n){ return n.nodeType === 3 ? n.data.length : n.childNodes.length; }
+/* before(root, node, offset): the characters of root that come before a boundary point. */
+function before(root, node, offset){
+  let count = 0, done = false;
+  const walk = (n) => {
+    if (done) return;
+    if (n.nodeType === 3){
+      if (n === node){ count += offset; done = true; return; }
+      count += n.data.length;
+      return;
+    }
+    for (let i = 0; i < n.childNodes.length; i++){
+      if (n === node && i === offset){ done = true; return; }
+      walk(n.childNodes[i]);
+      if (done) return;
+    }
+    if (n === node) done = true;
+  };
+  walk(root);
+  return count;
+}
+function richDocument(body){
+  const sel = {
+    rangeCount: 0, _r: null,
+    addRange(r){ this._r = r; this.rangeCount = 1; },
+    removeAllRanges(){ this._r = null; this.rangeCount = 0; },
+    getRangeAt(){ const r = this._r; const c = new RangeFake(doc); c.setStart(r.startContainer, r.startOffset); c.setEnd(r.endContainer, r.endOffset); return c; },
+  };
+  class RangeFake {
+    constructor(d){ this.doc = d; this.startContainer = body; this.startOffset = 0; this.endContainer = body; this.endOffset = 0; }
+    _check(node, offset){
+      if (!node || offset < 0 || offset > lengthOf(node)) throw new RangeError("IndexSizeError");
+    }
+    setStart(node, offset){
+      this._check(node, offset);
+      this.startContainer = node; this.startOffset = offset;
+      if (before(body, node, offset) > before(body, this.endContainer, this.endOffset)){
+        this.endContainer = node; this.endOffset = offset;
+      }
+    }
+    setEnd(node, offset){
+      this._check(node, offset);
+      this.endContainer = node; this.endOffset = offset;
+      if (before(body, node, offset) < before(body, this.startContainer, this.startOffset)){
+        this.startContainer = node; this.startOffset = offset;
+      }
+    }
+    selectNodeContents(node){ this.setStart(node, 0); this.setEnd(node, lengthOf(node)); }
+    get collapsed(){ return this.startContainer === this.endContainer && this.startOffset === this.endOffset; }
+    toString(){
+      const a = before(body, this.startContainer, this.startOffset);
+      const b = before(body, this.endContainer, this.endOffset);
+      return (text(body)).slice(a, b);
+    }
+  }
+  function text(n){ return n.nodeType === 3 ? n.data : n.childNodes.map(text).join(""); }
+  const doc = {
+    body,
+    createRange: () => new RangeFake(doc),
+    getSelection: () => sel,
+    _sel: sel,
+  };
+  return doc;
+}
+function setCaret(doc, node, offset){
+  const r = doc.createRange();
+  r.setStart(node, offset); r.setEnd(node, offset);
+  doc.getSelection().addRange(r);
+}
+function caretOf(doc, host){
+  const r = doc.getSelection().getRangeAt(0);
+  return { node: r.startContainer, offset: r.startOffset, collapsed: r.collapsed, at: before(host, r.startContainer, r.startOffset) };
+}
+/* a composer host the way a browser focuses one: focus() puts the caret at its start
+   when the selection is not already inside it; the Find input takes the selection out. */
+function composerFixture(text){
+  const body = richEl("body");
+  const prompt = richEl("div", { editable: true });
+  prompt.setAttribute("contenteditable", "true");
+  const node = richText(text);
+  prompt.appendChild(node);
+  body.appendChild(prompt);
+  const doc = richDocument(body);
+  const inside = (n) => { for (let p = n; p; p = p.parentNode) if (p === prompt) return true; return false; };
+  prompt.focus = () => {
+    h.document.activeElement = prompt;
+    const sel = doc.getSelection();
+    const r = sel.rangeCount ? sel.getRangeAt(0) : null;
+    if (!r || !inside(r.startContainer)) setCaret(doc, node, 0);
+  };
+  return { body, prompt, node, doc };
+}
+let h = null;
+
+test("G10F3-F5b the composer keeps its caret through a Find visit (a real Range and Selection)", () => {
+  const fx = composerFixture("draft keeps here");
+  h = createFeature({});
+  h.document.body = fx.body;
+  h.document.createRange = fx.doc.createRange;
+  h.document.getSelection = fx.doc.getSelection;
+  h.roots.searchinput.focus = () => { h.document.activeElement = h.roots.searchinput; fx.doc.getSelection().removeAllRanges(); };
+  setCaret(fx.doc, fx.node, 5);
+  h.document.activeElement = fx.prompt;
+  h.feature.bind();
+  h.feature.open();
+  h.flush(0);
+  assert.equal(fx.doc.getSelection().rangeCount, 0, "Find took the selection out of the composer");
+  key(h, "Escape");
+  assert.equal(h.document.activeElement, fx.prompt, "focus returns to the composer");
+  const c = caretOf(fx.doc, fx.body);
+  assert.equal(c.collapsed, true);
+  assert.equal(c.at, 5, "the caret is where it was, after the 5 characters of the draft");
+  assert.equal(fx.prompt.childNodes[0].data, "draft keeps here", "the draft is untouched");
+});
+
+test("G10F3-F5b the caret is restored across several text nodes of one draft", () => {
+  const fx = composerFixture("draft ");
+  fx.prompt.appendChild(richEl("br"));
+  const second = richText("keeps here");
+  fx.prompt.appendChild(second);
+  h = createFeature({});
+  h.document.body = fx.body;
+  h.document.createRange = fx.doc.createRange;
+  h.document.getSelection = fx.doc.getSelection;
+  h.roots.searchinput.focus = () => { h.document.activeElement = h.roots.searchinput; fx.doc.getSelection().removeAllRanges(); };
+  setCaret(fx.doc, second, 6);
+  h.document.activeElement = fx.prompt;
+  h.feature.bind();
+  h.feature.open();
+  h.flush(0);
+  key(h, "Escape");
+  const c = caretOf(fx.doc, fx.body);
+  assert.equal(c.at, 12, "6 + the 6 characters before the second text node");
+  assert.equal(c.node, second, "the caret is back in the same text node");
+});
+
+test("G10F3-F5b guard: with no caret in the composer, no stale offset is put back", () => {
+  const fx = composerFixture("draft");
+  h = createFeature({});
+  h.document.body = fx.body;
+  h.document.createRange = fx.doc.createRange;
+  h.document.getSelection = fx.doc.getSelection;
+  h.roots.searchinput.focus = () => { h.document.activeElement = h.roots.searchinput; };
+  h.document.activeElement = fx.prompt;
+  h.feature.bind();
+  h.feature.open();
+  h.flush(0);
+  key(h, "Escape");
+  assert.equal(h.document.activeElement, fx.prompt);
+  assert.equal(caretOf(fx.doc, fx.body).at, 0, "the focus default stands: no stale offset is restored");
+});
