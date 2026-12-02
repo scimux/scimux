@@ -12,6 +12,9 @@ import {
   fetchPage, scrolledTo, onKey, onComposition, setWide, openResult, back, captureVisit, reopenVisit,
 } from "../js/find-nav.js";
 
+import * as navModule from "../js/find-nav.js";
+const anchorScrollTop = (o) => navModule.anchorScrollTop(o);
+
 const key = (k, extra = {}) => ({ key: k, ...extra });
 const kinds = (...ks) => ks;
 const types = (effects) => effects.map((e) => e.type);
@@ -540,4 +543,26 @@ test("settle: a page reply clears the outstanding request; a superseded one is s
   const old = fn.settle(s, 6);
   assert.equal(old.stale, true);
   assert.equal(old.state.pending, 7, "a stale reply leaves the outstanding request alone");
+});
+
+/* ---------- the wide preview's anchor scroll (G9 step 0, G8-3) ----------
+   The matched turn is brought into view inside the preview pane; a turn that is
+   already visible keeps the scroll position; a turn taller than the pane shows
+   its top; the target never goes above the top. */
+test("anchorScrollTop keeps a turn that is already in view where the reader left it", () => {
+  assert.equal(anchorScrollTop({ top: 100, height: 50, view: 400, current: 0 }), 0);
+  assert.equal(anchorScrollTop({ top: 500, height: 50, view: 400, current: 300 }), 300, "visible after scrolling");
+});
+
+test("anchorScrollTop brings a turn below the pane to its middle", () => {
+  assert.equal(anchorScrollTop({ top: 900, height: 60, view: 400, current: 0 }), 730);
+});
+
+test("anchorScrollTop brings a turn above the pane to its middle and never goes above the top", () => {
+  assert.equal(anchorScrollTop({ top: 350, height: 100, view: 400, current: 0 }), 200, "partly below the fold");
+  assert.equal(anchorScrollTop({ top: 50, height: 40, view: 400, current: 300 }), 0, "clamped at the top");
+});
+
+test("anchorScrollTop shows the top of a turn taller than the pane", () => {
+  assert.equal(anchorScrollTop({ top: 1000, height: 500, view: 400, current: 0 }), 1000);
 });

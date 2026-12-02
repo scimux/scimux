@@ -1168,6 +1168,7 @@ function findFlow(overrides = {}){
       zone: "UTC",
       onJump: overrides.onJump || (t => jumps.push(t)),
       download: t => downloads.push(t),
+      checkTarget: overrides.checkTarget,
       chats: () => [{ title: "poller timeout", uid: "aaaaaaaaaaaaaaaa", node: "poller-timeout" },
         { title: "harbor sync", uid: "bbbbbbbbbbbbbbbb", node: "" }],
     },
@@ -2488,4 +2489,149 @@ test("U-7: a chat chosen other than by a jump ends the visit: the field is empty
   h.feature.open();
   assert.equal(h.roots.searchinput.value, "");
   assert.equal(h.requests.length, asked, "nothing is asked again");
+});
+
+/* ---------- G9 step 0: the wide preview's layout and its removed targets ---------- */
+
+const longText = "Ben: " + "lorem ipsum dolor ".repeat(20);
+
+function longWindow(){
+  const w = previewWindow();
+  w.turns[1] = { ...w.turns[1], text: longText };
+  return w;
+}
+
+function previewFlow(overrides = {}){
+  return findFlow({ previewFn: () => ({ ok: true, status: 200, json: async () => longWindow() }), ...overrides });
+}
+
+test("G9 preview: a long neighbour turn is clamped to a few lines and expands in place", async () => {
+  const h = previewFlow();
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  key(h, "ArrowRight");
+  await settle();
+  const html = h.roots.searchpreview.innerHTML;
+  assert.match(html, /class="findpreviewturn dim clamp"/, "the long neighbour is clamped");
+  assert.match(html, /class="findturnmore" type="button" data-expand="1" aria-expanded="false">Show more</, "and offers Show more");
+  assert.match(html, /class="findpreviewturn anchor"/, "the matched turn is never clamped");
+  assert.doesNotMatch(html, /data-expand="2"/, "a short neighbour gets no control");
+  h.roots.searchpreview.dispatch("click", { target: { closest: sel => sel === "[data-expand]" ? { dataset: { expand: "1" } } : null } });
+  const open = h.roots.searchpreview.innerHTML;
+  assert.doesNotMatch(open, /class="findpreviewturn dim clamp"/, "the expanded turn is no longer clamped");
+  assert.match(open, /aria-expanded="true">Show less</);
+  assert.equal(h.roots.searchoverlay.hidden, false, "expanding keeps Find open");
+});
+
+test("G9 preview: the matched turn is brought into view inside the pane, and a reader's own scroll is kept", async () => {
+  const h = previewFlow();
+  const pv = h.roots.searchpreview;
+  pv.clientHeight = 400;
+  pv.querySelector = sel => sel === ".findpreviewturn.anchor" ? { offsetTop: 900, offsetHeight: 60 } : null;
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  key(h, "ArrowRight");
+  await settle();
+  assert.equal(pv.scrollTop, 730, "the anchor's middle lands in the middle of the pane");
+  pv.scrollTop = 120;
+  key(h, "Shift");
+  assert.equal(pv.scrollTop, 120, "a re-render of the same window keeps the reader's scroll");
+});
+
+test("G9 preview: moving to another row starts the pane at its top", async () => {
+  const h = previewFlow();
+  const pv = h.roots.searchpreview;
+  pv.clientHeight = 400;
+  pv.querySelector = sel => sel === ".findpreviewturn.anchor" ? { offsetTop: 900, offsetHeight: 60 } : null;
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  key(h, "ArrowRight");
+  await settle();
+  assert.equal(pv.scrollTop, 730);
+  key(h, "ArrowDown");
+  assert.equal(pv.scrollTop, 0, "a new row's pane starts at its top before its own window arrives");
+});
+
+test("G9 layout: the wide preview has a fixed panel height and a bounded list row (the list never moves)", () => {
+  const css = readFileSync(join(__dirname, "../css/layout.css"), "utf8");
+  assert.match(css, /#searchpanel\[data-zone="preview"\] \{ height: min\(80dvh, 760px\);[^}]*grid-template-rows: auto auto minmax\(0, 1fr\);/);
+  assert.match(css, /#searchpanel\[data-zone="preview"\] #searchpreview \{ min-height: 0; \}/);
+  assert.match(css, /#searchpreview \{[^}]*position: relative;/, "the anchor's offsets are measured from the pane");
+});
+
+test("G9 removed target: a note removed after the answer says so in its preview; Find stays open and usable", async () => {
+  const noteRow = { kind: "note", id: "note|n1|sec-1", field: "text", time: "2026-11-01T08:00:00Z",
+    excerpt: { before: "", match: "retry plan", after: "" }, chat: {}, address: { note_id: "note-a", section_id: "sec-1" }, bookmarked: false };
+  const answers = [findAnswerFixture({ sections: [{ name: "other_chats", total: 1, more: 0, next: "", rows: [noteRow] }], rows: [] })];
+  const checked = [];
+  const h = findFlow({ answers, wide: true, checkTarget: t => { checked.push(t.kind); return Promise.resolve("This note was removed."); } });
+  await typeQuery(h, "retry plan");
+  key(h, "ArrowDown");
+  key(h, "ArrowRight");
+  await settle();
+  assert.match(h.roots.searchpreview.innerHTML, /This note was removed\./);
+  assert.doesNotMatch(h.roots.searchpreview.innerHTML, /data-action="jump"/, "nothing to open");
+  assert.equal(h.roots.searchoverlay.hidden, false);
+  key(h, "Enter");
+  await settle();
+  assert.deepEqual(checked, ["note", "note"], "the preview and the jump each ask the shell");
+  assert.equal(h.jumps.length, 0, "the gone note is not handed to the shell");
+  assert.deepEqual(h.effects.toasts, ["This note was removed."]);
+  assert.equal(h.roots.searchoverlay.hidden, false, "Find reopens with its visit");
+  assert.equal(h.roots.searchinput.value, "retry plan", "the query is kept");
+});
+
+test("G9 removed target: a removed bookmark is refused at jump time and the list keeps its row", async () => {
+  const bookmarkRow = { kind: "bookmark", id: "bookmark|b1", field: "text", time: "2026-11-01T08:00:00Z",
+    excerpt: { before: "", match: "retry plan", after: "" }, chat: { kind: "live", node: "poller-timeout", uid: "aaaaaaaaaaaaaaaa", title: "poller timeout", archived: false },
+    address: { segment: 0, record: 2, source_uid: "aaaaaaaaaaaaaaaa" }, bookmarked: true };
+  const answers = [findAnswerFixture({ sections: [{ name: "this_chat", total: 1, more: 0, next: "", rows: [bookmarkRow] }], rows: [] })];
+  const h = findFlow({ answers, checkTarget: () => Promise.resolve("This bookmark was removed.") });
+  await typeQuery(h, "retry plan");
+  key(h, "ArrowDown");
+  key(h, "Enter");
+  await settle();
+  assert.equal(h.jumps.length, 0);
+  assert.deepEqual(h.effects.toasts, ["This bookmark was removed."]);
+  assert.equal(h.roots.searchoverlay.hidden, false);
+});
+
+test("G9 removed target: a present note or bookmark jumps once the shell has checked it", async () => {
+  const noteRow = { kind: "note", id: "note|n1|sec-1", field: "text", time: "2026-11-01T08:00:00Z",
+    excerpt: { before: "", match: "retry plan", after: "" }, chat: {}, address: { note_id: "note-a", section_id: "sec-1" }, bookmarked: false };
+  const answers = [findAnswerFixture({ sections: [{ name: "other_chats", total: 1, more: 0, next: "", rows: [noteRow] }], rows: [] })];
+  const h = findFlow({ answers, checkTarget: () => Promise.resolve("") });
+  await typeQuery(h, "retry plan");
+  key(h, "ArrowDown");
+  key(h, "Enter");
+  await settle();
+  assert.equal(h.jumps.length, 1, "the note is handed to the shell");
+  assert.equal(h.jumps[0].kind, "note");
+  assert.equal(h.roots.searchoverlay.hidden, true, "a jump closes Find");
+  assert.deepEqual(h.effects.toasts, []);
+});
+
+test("G9 removed target: without a shell check, a note jump is handed over at once (as before)", async () => {
+  const noteRow = { kind: "note", id: "note|n1|sec-1", field: "text", time: "2026-11-01T08:00:00Z",
+    excerpt: { before: "", match: "retry plan", after: "" }, chat: {}, address: { note_id: "note-a", section_id: "sec-1" }, bookmarked: false };
+  const answers = [findAnswerFixture({ sections: [{ name: "other_chats", total: 1, more: 0, next: "", rows: [noteRow] }], rows: [] })];
+  const h = findFlow({ answers });
+  await typeQuery(h, "retry plan");
+  key(h, "ArrowDown");
+  key(h, "Enter");
+  assert.equal(h.jumps.length, 1, "synchronous, no check");
+});
+
+test("G9 removed target: a removed bookmark's preview names the removal and asks for no window", async () => {
+  const bookmarkRow = { kind: "bookmark", id: "bookmark|b1", field: "text", time: "2026-11-01T08:00:00Z",
+    excerpt: { before: "", match: "retry plan", after: "" }, chat: { kind: "live", node: "poller-timeout", uid: "aaaaaaaaaaaaaaaa", title: "poller timeout", archived: false },
+    address: { segment: 0, record: 2, source_uid: "aaaaaaaaaaaaaaaa" }, bookmarked: true };
+  const answers = [findAnswerFixture({ sections: [{ name: "this_chat", total: 1, more: 0, next: "", rows: [bookmarkRow] }], rows: [] })];
+  const h = findFlow({ answers, wide: true, checkTarget: () => Promise.resolve("This bookmark was removed.") });
+  await typeQuery(h, "retry plan");
+  key(h, "ArrowDown");
+  key(h, "ArrowRight");
+  await settle();
+  assert.match(h.roots.searchpreview.innerHTML, /This bookmark was removed\./);
+  assert.equal(h.calls.filter(c => c.url.startsWith("/api/preview")).length, 0, "no turn window is asked for a removed bookmark");
 });
