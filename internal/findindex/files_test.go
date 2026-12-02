@@ -136,3 +136,17 @@ func TestFileBlobOutsideTheNodeDirectoryIsMissing(t *testing.T) {
 		t.Fatalf("escaped blob = %+v, want one missing file", files)
 	}
 }
+
+func TestFileDedupReferenceToUnknownBackingIsMissing(t *testing.T) {
+	// BackingID names a record this log never wrote: the reference has no bytes.
+	path := writeLog(t, metaEv("poller-timeout", uidA), seamEv(),
+		turnEv("user", at1, "Ada: dangling reference"),
+		sessionlog.NewAsset(sessionlog.AssetEvent{ID: "as008", Name: "ghost.log", BackingID: "as999", SourceKind: "upload"}),
+	)
+	files := ofKind(mustProject(t, Input{Chats: []ChatSource{
+		{Path: path, Node: "poller-timeout", Title: "poller timeout", Created: at0, AssetsRoot: t.TempDir()},
+	}}), KindFile)
+	if len(files) != 1 || files[0].File.Availability != AvailMissing || files[0].File.Version != "" {
+		t.Fatalf("dangling dedup reference = %+v, want one missing file with no version", files)
+	}
+}

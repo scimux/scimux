@@ -129,3 +129,55 @@ func TestBookmarksResolveTheirOwningChatOrKeepTheirFallback(t *testing.T) {
 		t.Errorf("legacy bookmark = %+v address %+v, want the live chat by node and no stored source", legacy.Chat, legacy.Address)
 	}
 }
+
+func TestNoteSectionRelationsAreDistinctAndSkipEmptySources(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "notes")
+	ref := func(id string, src notestore.Source) notestore.Reference {
+		return notestore.Reference{ID: id, Source: src}
+	}
+	writeNoteDoc(t, dir, notestore.Note{
+		ID: noteA, Title: "Outline 00", Created: at0, Edited: at2,
+		Sections: []notestore.Section{{ID: "s-a1", Title: "Section 1", Body: "relations", References: []notestore.Reference{
+			ref("r1", notestore.Source{UID: uidA, Node: "poller-timeout", Segment: 1, Record: 2}),
+			ref("r2", notestore.Source{UID: uidA, Node: "poller-timeout", Segment: 1, Record: 3}), // same chat again
+			ref("r3", notestore.Source{}), // no source at all
+			ref("r4", notestore.Source{UID: uidB, Node: "poller-timeout-2"}),
+		}}},
+	})
+	notes := ofKind(mustProject(t, Input{Notes: notestore.New(dir)}), KindNote)
+	if len(notes) != 1 {
+		t.Fatalf("got %d note items, want 1", len(notes))
+	}
+	want := []ChatRef{{Node: "poller-timeout", UID: uidA}, {Node: "poller-timeout-2", UID: uidB}}
+	got := notes[0].Relations
+	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("relations = %+v, want %+v", got, want)
+	}
+}
+
+func TestBookmarksWithoutAResolvableOwnerStayUnowned(t *testing.T) {
+	path := writeLog(t, metaEv("poller-timeout", uidA), seamEv(), turnEv("user", at1, "Ada: short log"))
+	items := mustProject(t, Input{
+		Chats: []ChatSource{{Path: path, Node: "poller-timeout", Title: "poller timeout", Created: at0}},
+		Bookmarks: []Bookmark{
+			// The chat exists but this address is past its last record.
+			{T: "2026-11-01T08:40:00Z", Text: "Ada: past the end", Node: "poller-timeout", UID: uidA, Segment: 9, Record: 9},
+			// A legacy bookmark with no node hint at all.
+			{T: "2026-11-01T08:41:00Z", Text: "Ben: no hint"},
+			// A legacy bookmark naming a node that has no live chat now.
+			{T: "2026-11-01T08:42:00Z", Text: "Chen: node gone", Node: "poller-retired"},
+		},
+	})
+	bms := ofKind(items, KindBookmark)
+	if len(bms) != 3 {
+		t.Fatalf("got %d bookmark items, want 3", len(bms))
+	}
+	for _, b := range bms {
+		if b.Chat != (ChatRef{}) {
+			t.Errorf("bookmark %q has owner %+v, want none", b.Body, b.Chat)
+		}
+		if b.Body == "" {
+			t.Errorf("bookmark lost its stored text: %+v", b)
+		}
+	}
+}
