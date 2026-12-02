@@ -139,8 +139,8 @@ func TestRetitledChatIsUpdatedWithoutReadingItsLog(t *testing.T) {
 }
 
 // TestNotesStoreEdgesAreNoNotesOrSkipped: a notes directory that does not exist
-// holds no notes; a note directory without a note file, or with one that does
-// not parse, is skipped and cached as skipped.
+// holds no notes; a stray file, the archive directory, a note directory without
+// a note file and one with a note file that does not parse are all skipped.
 func TestNotesStoreEdgesAreNoNotesOrSkipped(t *testing.T) {
 	m := NewMaintainer()
 	in := Input{Notes: notestore.New(filepath.Join(t.TempDir(), "absent"))}
@@ -161,8 +161,15 @@ func TestNotesStoreEdgesAreNoNotesOrSkipped(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeNoteDoc(t, dir, noteDoc(noteA, "retry the lane"))
+	if err := os.WriteFile(filepath.Join(dir, "stray.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeNoteDoc(t, filepath.Join(dir, "archive"), noteDoc(noteB, "quiet harbor"))
 	in = Input{Notes: notestore.New(dir)}
 	mustUpdate(t, m, in)
+	if got := answerIDs(t, m, findquery.Query{Terms: "harbor"}); len(got) != 0 {
+		t.Errorf("the archive directory answers %v, want none", got)
+	}
 	if got := answerIDs(t, m, findquery.Query{Terms: "retry"}); len(got) != 1 {
 		t.Errorf("the note beside an empty note directory answers %v, want one", got)
 	}
