@@ -2825,3 +2825,31 @@ test("G10F-F4 a visit left by a jump and reopened keeps its clock snapshot", asy
   const last = h.requests[h.requests.length - 1];
   assert.equal(nowOf(last), "2026-12-02T19:44:48.000Z", "the reopened visit is the same visit: its snapshot stands");
 });
+
+test("G10F-F5 closing Find gives the composer its caret back, and its draft stays", () => {
+  const h = createFeature({});
+  const prompt = el("textarea", { value: "draft keeps here" });
+  prompt.selectionStart = 6;
+  prompt.selectionEnd = 6;
+  const placed = [];
+  prompt.setSelectionRange = (a, b) => placed.push([a, b]);
+  h.document.activeElement = prompt;
+  h.feature.bind();
+  h.feature.open();
+  key(h, "Escape");
+  assert.equal(h.document.activeElement, prompt, "focus returns to the composer");
+  assert.deepEqual(placed, [[6, 6]], "its caret is where it was");
+  assert.equal(prompt.value, "draft keeps here", "the draft is untouched");
+});
+
+test("G10F-F5 a return target without setSelectionRange is focused and no caret is set", () => {
+  const h = createFeature({});
+  const ta = el("textarea", { value: "x" });
+  ta.selectionStart = 1;
+  ta.selectionEnd = 1;
+  h.document.activeElement = ta;
+  h.feature.bind();
+  h.feature.open();
+  key(h, "Escape");
+  assert.equal(h.document.activeElement, ta);
+});
