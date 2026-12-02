@@ -2031,3 +2031,12 @@ test("G7-9: the preview control opens its row's preview on a wide layout", async
   assert.equal(h.roots.searchpanel.dataset.zone, "preview");
   assert.match(h.roots.searchpreview.innerHTML, /findpreviewturn|findprimary/);
 });
+
+test("G7-2/G7-4 coverage: a row with no kind or an unknown one still renders; a chip index out of range is ignored", async () => {
+  assert.match(find.findRowHTML({}, { index: 0 }), /data-row="0"/);
+  assert.match(find.findRowHTML({ kind: "zzz", id: "x" }, { index: 1 }), /data-kind="zzz"/);
+  const h = findFlow();
+  await typeQuery(h, "retry ");
+  h.roots.searchtokens.dispatch("click", { target: { closest: sel => sel === "[data-chip]" ? { dataset: { chip: "9" } } : null } });
+  assert.equal(h.roots.searchinput.value, "retry ", "an unknown chip index restores nothing");
+});

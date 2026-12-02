@@ -481,3 +481,7 @@ test("closeTokens: a caret inside a closed token moves to where its text was cut
 test("closeTokens: a caret before a closed token keeps its place", () => {
   assert.deepEqual(closeTokens("files:README.md retry", 0, false), { text: "retry", caret: 0, closed: ["files:README.md"] });
 });
+
+test("closeTokens: a missing input is the empty field", () => {
+  assert.deepEqual(closeTokens(null, 0), { text: "", caret: 0, closed: [] });
+});
