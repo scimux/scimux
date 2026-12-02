@@ -287,3 +287,37 @@ func TestChatTitlesAreOneItemEachAndDuplicatesStayDistinct(t *testing.T) {
 		t.Errorf("empty logs projected %d messages", len(msgs))
 	}
 }
+
+func TestRenamedChatKeepsItsItemIdentities(t *testing.T) {
+	path := writeLog(t, metaEv("poller-timeout", uidA), seamEv(),
+		turnEv("user", at1, "Ada: before the rename"))
+	before := mustProject(t, Input{Chats: []ChatSource{{Path: path, Node: "poller-timeout", Title: "poller timeout", Created: at0}}})
+	after := mustProject(t, Input{Chats: []ChatSource{{Path: path, Node: "poller-timeout", Title: "poller timeout v2", Created: at0}}})
+	if len(before) != 2 || len(after) != 2 {
+		t.Fatalf("items before %d after %d, want 2 each", len(before), len(after))
+	}
+	if before[0].Title != "poller timeout" || after[0].Title != "poller timeout v2" {
+		t.Errorf("chat title did not follow the rename: %q then %q", before[0].Title, after[0].Title)
+	}
+	if before[0].ID != after[0].ID {
+		t.Errorf("rename changed the chat identity: %q then %q", before[0].ID, after[0].ID)
+	}
+	if before[1].ID != after[1].ID || before[1].Body != after[1].Body {
+		t.Errorf("rename changed the message identity: %q then %q", before[1].ID, after[1].ID)
+	}
+}
+
+func TestLiveHeaderlessLogIsIdentifiedByItsNode(t *testing.T) {
+	path := writeLog(t, seamEv(), turnEv("user", at1, "Ben: no header yet"))
+	items := mustProject(t, Input{Chats: []ChatSource{{Path: path, Node: "poller-timeout", Title: "poller timeout", Created: at0}}})
+	if len(items) != 2 {
+		t.Fatalf("got %d items, want chat and message", len(items))
+	}
+	msg := items[1]
+	if msg.Chat.UID != "" || msg.Chat.Node != "poller-timeout" || msg.Archived {
+		t.Errorf("live header-less message chat = %+v archived=%v", msg.Chat, msg.Archived)
+	}
+	if msg.ID != "message|node:poller-timeout|1|1" || items[0].ID != "chat|node:poller-timeout" {
+		t.Errorf("ids = %q and %q", msg.ID, items[0].ID)
+	}
+}
