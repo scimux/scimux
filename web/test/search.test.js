@@ -2695,3 +2695,41 @@ test("G9 removed target: the bookmark and note rules say what is gone, and nothi
   assert.equal(find.noteGoneMessage(500), "", "a failed read is no verdict");
   assert.equal(find.noteGoneMessage(undefined), "");
 });
+
+/* ---------- G10F: review fix-up (F1 to F6) ---------- */
+
+/* a bookmark row as the answer lists it, addressed to its source chat */
+function g10BookmarkRow(){
+  return { kind: "bookmark", id: "bookmark|b1", field: "text", time: "2026-11-01T08:00:00Z",
+    excerpt: { before: "", match: "retry plan", after: "" }, chat: { kind: "live", node: "poller-timeout", uid: "aaaaaaaaaaaaaaaa", title: "poller timeout", archived: false },
+    address: { segment: 0, record: 2, source_uid: "aaaaaaaaaaaaaaaa" }, bookmarked: true };
+}
+
+test("G10F-F1 a shell check that answers a plain value (app.js's bookmark rule) does not break a bookmark jump", async () => {
+  const answers = [findAnswerFixture({ sections: [{ name: "this_chat", total: 1, more: 0, next: "", rows: [g10BookmarkRow()] }], rows: [] })];
+  const h = findFlow({ answers, checkTarget: () => "" });
+  await typeQuery(h, "retry plan");
+  key(h, "ArrowDown");
+  key(h, "Enter");
+  await settle();
+  assert.equal(h.jumps.length, 1, "the bookmark is handed to the shell");
+  assert.equal(h.jumps[0].kind, "bookmark");
+  assert.equal(h.roots.searchoverlay.hidden, true, "a jump closes Find");
+});
+
+test("G10F-F1 the shell is asked only about notes and bookmarks: a message row's wide preview and jump never ask it", async () => {
+  const checked = [];
+  const h = findFlow({ wide: true, checkTarget: t => { checked.push(t.kind); return ""; } });
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  key(h, "ArrowRight");
+  await settle();
+  assert.match(h.roots.searchpreview.innerHTML, /poller/, "the message preview is shown");
+  key(h, "ArrowLeft");
+  key(h, "ArrowDown");
+  key(h, "Enter");
+  await settle();
+  assert.equal(h.jumps.length, 1, "the file row is handed to the shell");
+  assert.equal(h.jumps[0].kind, "file");
+  assert.deepEqual(checked, [], "no check for a message or a file");
+});
