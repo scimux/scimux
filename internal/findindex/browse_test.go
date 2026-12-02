@@ -50,3 +50,19 @@ func TestChatTableNamesEachPublishedLog(t *testing.T) {
 		t.Errorf("a runner that has published nothing names %+v, want no chats", got)
 	}
 }
+
+// A bare browse row shows its opening text within the excerpt window. A window
+// wider than the text shows all of it; a narrower one cuts it (branch pin for
+// browseHead: the window is not the limit when it exceeds the text).
+func TestBrowseRowShowsTheWholeTextWhenTheWindowIsWider(t *testing.T) {
+	ix := Build([]Item{fxMsg(chatA, 0, 2, "user", "browse line 0", minuteAt(1))})
+	q := findquery.Query{Kinds: []findquery.Kind{findquery.KindMessage}}
+	wide := ix.Search(q, Options{Origin: chatA, HasOrigin: true, Before: 500, After: 500})
+	if got := wide.Sections[0].Rows[0].Excerpt.Before; got != "browse line 0" {
+		t.Errorf("wide window shows %q, want the whole text", got)
+	}
+	narrow := ix.Search(q, Options{Origin: chatA, HasOrigin: true, Before: 6, After: 0})
+	if got := narrow.Sections[0].Rows[0].Excerpt.Before; got != "browse" {
+		t.Errorf("narrow window shows %q, want the first 6 runes", got)
+	}
+}

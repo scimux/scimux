@@ -551,3 +551,19 @@ func TestRunnerStartUsesARealTickerAndStops(t *testing.T) {
 		t.Fatal("a stopped runner with the real ticker is still running")
 	}
 }
+
+// due decides which logs a pass examines. A log that is not a live chat's, did not
+// change within RecentFor, and was examined less than IdleEvery ago is not due; it
+// becomes due once it has been idle for IdleEvery (plan D2 schedule, branch pin).
+func TestDueSkipsAnExaminedLogThatIsNotLiveRecentOrIdle(t *testing.T) {
+	r := NewRunner(Sources{})
+	const path = "/data/sessions/archive-like.jsonl"
+	r.seen[path] = rnT0
+	chats := []ChatSource{{Path: path}}
+	if got := r.due(rnT0.Add(time.Second), chats, map[string]bool{}, false); got[path] {
+		t.Fatal("an examined, non-live, quiet log is due a second after its examination")
+	}
+	if got := r.due(rnT0.Add(IdleEvery), chats, map[string]bool{}, false); !got[path] {
+		t.Fatal("the same log is due once it has been idle for IdleEvery")
+	}
+}
