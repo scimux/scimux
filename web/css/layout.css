@@ -133,7 +133,13 @@
 #searchfeed { grid-area: feed; min-height: 0; max-height: 60dvh; }
 #searchchooser:empty, #searchtokens:empty, #searchcat:empty { display: none; }
 #searchfield { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
-  padding: 4px 6px; border-radius: 10px; outline: 2px solid transparent; outline-offset: 2px; }
+  padding: 4px 6px; border-radius: 10px; outline: 2px solid transparent; outline-offset: 2px; position: relative; }
+/* the ghost text of a filter key (U-10): laid over the input's own text, placed by search.js */
+#searchghost { position: absolute; left: 0; top: 0; padding: 1px 2px; font: inherit; font-size: 18px;
+  line-height: 1.2; white-space: pre; color: var(--dim); overflow: hidden; pointer-events: none; }
+#searchghost[hidden] { display: none; }
+#searchghost .findghosttyped { visibility: hidden; }
+#searchghost .findghosttail { pointer-events: auto; cursor: pointer; }
 #searchpanel[data-zone="field"] #searchfield { outline-color: var(--work); }
 #searchcat { flex: none; display: inline-flex; color: var(--work); }
 #searchcat svg { width: 15px; height: 15px; }
@@ -209,6 +215,9 @@
 #searchpreview[hidden] { display: none; }
 .findpreviewkind { margin: 0; font-size: 11px; color: var(--dim); text-transform: uppercase; letter-spacing: .04em; }
 .findpreviewtitle { margin: 0; font-size: 16px; color: var(--ink); overflow-wrap: anywhere; }
+.findpreviewformat { margin-left: 6px; font-size: 12px; font-weight: normal; color: var(--dim); }
+.findpreviewtext { margin: 8px 0 0; max-height: 40vh; overflow: auto; font: 12px/1.45 ui-monospace, monospace;
+  white-space: pre-wrap; overflow-wrap: anywhere; color: var(--ink); }
 .findpreviewturn { margin: 0; font-size: 15px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
 .findpreviewturn mark { background: color-mix(in srgb, var(--attn) 40%, transparent); color: inherit; }
 .findpreviewmeta { margin: 0; font-size: 13px; color: var(--dim); }

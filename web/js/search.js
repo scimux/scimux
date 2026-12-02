@@ -530,7 +530,7 @@ function filePreviewHTML(row, opts, e) {
   const head = `<p class="findpreviewkind">${e(KIND_LABEL.file)}</p>` +
     `<h3 class="findpreviewtitle">${e(name)}${fmt ? ` <span class="findpreviewformat">${e(fmt)}</span>` : ""}</h3>` +
     `<p class="findpreviewmeta" title="${e(row.time || "")}">${e(chat.title || "")} · ${e(fmtWhen(row.time || ""))}</p>`;
-  const src = `/api/nodes/${chat.node || ""}/assets/${f ? f.asset_id : ""}`;
+  const src = opts.assetHref ? opts.assetHref(assetPath(row)) : assetPath(row);
   let body;
   if (!present || isImageName(name)) body = assetInlineHTML({ name, src, availability: avail });
   else if (isTextName(name)) body = textPreviewHTML(opts.file, e);
@@ -538,6 +538,13 @@ function filePreviewHTML(row, opts, e) {
     `<span class="findstatus">No preview for this file type.</span></div>`;
   return head + `<div class="findpreviewfile">${body}</div>` +
     (present ? `<button class="findprimary" type="button" data-action="download">Download</button>` : "");
+}
+
+/* assetPath is the asset route of a file row: the bytes of one version, from its chat. */
+function assetPath(row) {
+  const chat = row.chat || {};
+  const f = row.file || {};
+  return "/api/nodes/" + (chat.node || "") + "/assets/" + (f.asset_id || "");
 }
 
 /* textPreviewHTML is a text file's preview while its bytes are read, once read, or when the
@@ -659,6 +666,9 @@ export function createSearchFeature(deps){
     : (typeof fetch !== "undefined" ? fetch.bind(globalThis) : null);
   const AbortCtrl = d.AbortController || (typeof AbortController !== "undefined" ? AbortController : null);
   const zoneName = d.zone || "UTC";
+  /* assetHref is an asset route through the shell's transport seam (FR-42); the bare path when
+     the shell gives none. */
+  const assetHref = (path) => (typeof d.assetURL === "function" ? d.assetURL(path) : path);
 
   let searchReturnFocus = null;
   /* the selection of that element when Find opened, given back on close (G10F-F5) */
@@ -1221,8 +1231,7 @@ export function createSearchFeature(deps){
       ftAbort = null;
       renderPreview();
     };
-    const src = "/api/nodes/" + ((row.chat || {}).node || "") + "/assets/" + row.file.asset_id;
-    fetchFn(src, { signal: ctl.signal, headers: { Range: "bytes=0-" + (FILE_PREVIEW_BYTES - 1) } }).then(async (r) => {
+    fetchFn(assetHref(assetPath(row)), { signal: ctl.signal, headers: { Range: "bytes=0-" + (FILE_PREVIEW_BYTES - 1) } }).then(async (r) => {
       if (!r.ok) return finish({ status: "failed" });
       return finish({ status: "ready", ...boundPreviewText(await r.text()) });
     }).catch(() => finish({ status: "failed" }));
@@ -1236,7 +1245,7 @@ export function createSearchFeature(deps){
     if (row) loadPreview(row);
     loadFileText(row);
     el.innerHTML = row ? findPreviewHTML(row, { esc, win: pvKey === row.id ? pvWin : null, expanded: pvOpen,
-      file: ftKey === row.id ? ftState : null }) : "";
+      file: ftKey === row.id ? ftState : null, assetHref }) : "";
     followAnchor(el, row);
   }
 
@@ -1265,6 +1274,12 @@ export function createSearchFeature(deps){
       ? keyCompletion(text, { composing: fnav.composing }) : null;
     g.innerHTML = comp ? `<span class="findghosttyped">${esc(text)}</span><span class="findghosttail">${esc(comp.ghost)}</span>` : "";
     g.hidden = !comp;
+    /* laid over the input's own text: the input's place in its field (CSS has the rest) */
+    if (comp && input.offsetLeft !== undefined){
+      g.style.left = input.offsetLeft + "px";
+      g.style.top = input.offsetTop + "px";
+      g.style.height = input.offsetHeight + "px";
+    }
   }
 
   /* acceptGhost completes the key being typed: the field now holds the whole key, as if it had

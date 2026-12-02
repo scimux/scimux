@@ -1217,6 +1217,7 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, document, win
     checkTarget: t => findTargetGone(t),
     download: t => findDownload(t),
     onOwnerTurn: o => findOwnerTurn(o),
+    assetURL: p => assetURL(p),
     focusJump: (plan, t) => findFocusJump(plan, t),
   }));
   /* findFocusJump puts the keyboard where a keyboard jump leaves it (U-8): the chat's composer,

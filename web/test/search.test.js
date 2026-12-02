@@ -3006,7 +3006,8 @@ test("G10F-F2 a bound note without times names only the chat", () => {
    script's focus()). Focusing the Find input takes the selection out of the
    composer, as a real page does. */
 function richText(data){
-  return { nodeType: 3, data, childNodes: [], parentNode: null, get length(){ return this.data.length; } };
+  return { nodeType: 3, data, childNodes: [], parentNode: null, get length(){ return this.data.length; },
+    get textContent(){ return this.data; } };
 }
 function richEl(tag, { editable = false } = {}){
   const n = {
@@ -3533,4 +3534,24 @@ test("G10F3-U10 a page whose field is missing gets no ghost element (nothing to 
   h.feature.bind();
   assert.equal(h.roots.searchghost, undefined, "no field, no ghost");
   h.feature.destroy();
+});
+
+test("G10F3-U10 the ghost is laid over the input's own place in the field when the input has a place", () => {
+  const h = findFlow();
+  h.roots.searchinput.offsetLeft = 42;
+  h.roots.searchinput.offsetTop = 6;
+  h.roots.searchinput.offsetHeight = 30;
+  typeRaw(h, "f");
+  assert.equal(h.roots.searchghost.style.left, "42px");
+  assert.equal(h.roots.searchghost.style.top, "6px");
+  assert.equal(h.roots.searchghost.style.height, "30px");
+});
+
+test("G10F3-U10 a draft in the composer keeps its text when its caret is placed at the end (draft-preserving)", async () => {
+  const { focusAtEnd } = await import("../js/caret.js");
+  const fx = composerFixture("draft keeps here");
+  fx.prompt.ownerDocument = fx.doc;
+  focusAtEnd(fx.prompt);
+  assert.equal(fx.node.data, "draft keeps here", "the draft is not overwritten");
+  assert.equal(caretOf(fx.doc, fx.body).at, "draft keeps here".length, "the caret is at the end of the draft");
 });
