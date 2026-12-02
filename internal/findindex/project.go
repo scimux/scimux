@@ -1,8 +1,11 @@
 package findindex
 
 import (
+	"errors"
 	"fmt"
+	"hash/fnv"
 	"io"
+	"io/fs"
 	"math"
 	"os"
 	"sort"
@@ -39,8 +42,39 @@ type Frontier struct {
 	uid     string
 	nextKey int
 	rule    sessionlog.OwnerRule
-	assets  map[string]sessionlog.AssetEvent
+	assets  map[string]assetMeta
 	waiting map[int]pending
+	head    uint64 // fingerprint of the first fpWindow bytes of the prefix
+	tail    uint64 // fingerprint of the last fpWindow bytes before offset
+}
+
+// assetMeta is what a file version needs from an asset record: its digest,
+// storage, blob path, backing and whether inline bytes exist. The bytes
+// themselves never reach the frontier (G3-10).
+type assetMeta struct {
+	SHA256, Storage, BlobPath, BackingID string
+	HasBytes                             bool
+}
+
+// metaOf keeps the fields of a record a version reads, never its payload.
+func metaOf(a sessionlog.AssetEvent) assetMeta {
+	return assetMeta{SHA256: a.SHA256, Storage: a.Storage, BlobPath: a.BlobPath,
+		BackingID: a.BackingID, HasBytes: a.Bytes != ""}
+}
+
+// clone copies the frontier's maps, so a pass that fails leaves the frontier it
+// started from untouched.
+func (fr Frontier) clone() Frontier {
+	c := fr
+	c.assets = make(map[string]assetMeta, len(fr.assets))
+	for k, v := range fr.assets {
+		c.assets[k] = v
+	}
+	c.waiting = make(map[int]pending, len(fr.waiting))
+	for k, v := range fr.waiting {
+		c.waiting[k] = v
+	}
+	return c
 }
 
 // pending is an item whose final form waits for a later record: a file for its
@@ -50,79 +84,114 @@ type Frontier struct {
 type pending struct {
 	Owner   bool
 	Backing string
-	Asset   sessionlog.AssetEvent
+	Asset   assetMeta
 	Item    Item
 }
 
 // Pass is the result of projecting one log from a frontier. Items holds each
 // item ID at most once, in the order it was first emitted, with its state
 // after this pass: a file or bookmark that gains its owner or its backing
-// later is emitted again with the same ID.
+// later is emitted again with the same ID. Rebuilt says the pass ignored the
+// frontier it was given (the prefix or the identity changed) and started the
+// log again. Missing says the log does not exist. BytesRead counts the log
+// bytes the pass consumed; VerifyBytes counts the prefix fingerprint reads.
 type Pass struct {
-	Items     []Item
-	Next      Frontier
-	BytesRead int64
-	Missing   bool
-	Rebuilt   bool
+	Items       []Item
+	Next        Frontier
+	BytesRead   int64
+	VerifyBytes int64
+	Missing     bool
+	Rebuilt     bool
 }
+
+// openLog opens a session log for a projection pass. Tests replace it to make a
+// read fail as an access loss.
+var openLog = os.Open
+
+// fpWindow is how many bytes at each end of the indexed prefix the fingerprint
+// covers.
+const fpWindow = 4096
+
+// errRestart says the frontier no longer describes this log: the caller starts
+// the log again from zero.
+var errRestart = errors.New("findindex: frontier no longer matches the log")
 
 // Project returns every item the input describes. It reads; it never writes.
 // Each log is read once, by ProjectFrom; a bookmark's owner is the chat whose
-// first header UID it names, if its stored address resolves there.
+// first header UID it names, if its stored address resolves there. A missing
+// log keeps its chat item (the catalogue still lists the chat) and has no
+// messages, files or owned bookmarks.
 func Project(in Input) ([]Item, error) {
 	marks := bookmarkMarks(in.Bookmarks)
-	var out []Item
-	var chats []chat
-	owners := map[string]ChatRef{}
-	decided := map[string]bool{}
+	var states []*logState
 	for _, src := range in.Chats {
 		pass, err := ProjectFrom(src, Frontier{}, marks)
 		if err != nil {
 			return nil, err
 		}
-		c := chat{src: src, ref: refOf(src, pass.Next.uid)}
-		chats = append(chats, c)
-		out = append(out, chatItem(c))
-		// The first chat with a UID decides the bookmarks that name it.
-		first := pass.Next.uid != "" && !decided[pass.Next.uid]
-		if first {
-			decided[pass.Next.uid] = true
-		}
-		for _, it := range pass.Items {
-			if it.Kind == KindBookmark {
-				if first {
-					owners[it.ID] = it.Chat
-				}
-				continue
-			}
-			out = append(out, it)
-		}
+		st := newLogState(src, pass.Next)
+		st.apply(pass.Items, true)
+		states = append(states, st)
 	}
-	if in.Notes != nil {
-		notes, err := noteItems(in.Notes)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, notes...)
-	}
-	out = append(out, bookmarkItems(in.Bookmarks, chats, owners)...)
-	return out, nil
+	return assemble(states, in)
 }
 
 // ProjectFrom projects the log at src from a frontier: the items of the records
 // after it, and the frontier to resume from. marks are the bookmarks that may
 // own a record of this log; each is owned here only when its UID is this log's
-// identity. A missing log yields no items and the frontier unchanged. A read
-// error is returned, and the frontier must then be discarded.
+// identity. A log that has not grown since the frontier is not read. A resumed
+// log is checked against its frontier first: a shorter log, a changed prefix or
+// a changed identity starts the log again from zero (Pass.Rebuilt). A missing
+// log yields no items and Pass.Missing. A read error is returned; the caller
+// keeps the frontier it started from.
 func ProjectFrom(src ChatSource, from Frontier, marks []Bookmark) (Pass, error) {
-	f, err := os.Open(src.Path)
+	f, err := openLog(src.Path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return Pass{Next: from, Missing: true}, nil
+	}
 	if err != nil {
-		return Pass{Next: from}, nil
+		return Pass{Next: from}, err
 	}
 	defer f.Close()
-	fr := from
+	st, err := f.Stat()
+	if err != nil {
+		return Pass{Next: from}, err
+	}
+	if from.offset > 0 && st.Size() == from.offset {
+		return Pass{Next: from}, nil
+	}
+	pass, err := passFrom(f, src, from, marks)
+	if errors.Is(err, errRestart) {
+		pass, err = passFrom(f, src, Frontier{}, marks)
+		pass.Rebuilt = true
+	}
+	return pass, err
+}
+
+// passFrom is one pass from a frontier, or errRestart when the frontier no
+// longer describes the log.
+func passFrom(f *os.File, src ChatSource, from Frontier, marks []Bookmark) (Pass, error) {
+	var verify int64
+	if from.offset > 0 {
+		st, err := f.Stat()
+		if err != nil {
+			return Pass{}, err
+		}
+		if st.Size() < from.offset {
+			return Pass{}, errRestart
+		}
+		head, tail, n, err := fingerprint(f, from.offset)
+		verify = n
+		if err != nil {
+			return Pass{VerifyBytes: verify}, err
+		}
+		if head != from.head || tail != from.tail {
+			return Pass{VerifyBytes: verify}, errRestart
+		}
+	}
+	fr := from.clone()
 	if fr.assets == nil {
-		fr.assets = map[string]sessionlog.AssetEvent{}
+		fr.assets = map[string]assetMeta{}
 	}
 	if fr.waiting == nil {
 		fr.waiting = map[int]pending{}
@@ -134,10 +203,36 @@ func ProjectFrom(src ChatSource, from Frontier, marks []Bookmark) (Pass, error) 
 		return true
 	})
 	if err != nil {
-		return Pass{}, err
+		return Pass{BytesRead: cr.n, VerifyBytes: verify}, err
+	}
+	if from.offset > 0 && fr.uid != from.uid {
+		return Pass{VerifyBytes: verify}, errRestart
 	}
 	fr.offset = consumed
-	return Pass{Items: dedupeLast(p.out), Next: fr, BytesRead: cr.n}, nil
+	fr.head, fr.tail, _, err = fingerprint(f, consumed)
+	if err != nil {
+		return Pass{VerifyBytes: verify}, err
+	}
+	return Pass{Items: dedupeLast(p.out), Next: fr, BytesRead: cr.n, VerifyBytes: verify}, nil
+}
+
+// fingerprint hashes the first and the last fpWindow bytes before off. It also
+// returns how many bytes it read.
+func fingerprint(f *os.File, off int64) (head, tail uint64, n int64, err error) {
+	hash := func(from, to int64) (uint64, error) {
+		h := fnv.New64a()
+		_, err := io.Copy(h, io.NewSectionReader(f, from, to-from))
+		return h.Sum64(), err
+	}
+	first := min(off, fpWindow)
+	last := max(0, off-fpWindow)
+	if head, err = hash(0, first); err != nil {
+		return 0, 0, 0, err
+	}
+	if tail, err = hash(last, off); err != nil {
+		return 0, 0, 0, err
+	}
+	return head, tail, first + (off - last), nil
 }
 
 // projector carries one pass: the frontier being advanced, the log's source and
@@ -161,12 +256,13 @@ func (p *projector) record(ev sessionlog.Event) {
 	var targets []int
 	if ev.T == "asset" && ev.Asset != nil && ev.Asset.ID != "" {
 		if _, seen := fr.assets[ev.Asset.ID]; !seen {
-			fr.assets[ev.Asset.ID] = *ev.Asset
+			meta := metaOf(*ev.Asset)
+			fr.assets[ev.Asset.ID] = meta
 			p.backingArrived(ev.Asset.ID)
 			k := fr.newKey()
-			eff := effectiveAsset(*ev.Asset, fr.assets)
+			eff := effectiveAsset(meta, fr.assets)
 			entry := pending{
-				Owner: true, Backing: backingWait(*ev.Asset, fr.assets), Asset: *ev.Asset,
+				Owner: true, Backing: backingWait(meta, fr.assets), Asset: meta,
 				Item: Item{
 					Kind: KindFile, ID: fmt.Sprintf("file|%s|%d|%d", ref.Key(), seg, rec),
 					Chat: ref, Time: ev.Time, Title: ev.Asset.Name,
@@ -320,7 +416,7 @@ func chatItem(c chat) Item {
 
 // effectiveAsset is the record whose bytes a version names: its own, or for a
 // dedup reference with no bytes of its own, the backing record's.
-func effectiveAsset(a sessionlog.AssetEvent, assets map[string]sessionlog.AssetEvent) sessionlog.AssetEvent {
+func effectiveAsset(a assetMeta, assets map[string]assetMeta) assetMeta {
 	if a.BackingID == "" || a.Storage != "" {
 		return a
 	}
@@ -331,7 +427,7 @@ func effectiveAsset(a sessionlog.AssetEvent, assets map[string]sessionlog.AssetE
 }
 
 // backingWait is the backing asset a dedup reference still waits for, or "".
-func backingWait(a sessionlog.AssetEvent, assets map[string]sessionlog.AssetEvent) string {
+func backingWait(a assetMeta, assets map[string]assetMeta) string {
 	if a.BackingID != "" && a.Storage == "" {
 		if _, ok := assets[a.BackingID]; !ok {
 			return a.BackingID
@@ -343,11 +439,11 @@ func backingWait(a sessionlog.AssetEvent, assets map[string]sessionlog.AssetEven
 // availability says whether an asset version's bytes can be served: archived
 // chats never serve them, inline bytes are present when recorded, and a blob
 // is present when it resolves to a regular file in the node's own directory.
-func availability(src ChatSource, eff sessionlog.AssetEvent) Availability {
+func availability(src ChatSource, eff assetMeta) Availability {
 	switch {
 	case src.Archived:
 		return AvailArchived
-	case eff.Storage == "inline" && eff.Bytes != "":
+	case eff.Storage == "inline" && eff.HasBytes:
 		return AvailPresent
 	case eff.Storage == "blob" && src.AssetsRoot != "":
 		if _, err := asset.ResolveBlobPath(src.AssetsRoot, src.Node, eff.BlobPath); err == nil {
@@ -447,4 +543,110 @@ func nodeOwner(node string, chats []chat) ChatRef {
 		}
 	}
 	return ChatRef{}
+}
+
+// logState is one log's projection: its identity and frontier, the chat item,
+// the items the log emitted (upserted by ID, first position kept) and the
+// bookmarks it owned. States are copied before they change, so a failed update
+// leaves the state it started from.
+type logState struct {
+	src   ChatSource
+	fr    Frontier
+	chat  Item
+	items []Item
+	pos   map[string]int
+	owned map[string]Item
+	seg   *Index // the segment built from chat and items; nil until built
+}
+
+// newLogState starts a log's state at fr.
+func newLogState(src ChatSource, fr Frontier) *logState {
+	return &logState{src: src, fr: fr, pos: map[string]int{}, owned: map[string]Item{}}
+}
+
+// clone copies a state's slices and maps.
+func (st *logState) clone() *logState {
+	c := &logState{src: st.src, fr: st.fr, chat: st.chat, seg: st.seg,
+		items: append([]Item(nil), st.items...), pos: make(map[string]int, len(st.pos)),
+		owned: make(map[string]Item, len(st.owned))}
+	for k, v := range st.pos {
+		c.pos[k] = v
+	}
+	for k, v := range st.owned {
+		c.owned[k] = v
+	}
+	return c
+}
+
+// apply folds a pass's items into the state. Bookmarks are kept apart; a
+// replacing pass starts the state again.
+func (st *logState) apply(items []Item, replace bool) {
+	if replace {
+		st.items, st.pos, st.owned = nil, map[string]int{}, map[string]Item{}
+	}
+	for _, it := range items {
+		if it.Kind == KindBookmark {
+			st.owned[it.ID] = it
+			continue
+		}
+		if i, ok := st.pos[it.ID]; ok {
+			st.items[i] = it
+			continue
+		}
+		st.pos[it.ID] = len(st.items)
+		st.items = append(st.items, it)
+	}
+}
+
+// ref is the chat the state names: its identity as far as the log proves it.
+func (st *logState) ref() ChatRef { return refOf(st.src, st.fr.uid) }
+
+// chatRef pairs the state with its chat reference.
+func (st *logState) chatRef() chat { return chat{src: st.src, ref: st.ref()} }
+
+// assemble is the whole answer's items: each log's chat item and its items,
+// then the notes and the bookmarks, which take their owner from the first
+// chat whose identity holds the bookmark's UID.
+func assemble(states []*logState, in Input) ([]Item, error) {
+	var out []Item
+	for _, st := range states {
+		out = append(out, st.chatItem())
+		out = append(out, st.items...)
+	}
+	central, err := centralItems(states, in)
+	if err != nil {
+		return nil, err
+	}
+	return append(out, central...), nil
+}
+
+// chatItem is the state's chat title item.
+func (st *logState) chatItem() Item { return chatItem(st.chatRef()) }
+
+// centralItems are the notes and bookmarks of the answer: every bookmark, owned
+// by the chat its first-identity log resolved it in.
+func centralItems(states []*logState, in Input) ([]Item, error) {
+	var out []Item
+	if in.Notes != nil {
+		notes, err := noteItems(in.Notes)
+		if err != nil {
+			return nil, err
+		}
+		out = notes
+	}
+	chats := make([]chat, len(states))
+	owners := map[string]ChatRef{}
+	decided := map[string]bool{}
+	for i, st := range states {
+		chats[i] = st.chatRef()
+		uid := st.fr.uid
+		if uid == "" || decided[uid] {
+			continue
+		}
+		decided[uid] = true
+		for id, it := range st.owned {
+			owners[id] = it.Chat
+		}
+	}
+	return append(out, bookmarkItems(in.Bookmarks, chats, owners)...), nil
 }

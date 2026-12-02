@@ -40,34 +40,99 @@ type Report struct {
 	Skipped   []string
 	Failed    string
 	Rebuilt   []string
-	BytesRead int64
+	// BytesRead counts the log bytes consumed by the update; VerifyBytes the
+	// prefix fingerprint reads, which are not log growth.
+	BytesRead   int64
+	VerifyBytes int64
 }
 
 // Maintainer keeps the answer state current. Update is single-writer; Search
-// may run alongside it and reads one published generation.
+// may run alongside it and reads one published generation. Each log keeps its
+// projection state and its segment; an update rebuilds only the segments of the
+// logs whose items changed, plus the notes-and-bookmarks segment.
 type Maintainer struct {
-	mu    sync.RWMutex
-	cur   *Generation
-	held  []*Generation // older generations, newest first, at most MaxHeld
-	items []Item        // the projection the current generation was built from
-	next  uint64
+	mu      sync.RWMutex
+	cur     *Generation
+	held    []*Generation // older generations, newest first, at most MaxHeld
+	logs    map[string]*logState
+	central []Item          // the notes and bookmarks of the current generation
+	marked  map[string]bool // bookmark IDs as of the last successful update
+	partial bool
+	next    uint64
 }
 
 // NewMaintainer returns an empty maintainer; its first Update publishes.
 func NewMaintainer() *Maintainer { return &Maintainer{} }
 
-// Update brings the answer state to in. An unchanged projection publishes
-// nothing, so a duplicate notification is harmless.
+// syncInfo is what one log's sync did.
+type syncInfo struct {
+	bytes, verify int64
+	rebuilt       bool
+	skipped       bool
+	changed       bool
+}
+
+// Update brings the answer state to in. A log that did not grow costs no read;
+// a grown log reads only its new complete lines. A log whose rebuild fails
+// aborts the update, which then publishes nothing and reports the log in
+// Report.Failed. A log that cannot be read is kept as it was and reported in
+// Report.Skipped, which marks the generation partial. An update that changes
+// nothing visible publishes nothing.
 func (m *Maintainer) Update(in Input) (Report, error) {
-	items, err := Project(in)
+	var rep Report
+	named, marked := namedLogs(in.Bookmarks, m.marked)
+	marks := bookmarkMarks(in.Bookmarks)
+	next := make(map[string]*logState, len(in.Chats))
+	states := make([]*logState, 0, len(in.Chats))
+	changed := false
+	for _, src := range in.Chats {
+		old := m.logs[src.Path]
+		st, info, err := syncLog(src, old, marks, named)
+		rep.BytesRead += info.bytes
+		rep.VerifyBytes += info.verify
+		if info.rebuilt {
+			rep.Rebuilt = append(rep.Rebuilt, src.Path)
+		}
+		if info.skipped {
+			rep.Skipped = append(rep.Skipped, src.Path)
+		}
+		if err != nil {
+			rep.Failed = src.Path
+			return rep, err
+		}
+		if st == nil {
+			continue
+		}
+		next[src.Path] = st
+		states = append(states, st)
+		changed = changed || info.changed
+	}
+	for p := range m.logs {
+		if next[p] == nil {
+			changed = true // the log left the input
+		}
+	}
+	central, err := centralItems(states, in)
 	if err != nil {
-		return Report{}, err
+		return rep, err
 	}
-	if m.cur != nil && reflect.DeepEqual(items, m.items) {
-		return Report{Gen: m.cur.ID}, nil
+	partial := len(rep.Skipped) > 0
+	changed = changed || partial != m.partial || !reflect.DeepEqual(central, m.central)
+	m.logs, m.marked = next, marked
+	if !changed && m.cur != nil {
+		rep.Gen = m.cur.ID
+		return rep, nil
 	}
+	segs := make([]*Index, 0, len(states)+1)
+	for _, st := range states {
+		if st.seg == nil {
+			st.seg = Build(append([]Item{st.chatItem()}, st.items...))
+		}
+		segs = append(segs, st.seg)
+	}
+	segs = append(segs, Build(central))
 	m.next++
-	g := &Generation{ID: m.next, segs: []*Index{Build(items)}}
+	g := &Generation{ID: m.next, Partial: partial, segs: segs}
 	m.mu.Lock()
 	if m.cur != nil {
 		m.held = append([]*Generation{m.cur}, m.held...)
@@ -75,9 +140,86 @@ func (m *Maintainer) Update(in Input) (Report, error) {
 			m.held = m.held[:MaxHeld]
 		}
 	}
-	m.cur, m.items = g, items
+	m.cur, m.central, m.partial = g, central, partial
 	m.mu.Unlock()
-	return Report{Published: true, Gen: g.ID}, nil
+	rep.Published, rep.Gen = true, g.ID
+	return rep, nil
+}
+
+// syncLog brings one log's state to its file. It returns the state to keep: a
+// new one, the old one when the log is skipped, or nil when the log is new and
+// unreadable. A rebuild is forced when a new bookmark names the log's identity
+// or the log is shorter than its frontier; a read error on a forced rebuild, or
+// on a frontier restart, is an error, and any other read error skips the log.
+func syncLog(src ChatSource, old *logState, marks []Bookmark, named map[string]bool) (*logState, syncInfo, error) {
+	var info syncInfo
+	from := Frontier{}
+	if old != nil {
+		from = old.fr
+	}
+	forced := old != nil && (from.uid != "" && named[from.uid])
+	if fi, err := os.Stat(src.Path); old != nil && err == nil && fi.Size() < from.offset {
+		forced = true
+	}
+	if forced {
+		from = Frontier{}
+	}
+	pass, err := ProjectFrom(src, from, marks)
+	info.bytes, info.verify = pass.BytesRead, pass.VerifyBytes
+	if err != nil {
+		if old != nil && (forced || pass.Rebuilt) {
+			return nil, info, err
+		}
+		info.skipped = true
+		return old, info, nil
+	}
+	info.rebuilt = forced || pass.Rebuilt
+	var st *logState
+	switch {
+	case pass.Missing:
+		st = newLogState(src, Frontier{})
+	case old == nil || info.rebuilt:
+		st = newLogState(src, pass.Next)
+		st.apply(pass.Items, true)
+	default:
+		st = old.clone()
+		st.src, st.fr = src, pass.Next
+		st.apply(pass.Items, false)
+	}
+	st.chat = st.chatItem()
+	info.changed = old == nil || info.rebuilt || pass.Missing || len(pass.Items) > 0 ||
+		!reflect.DeepEqual(st.chat, old.chatOf()) || (old != nil && old.fr.uid != st.fr.uid)
+	st.seg = nil
+	if old != nil && !info.changed {
+		st.seg = old.seg
+	}
+	return st, info, nil
+}
+
+// chatOf is the state's chat item, or the zero item for no state.
+func (st *logState) chatOf() Item {
+	if st == nil {
+		return Item{}
+	}
+	return st.chat
+}
+
+// namedLogs returns the UIDs of the logs that a bookmark added since the last
+// update names, and the IDs of every bookmark now present. Only a bookmark
+// with a UID and a stamp can own a record of a log.
+func namedLogs(bms []Bookmark, marked map[string]bool) (map[string]bool, map[string]bool) {
+	named, now := map[string]bool{}, map[string]bool{}
+	for _, bm := range bms {
+		if bm.UID == "" || bm.T == "" {
+			continue
+		}
+		id := bookmarkID(bm)
+		now[id] = true
+		if !marked[id] {
+			named[bm.UID] = true
+		}
+	}
+	return named, now
 }
 
 // Search answers q from the generation its cursor names, or from the current
@@ -113,7 +255,3 @@ func (m *Maintainer) Current() *Generation {
 	}
 	return m.cur
 }
-
-// openLog opens a session log for a projection pass. Tests replace it to fail
-// a read as an access loss.
-var openLog = os.Open

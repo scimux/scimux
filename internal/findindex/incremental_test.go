@@ -296,8 +296,9 @@ func TestAccessLossSkipsTheSourceAndMarksTheAnswerPartial(t *testing.T) {
 	if got := answerIDs(t, m, findquery.Query{Terms: "unreadable"}); len(got) != 0 {
 		t.Errorf("the skipped source answered its unread turn: %v", got)
 	}
-	if got := answerIDs(t, m, findquery.Query{Terms: "harbor"}); len(got) != 1 {
-		t.Errorf("other sources answer %v, want the harbor turn", got)
+	// "harbor" matches the other chat's title and its turn: two answers.
+	if got := answerIDs(t, m, findquery.Query{Terms: "harbor"}); len(got) != 2 {
+		t.Errorf("other sources answer %v, want the harbor chat and its turn", got)
 	}
 
 	openLog = os.Open
