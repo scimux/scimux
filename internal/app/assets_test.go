@@ -312,3 +312,29 @@ func TestArchiveAssetsNoDirIsNoop(t *testing.T) {
 		t.Errorf("archive dir created for a node with no assets")
 	}
 }
+
+// U-5 pin: a deleted chat's bytes are never served. The asset route addresses a
+// live node only, so once the node is archived its asset is a 404 and no bytes
+// leave the server; the response still says no-store (R-cache).
+func TestServeAssetRefusesADeletedChat(t *testing.T) {
+	a := newTestApp(t, &fakeTmux{})
+	a.byID["n1"] = &Node{ID: "n1"}
+	appendAsset(t, a, "n1", sessionlog.AssetEvent{
+		ID: "a_1", Name: "sketch.png", Mime: "image/png", Size: 5,
+		Storage: "inline", Bytes: base64.StdEncoding.EncodeToString([]byte("PNGDA")),
+	})
+	if rec := serveAsset(a, "n1", "a_1"); rec.Code != 200 {
+		t.Fatalf("live asset code = %d, want 200", rec.Code)
+	}
+	a.archiveSessionLog("n1")
+	rec := serveAsset(a, "n1", "a_1")
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("deleted chat asset code = %d, want 404", rec.Code)
+	}
+	if strings.Contains(rec.Body.String(), "PNGDA") {
+		t.Fatal("a deleted chat's bytes were served")
+	}
+	if cc := rec.Header().Get("Cache-Control"); cc != "no-store" {
+		t.Errorf("Cache-Control = %q, want no-store", cc)
+	}
+}
