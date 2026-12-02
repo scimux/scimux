@@ -236,3 +236,19 @@ func TestReadTurnWindowMissingLogAndNegativeBoundsAreSafe(t *testing.T) {
 		t.Errorf("negative bounds: window %d anchor %d truncated %v/%v ok=%v, want the anchor alone with the front cut", len(win), anchor, beforeTrunc, afterTrunc, ok)
 	}
 }
+
+// TestAgentlessHeaderGivesNoAgentToItsTurns: a header that names no agent
+// leaves the turns' agent empty, in ScanLog and in ReadTurnWindow alike.
+func TestAgentlessHeaderGivesNoAgentToItsTurns(t *testing.T) {
+	path := writeLines(t,
+		`{"t":"meta","time":"2026-07-01T10:00:00Z","meta":{"node":"n","uid":"U9"}}`,
+		`{"t":"assistant","time":"2026-07-01T10:01:00Z","text":"Agent: an agentless reply"}`)
+	res := ScanLog(path, "agentless", wideOpt)
+	if res.UID != "U9" || len(res.Hits) != 1 || res.Hits[0].Agent != "" {
+		t.Fatalf("scan: uid %q hits %+v, want uid U9 and one hit with no agent", res.UID, res.Hits)
+	}
+	win, anchor, _, _, ok := ReadTurnWindow(path, 0, 1, 0, 0)
+	if !ok || win[anchor].Agent != "" {
+		t.Errorf("window: ok=%v agent %q, want the turn with no agent", ok, win[anchor].Agent)
+	}
+}
