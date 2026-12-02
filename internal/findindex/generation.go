@@ -2,6 +2,7 @@ package findindex
 
 import (
 	"context"
+	"os"
 	"reflect"
 	"sync"
 
@@ -38,6 +39,8 @@ type Report struct {
 	Gen       uint64
 	Skipped   []string
 	Failed    string
+	Rebuilt   []string
+	BytesRead int64
 }
 
 // Maintainer keeps the answer state current. Update is single-writer; Search
@@ -110,3 +113,7 @@ func (m *Maintainer) Current() *Generation {
 	}
 	return m.cur
 }
+
+// openLog opens a session log for a projection pass. Tests replace it to fail
+// a read as an access loss.
+var openLog = os.Open

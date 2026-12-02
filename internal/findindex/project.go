@@ -62,6 +62,8 @@ type Pass struct {
 	Items     []Item
 	Next      Frontier
 	BytesRead int64
+	Missing   bool
+	Rebuilt   bool
 }
 
 // Project returns every item the input describes. It reads; it never writes.
