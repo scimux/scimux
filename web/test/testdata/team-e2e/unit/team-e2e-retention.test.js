@@ -333,20 +333,46 @@ test('unchanged expired bundle retires under the same synthetic headroom',async 
   assert.equal((await stat(path.join(parent,'stage-new'))).isDirectory(),true);
 });
 
-test('original 500-byte reservation truthfully refuses oversized metadata without mutating staged bytes',async t=>{
-  const {parent}=await diskFixture(t);const small={...limits,total:502,reservation:500};const store=createFileStore({parent});let peak=0;
+// The registry entry records device and inode numbers, whose digit count
+// depends on the filesystem. A fresh tmpfs can report one-digit identities.
+// shortIdentities makes this process see the shortest possible ones.
+function shortIdentities() {
+  const ids=new Map(),{lstatSync}=fs,{lstat,open}=fs.promises;
+  const small=st=>{
+    const key=st.dev+':'+st.ino;
+    if(!ids.has(key))ids.set(key,ids.size+1);
+    return new Proxy(st,{get:(target,name)=>name==='dev'?1:name==='ino'?ids.get(key):typeof target[name]==='function'?target[name].bind(target):target[name]});
+  };
+  fs.lstatSync=(...args)=>small(lstatSync(...args));
+  fs.promises.lstat=async(...args)=>small(await lstat(...args));
+  fs.promises.open=async(...args)=>{const handle=await open(...args),stat=handle.stat.bind(handle);handle.stat=async(...more)=>small(await stat(...more));return handle;};
+  return ()=>{fs.lstatSync=lstatSync;fs.promises.lstat=lstat;fs.promises.open=open;};
+}
+
+// The 64-character artifact name keeps the committed metadata over the
+// 500-byte reservation even with one-digit identities, where a short name
+// fits with a few bytes to spare.
+const OVERSIZED_ARTIFACT='artifact-'+'x'.repeat(55);
+
+async function refusesOversizedMetadata(t,{short}={}) {
+  const restore=short?shortIdentities():()=>{};
   const original=fs.promises.rename;
-  fs.promises.rename=async(from,to)=>{peak=Math.max(peak,await logicalBytes(parent));await original(from,to);peak=Math.max(peak,await logicalBytes(parent));};
   try {
+    const {parent}=await diskFixture(t);const small={...limits,total:502,reservation:500};const store=createFileStore({parent});let peak=0;
+    fs.promises.rename=async(from,to)=>{peak=Math.max(peak,await logicalBytes(parent));await original(from,to);peak=Math.max(peak,await logicalBytes(parent));};
     const policy=createRetention({store,clock:()=>now-8*DAY,limits:small});assert.equal((await policy.reserve({id:'old'})).accepted,true);
-    const artifact=path.join(parent,'stage-old','artifact'),bytes=Buffer.alloc(50,7);await writeFile(artifact,bytes);peak=Math.max(peak,await logicalBytes(parent));
+    const artifact=path.join(parent,'stage-old',OVERSIZED_ARTIFACT),bytes=Buffer.alloc(50,7);await writeFile(artifact,bytes);peak=Math.max(peak,await logicalBytes(parent));
     const result=await policy.publish({id:'old',evidence:{staging:48,metadata:1,diagnostics:1}});
     assert.equal(result.published,false);
-    const staged=await readFile(artifact).catch(()=>null),moved=await readFile(path.join(parent,'bundle-old','artifact')).catch(()=>null);
+    const staged=await readFile(artifact).catch(()=>null),moved=await readFile(path.join(parent,'bundle-old',OVERSIZED_ARTIFACT)).catch(()=>null);
     assert.deepEqual(staged??moved,bytes);assert.equal((await policy.reserve({id:'another'})).accepted,false);
     assert.ok(peak<=small.total,'physical bytes remain within the aggregate cap');
-  } finally {fs.promises.rename=original;}
-});
+  } finally {fs.promises.rename=original;restore();}
+}
+
+test('original 500-byte reservation truthfully refuses oversized metadata without mutating staged bytes',async t=>{await refusesOversizedMetadata(t);});
+
+test('original 500-byte reservation refuses oversized metadata whatever the identity digits',async t=>{await refusesOversizedMetadata(t,{short:true});});
 
 test('filesystem metadata bytes count against the reservation',async t=>{
   const {parent}=await diskFixture(t);const tiny={...limits,total:1,reservation:1};

@@ -32,14 +32,14 @@ test('fold storage tolerates malformed and refused storage and persists changes'
   assert.equal(toggleActivityFold({setItem(){throw Error('denied')}},new Set(),'x').has('x'),true);
 });
 
-import { createCardsFeature } from '../js/cards.js';
-function cardsFixture({nodes=[],views=[],pinned=[],archived=[],tab='current',storage: suppliedStorage, selected='', actionCard='', editingTitle='', icons={}}={}) {
+import { createCardsFeature, sharedCardStatus } from '../js/cards.js';
+function cardsFixture({nodes=[],views=[],pinned=[],archived=[],tab='current',storage: suppliedStorage, selected='', actionCard='', editingTitle='', icons={}, leaveLabel}={}) {
  const handlers={}; let sig=''; let foldStore=new Map(); const changes=[]; const calls=[];
  const list={innerHTML:'',querySelectorAll:()=>[],addEventListener:(n,f)=>{handlers[n]=f},removeEventListener(){}};
  const tabs={innerHTML:'',querySelectorAll:()=>[],addEventListener(){},removeEventListener(){}};
  const storage=suppliedStorage || {getItem:k=>foldStore.get(k)||null,setItem:(k,v)=>foldStore.set(k,v)};
  const sharedTab={tabHTML:()=>'<button data-tab="shared">Shared with me</button>', activities:()=>views, groups:()=>sharedActivityGroups(views,[],{}), mineUnread:()=>views.some(v=>v.access==='owner' && v.unread), mineUnknown:()=>views.some(v=>v.access==='owner' && v.unreadStatus==='unknown'), ownerUnread:id=>views.some(v=>v.access==='owner' && v.local_node===id && v.unread), ownerUnreadStatus:id=>views.find(v=>v.access==='owner' && v.local_node===id)?.unreadStatus || 'read', selected:()=>selected, open:id=>calls.push(['open',id])};
- const feature=createCardsFeature({roots:{tabs,list},document:{title:'',querySelector:()=>null},CSS:{escape:s=>s},sharedTab,storage,icons,actionCard:()=>actionCard,editingTitle:()=>editingTitle,editingTitleScope:()=>"cards",nodes:()=>nodes,cardTab:()=>tab,setCardTab:v=>{tab=v},cardsSig:()=>sig,setCardsSig:v=>{sig=v},pinned:()=>pinned,archived:()=>archived,expanded:()=>new Set(),uiMutate:x=>changes.push(x),api:(...x)=>{calls.push(['api',...x]);},exitThread:id=>calls.push(['exit',id]),selectNode:id=>calls.push(['local',id]),setInterval:()=>0,clearInterval:()=>{}});
+ const feature=createCardsFeature({roots:{tabs,list},document:{title:'',querySelector:()=>null},CSS:{escape:s=>s},sharedTab,storage,icons,actionCard:()=>actionCard,editingTitle:()=>editingTitle,editingTitleScope:()=>"cards",nodes:()=>nodes,cardTab:()=>tab,setCardTab:v=>{tab=v},cardsSig:()=>sig,setCardsSig:v=>{sig=v},pinned:()=>pinned,archived:()=>archived,expanded:()=>new Set(),uiMutate:x=>changes.push(x),api:(...x)=>{calls.push(['api',...x]);},exitThread:id=>calls.push(['exit',id]),selectNode:id=>calls.push(['local',id]),leaveShared:id=>calls.push(['leave',id]),leaveLabel:()=>leaveLabel,setInterval:()=>0,clearInterval:()=>{}});
  feature.bind(); return {feature,list,tabs,handlers,changes,calls,storage,setTab:v=>{tab=v},tab:()=>tab};
 }
 test('owner unread is shown on the matching local card even when Mine is already unread',()=>{
@@ -61,7 +61,7 @@ test('unknown shared and owner statuses remain visible through folds and local c
  assert.match(f.list.innerHTML,/data-title-input="a"/);assert.match(f.list.innerHTML,/Unread status unavailable/);
  await f.handlers.click({target:target('[data-activity-group]',{activityGroup:'owner/s/o'})});assert.match(f.list.innerHTML,/Unread status unavailable/);
  const archived=cardsFixture({nodes:[{id:'b',title:'Ended',ended_at:'t'}],archived:['b'],tab:'archived'});archived.feature.render();
- assert.match(archived.list.innerHTML,/aria-label="restore"/);assert.doesNotMatch(archived.list.innerHTML,/aria-label="close thread/);
+ assert.match(archived.list.innerHTML,/data-card-menu="b"/);assert.doesNotMatch(archived.list.innerHTML,/aria-label="close thread|data-exit/);
 });
 test('All uses local cards and grouped received cards while Shared omits owner copies',()=>{
  const mine=sub('s','self','copy',{access:'owner'}), other=sub('s','o','received',{unread:true});
@@ -255,7 +255,7 @@ test('pinned received card refreshes metadata and selection without manual inval
  let selected=''; let sig='',writes=0,html=''; const list={get innerHTML(){return html},set innerHTML(v){html=v;writes++},querySelectorAll:()=>[]};
  const tab={activities:()=>views,groups:()=>[],selected:()=>selected,tabHTML:()=>''};
  const cards=createCardsFeature({roots:{list,tabs:{innerHTML:''}},document:{},nodes:()=>[],cardTab:()=> 'pinned',pinned:()=>[id],sharedTab:tab,cardsSig:()=>sig,setCardsSig:v=>{sig=v}});
- cards.render(); assert.match(html,/First/); assert.match(html,/Can comment/); assert.equal(writes,1);
+ cards.render(); assert.match(html,/First/); assert.doesNotMatch(html,/Can comment|class="status"/); assert.equal(writes,1);
  cards.render(); assert.equal(writes,1);
  views[0]={...views[0],title:'Second',access:'read',unread:true}; cards.render();
  assert.match(html,/Second/); assert.match(html,/Can view/); assert.match(html,/aria-label="unread"/);
@@ -360,8 +360,79 @@ test('lane sub-groups drop the dashed rule and indent 12px', () => {
   assert.match(file, /#cardlist \.card\.lane-indent\s*\{[^}]*margin-left:\s*12px/);
 });
 
+// The card whose anchor is id, up to the next card or group header.
+function cardAt(html, id) { return (html.split('id="card-'+id+'"')[1] || '').split(/class="(?:card |attnfold )/)[0]; }
+test('sharedCardStatus shows only the exceptional line for received cards', () => {
+ for (const [view, expected] of [
+  [{state:'ended',access:'write'}, 'Sharing ended'],
+  [{state:'ended',access:'read'}, 'Sharing ended'],
+  [{state:'live',access:'write'}, ''],
+  [{state:'live',access:'read'}, 'Can view'],
+  [{state:'live'}, 'Can view'],
+ ]) assert.equal(sharedCardStatus(view), expected, JSON.stringify(view));
+});
+test('Shared tab shows no default access line for two owners, a lane sub-group and loose live write cards', () => {
+ const lane = sub('s','o1','lidx',{title:'Lane index', lane:{name:'Lane', color:'#11aa22', chats:[{chat:'lc'}]}});
+ const laned = sub('s','o1','lc',{title:'Lane chat'}), loose1 = sub('s','o1','loose1',{title:'Loose one'}), loose2 = sub('s','o2','loose2',{title:'Loose two'});
+ const f = cardsFixture({views:[lane, laned, loose1, loose2], tab:'shared'}); f.feature.render();
+ const html = f.list.innerHTML;
+ assert.equal((html.match(/class="card shared-card/g) || []).length, 3);
+ assert.match(html, /data-activity-group="owner\/s\/o1\/lane\/lidx"[^]*<span class="foldlabel">Lane<\/span>/);
+ for (const view of [laned, loose1, loose2]) {
+  const id = sharedActivityId(view);
+  assert.match(html, new RegExp('id="card-' + id.replace(/\//g, '\\/') + '"'));
+  assert.doesNotMatch(cardAt(html, id), /class="status"/, id);
+ }
+ assert.doesNotMatch(html, /Can comment/);
+});
+test('mixed received cards keep read and ended status lines and omit the write card line', () => {
+ const read = sub('s','o','rd',{access:'read',title:'Read'}), ended = sub('s','o','en',{state:'ended',title:'Ended'}), write = sub('s','o','wr',{title:'Write'});
+ const f = cardsFixture({views:[read, ended, write], tab:'shared'}); f.feature.render();
+ const html = f.list.innerHTML;
+ assert.match(cardAt(html, sharedActivityId(read)), /<div class="status">Can view<\/div>/);
+ assert.match(cardAt(html, sharedActivityId(ended)), /<div class="status">Sharing ended<\/div>/);
+ assert.doesNotMatch(cardAt(html, sharedActivityId(write)), /class="status"/);
+ assert.doesNotMatch(html, /Can comment/);
+});
 test('a temporarily empty grouping with a retained subscription shows a shared empty state',()=>{
  const views=[sub('s','o','c')], list={innerHTML:'',querySelectorAll:()=>[]}; let tab='shared';
  const cards=createCardsFeature({roots:{list,tabs:{innerHTML:''}},document:{},nodes:()=>[],cardTab:()=>tab,setCardTab:v=>{tab=v},sharedTab:{activities:()=>views,groups:()=>[],tabHTML:()=>''},pinned:()=>[],archived:()=>[],expanded:()=>new Set()});
  cards.render(); assert.equal(tab,'shared'); assert.match(list.innerHTML,/No shared activities yet/);
+});
+
+test('received card: the pin stays, and an icon-only Leave replaces the menu with the lane wording', () => {
+ const v=sub('s','o','c',{title:'Demo'}), id=sharedActivityId(v);
+ const f=cardsFixture({views:[v],leaveLabel:'Leave lane'}); f.feature.render();
+ const html=f.list.innerHTML;
+ assert.ok(html.includes(`data-pin-action="${id}"`));
+ assert.ok(html.includes(`data-card-leave="${id}" aria-label="Leave lane" title="Leave lane"`));
+ assert.doesNotMatch(html,/data-card-menu/);
+ f.handlers.click({target:{closest:sel=>sel==='[data-card-leave]'?{dataset:{cardLeave:id}}:null}});
+ assert.deepEqual(f.calls,[['open',id],['leave',id]]);
+});
+
+test('received card: Leave falls back to the shared-chat wording without a lane label', () => {
+ const v=sub('s','o','c'), id=sharedActivityId(v);
+ const f=cardsFixture({views:[v]}); f.feature.render();
+ assert.ok(f.list.innerHTML.includes('aria-label="Leave shared chat and remove local copy"'));
+ assert.ok(f.list.innerHTML.includes(`data-card-leave="${id}"`));
+});
+
+test('received card: the pin still pins a shared chat', () => {
+ const v=sub('s','o','c'), id=sharedActivityId(v);
+ const f=cardsFixture({views:[v]}); f.feature.render();
+ f.handlers.click({target:{closest:sel=>sel==='[data-pin-action]'?{dataset:{pinAction:id}}:null}});
+ assert.deepEqual(f.changes,[{k:'pin',id}]);
+});
+
+test('received card: Leave refuses an owner id', () => {
+ const f=cardsFixture({nodes:[{id:'n1',title:'Own'}]}); f.feature.render();
+ f.handlers.click({target:{closest:sel=>sel==='[data-card-leave]'?{dataset:{cardLeave:'n1'}}:null}});
+ assert.deepEqual(f.calls,[]);
+});
+
+test('open: a card selects its chat when the host has no isDesktop hook', () => {
+ const f=cardsFixture({nodes:[{id:'n1',title:'Own'}]}); f.feature.render();
+ f.handlers.click({target:{closest:sel=>sel==='[data-open]'?{dataset:{open:'n1'}}:null}});
+ assert.deepEqual(f.calls,[['local','n1']]);
 });

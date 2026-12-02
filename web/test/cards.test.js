@@ -36,6 +36,7 @@ import {
   withCardEditsPreserved,
   createCardsFeature,
 } from "../js/cards.js";
+import * as cardsModule from "../js/cards.js";
 import { orderedNodes, hardAttention, visibleCardLists } from "../js/map-model.js";
 import { md as sharedMd, esc as sharedEsc } from "../js/format.js";
 
@@ -493,9 +494,9 @@ test("createCardsFeature: skip mid-drag; ages on equal sig; rebuild on change", 
   assert.match(list.innerHTML, /class="pinflag"/);
   assert.match(list.innerHTML, /aria-label="unpin"/);
   const pinAction = list.innerHTML.indexOf("data-pin-action");
-  const archiveAction = list.innerHTML.indexOf("data-arch-action");
-  const trashAction = list.innerHTML.indexOf("data-trash");
-  assert.ok(pinAction > 0 && pinAction < archiveAction && archiveAction < trashAction);
+  const moreAction = list.innerHTML.indexOf("data-card-menu");
+  assert.ok(pinAction > 0 && pinAction < moreAction);
+  assert.doesNotMatch(list.innerHTML, /data-arch-action|data-trash|data-exit/);
   assert.match(tabs.innerHTML, /data-tab="current"/);
   const firstHTML = list.innerHTML;
   const firstSig = cardsSig;
@@ -1515,12 +1516,10 @@ function cardsActionHarness(opts = {}){
     laneFilter: opts.laneFilter || "",
   };
   const handlers = { list: new Map(), tabs: new Map() };
-  const list = {
-    innerHTML: "",
-    querySelectorAll: () => [],
-    addEventListener(type, fn){ handlers.list.set(type, fn); },
-    removeEventListener(type){ handlers.list.delete(type); },
-  };
+  const dom = fakeCardDom();
+  const list = dom.list;
+  list.addEventListener = (type, fn) => { handlers.list.set(type, fn); };
+  list.removeEventListener = type => { handlers.list.delete(type); };
   const tabs = {
     innerHTML: "",
     querySelectorAll: () => [],
@@ -1548,6 +1547,9 @@ function cardsActionHarness(opts = {}){
     renderMap: 0,
     scheduleTick: 0,
     startTitleEdit: [],
+    shareChat: [],
+    foldAllFor: [],
+    leaveShared: [],
   };
   let apiImpl = opts.api || (async (url, init) => {
     effects.apiCalls.push({ url, init });
@@ -1555,14 +1557,14 @@ function cardsActionHarness(opts = {}){
   });
   let confirmImpl = opts.confirm !== undefined ? opts.confirm : () => true;
   const docEls = opts.docEls || {};
+  if (opts.listParent) list.parentNode = dom.panel;
   const feature = createCardsFeature({
-    roots: { tabs, list },
+    roots: { tabs, list, ...(opts.noPanel ? {} : { panel: dom.panel }) },
     requireChatIdentity: !!opts.requireChatIdentity,
-    document: {
-      title: "",
+    document: Object.assign(dom.doc, {
       querySelector: (sel) => docEls[sel] || null,
       getElementById: id => docEls['#' + id] || null,
-    },
+    }),
     CSS: { escape: s => s },
     nodes: () => state.nodes,
     unadopted: () => opts.unadopted || [],
@@ -1592,9 +1594,17 @@ function cardsActionHarness(opts = {}){
     laneSelectHTML: () => "",
     laneColor: () => "#000",
     laneName: () => "",
-    icons: {},
+    icons: opts.icons || {},
     setInterval: () => 0,
     clearInterval: () => {},
+    ...(opts.omitActions ? {} : {
+      canShare: () => opts.canShare !== undefined ? opts.canShare : true,
+      shareChat: id => { effects.shareChat.push(id); },
+      foldAllFor: id => { effects.foldAllFor.push(id); },
+      leaveShared: id => { effects.leaveShared.push(id); },
+    }),
+    leaveLabel: () => opts.leaveLabel,
+    sharedTab: opts.sharedTab,
     api: (...a) => apiImpl(...a),
     uiMutate: (op) => { effects.uiMutate.push(op); },
     alert: (m) => { effects.alerts.push(m); },
@@ -1627,6 +1637,11 @@ function cardsActionHarness(opts = {}){
     setConfirm(v){ confirmImpl = v; },
     clickList(target){ return handlers.list.get("click")({ target, preventDefault(){} }); },
     clickTabs(target){ return handlers.tabs.get("click")({ target, preventDefault(){} }); },
+    clickMenu(target){ return dispatchFrom(target, "click"); },
+    keydown(ev){ for (const fn of [...(dom.doc.listeners.keydown || [])]) fn({ preventDefault(){}, stopPropagation(){}, ...ev }); },
+    docClick(target){ for (const fn of [...(dom.doc.listeners.click || [])]) fn({ target }); },
+    menu(){ return dom.panel.kids.find(k => k.className.split(" ").includes("cardmenu")) || null; },
+    dom,
   };
 }
 
@@ -2110,4 +2125,468 @@ test("the lane share notice wraps under the picker", () => {
   const sheets = readFileSync(join(__dirname, "../css/sheets.css"), "utf8");
   assert.match(sheets, /\.laneshare\s*\{[^}]*width:\s*100%/);
   assert.match(sheets, /\.laneshare\s*\{[^}]*flex:\s*1 0 100%/);
+});
+
+/* ---------- G1: card overlay shows pin and a ⋮ menu ---------- */
+
+const MENU_ICONS = {
+  ICON_PIN: '<svg data-i="pin"></svg>',
+  ICON_UNPIN: '<svg data-i="unpin"></svg>',
+  ICON_MENU_DOTS: '<svg data-i="dots"></svg>',
+  ICON_FOLD: '<svg data-i="fold"></svg>',
+  SHARE_ICON: '<svg data-i="share"></svg>',
+  ICON_END: '<svg data-i="end"></svg>',
+  ICON_ARCHIVE: '<svg data-i="archive"></svg>',
+  ICON_RESTORE: '<svg data-i="restore"></svg>',
+  ICON_TRASH: '<svg data-i="trash"></svg>',
+};
+
+const FAKE_PANEL_RECT = { top: 0, left: 0, width: 400, height: 600, bottom: 600, right: 400 };
+const FAKE_ANCHOR_RECT = { top: 30, left: 300, bottom: 50, right: 340, width: 40, height: 40 };
+const camelData = key => key.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+
+function simpleMatch(el, sel){
+  let m;
+  if ((m = /^\[(data-[\w-]+)(?:="([^"]*)")?\]$/.exec(sel))){
+    const value = el.dataset[camelData(m[1])];
+    return m[2] === undefined ? value !== undefined : value === m[2];
+  }
+  if ((m = /^\.([\w-]+)$/.exec(sel))) return el.className.split(/\s+/).includes(m[1]);
+  if ((m = /^([a-z]+)$/.exec(sel))) return el.tag === m[1];
+  return false;
+}
+
+/* Just enough DOM for the card ⋮ menu. The real createPopoverMenu runs on it;
+   innerHTML keeps only <button> tags, which is all the menu code queries. */
+class FakeEl {
+  constructor(tag, doc){
+    this.tag = tag; this.doc = doc; this.parent = null;
+    this.attrs = {}; this.dataset = {}; this.className = ""; this.style = {};
+    this.listeners = {}; this.kids = []; this.buttons = []; this.html = "";
+  }
+  get innerHTML(){ return this.html; }
+  set innerHTML(html){
+    for (const b of this.buttons){
+      if (this.doc && this.doc.activeElement === b) this.doc.activeElement = this.doc.body;
+      b.parent = null;
+    }
+    this.html = String(html);
+    this.buttons = [...this.html.matchAll(/<button\b([^>]*)>/g)].map(m => {
+      const el = new FakeEl("button", this.doc);
+      for (const a of m[1].matchAll(/([\w-]+)="([^"]*)"/g)){
+        el.attrs[a[1]] = a[2];
+        if (a[1].startsWith("data-")) el.dataset[camelData(a[1])] = a[2];
+      }
+      el.className = el.attrs.class || "";
+      el.parent = this;
+      return el;
+    });
+  }
+  appendChild(el){ el.parent = this; this.kids.push(el); return el; }
+  remove(){
+    if (!this.parent) return;
+    if (this.doc && this.doc.activeElement && this.contains(this.doc.activeElement)) this.doc.activeElement = this.doc.body;
+    this.parent.kids = this.parent.kids.filter(k => k !== this);
+    this.parent = null;
+  }
+  contains(node){ for (let n = node; n; n = n.parent) if (n === this) return true; return false; }
+  connected(){ let n = this; while (n.parent) n = n.parent; return n === this.doc.body; }
+  focus(){ if (this.doc && this.connected()) this.doc.activeElement = this; }
+  addEventListener(type, fn){ (this.listeners[type] ||= []).push(fn); }
+  removeEventListener(type, fn){ this.listeners[type] = (this.listeners[type] || []).filter(f => f !== fn); }
+  getBoundingClientRect(){ return this.doc?.rectOf?.(this) || { top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 }; }
+  getClientRects(){ return [{}]; }
+  matches(sel){ return sel.split(",").some(part => simpleMatch(this, part.trim())); }
+  closest(sel){ for (let n = this; n; n = n.parent) if (n.matches(sel)) return n; return null; }
+  querySelectorAll(sel){ return this.buttons.filter(b => b.matches(sel)); }
+  querySelector(sel){ return this.querySelectorAll(sel)[0] || null; }
+}
+
+function fakeCardDom(){
+  const doc = {
+    title: "", activeElement: null, listeners: {},
+    createElement: tag => new FakeEl(tag, doc),
+    addEventListener(type, fn){ (doc.listeners[type] ||= []).push(fn); },
+    removeEventListener(type, fn){ doc.listeners[type] = (doc.listeners[type] || []).filter(f => f !== fn); },
+  };
+  const root = new FakeEl("body", doc);
+  doc.body = root;
+  const list = new FakeEl("div", doc);
+  const panel = new FakeEl("div", doc);
+  panel.className = "cards";
+  root.appendChild(list);
+  root.appendChild(panel);
+  doc.rectOf = el => el === panel ? FAKE_PANEL_RECT : (el.dataset.cardMenu !== undefined ? FAKE_ANCHOR_RECT : null);
+  return { doc, root, list, panel };
+}
+
+function dispatchFrom(target, type){
+  const ev = { target, stopped: false, stopPropagation(){ ev.stopped = true; }, preventDefault(){} };
+  for (let n = target; n && !ev.stopped; n = n.parent) for (const fn of [...(n.listeners?.[type] || [])]) fn(ev);
+  return ev;
+}
+
+function menuRows(html){
+  return [...html.matchAll(/<div class="sep"><\/div>|<button([^>]*)>(<svg[^>]*><\/svg>)?<span>([^<]*)<\/span><\/button>/g)].map(m => {
+    if (m[1] === undefined) return { sep: true };
+    return {
+      key: /data-([a-z-]+)=/.exec(m[1])[1],
+      icon: /data-i="([^"]+)"/.exec(m[2] || "")?.[1] || "",
+      label: m[3],
+      danger: /class="danger"/.test(m[1]),
+    };
+  });
+}
+
+function openMenuOn(h, id){
+  h.feature.render();
+  const btn = h.list.querySelector(`[data-card-menu="${id}"]`);
+  assert.ok(btn, `⋮ is rendered on ${id}`);
+  h.clickList(btn);
+  const menu = h.menu();
+  assert.ok(menu, `menu opens on ${id}`);
+  return menu;
+}
+
+const menuItem = (menu, selector) => menu.querySelectorAll(selector)[0];
+const flush = () => new Promise(resolve => setTimeout(resolve, 0));
+
+/* The fake DOM keeps buttons, not cards. So: the focused ⋮ is the one of
+   card `id`, and that card's markup carries .actions-open (its overlay is up). */
+function assertFocusInOpenCard(h, id){
+  assert.equal(h.dom.doc.activeElement, h.list.querySelector(`[data-card-menu="${id}"]`), "⋮ has focus");
+  assert.match(h.list.innerHTML, new RegExp(`<div class="card [^"]*actions-open[^"]*"[^>]*id="card-${id}"`));
+}
+
+test("card actions: owner card shows exactly a pin and a ⋮, both icon-only", () => {
+  const html = cardsModule.cardActionsHTML({ id: "n1", title: "Alpha" }, { icons: MENU_ICONS });
+  assert.equal(html, '<div class="actions roundactions"><button class="pin" data-pin-action="n1" aria-label="pin"><svg data-i="pin"></svg></button><button class="more" data-card-menu="n1" aria-label="More actions for Alpha" title="More actions" aria-haspopup="menu" aria-expanded="false"><svg data-i="dots"></svg></button></div>');
+  assert.equal(html.replace(/<[^>]*>/g, ""), "");
+});
+
+test("card actions: pinned owner offers unpin; ⋮ reports aria-expanded only while its menu is open", () => {
+  const html = cardsModule.cardActionsHTML({ id: "n1", title: "Alpha" }, { icons: MENU_ICONS, pinned: true, menuOpen: true });
+  assert.match(html, /aria-label="unpin"><svg data-i="unpin"><\/svg>/);
+  assert.match(html, /data-card-menu="n1"[^>]*aria-expanded="true"/);
+});
+
+test("card actions: owner ids and titles are escaped", () => {
+  const id = 'x"y<z', title = 'Bad <b>&"';
+  const html = cardsModule.cardActionsHTML({ id, title }, { icons: MENU_ICONS });
+  assert.ok(html.includes(`data-card-menu="${sharedEsc(id)}"`));
+  assert.ok(html.includes(`aria-label="More actions for ${sharedEsc(title)}"`));
+  assert.ok(!html.includes("<b>"));
+});
+
+test("card actions: received card shows a pin and an icon-only Leave, labelled with the lane wording", () => {
+  const n = { id: "team/abc", shared: { title: "Demo" } };
+  assert.equal(
+    cardsModule.cardActionsHTML(n, { icons: MENU_ICONS, leaveLabel: "Leave lane" }),
+    '<div class="actions roundactions"><button class="pin" data-pin-action="team/abc" aria-label="pin"><svg data-i="pin"></svg></button><button class="leave" data-card-leave="team/abc" aria-label="Leave lane" title="Leave lane"><svg data-i="trash"></svg></button></div>',
+  );
+  assert.match(cardsModule.cardActionsHTML(n, { icons: MENU_ICONS }), /aria-label="Leave shared chat and remove local copy"/);
+});
+
+test("card menu: a live owner chat lists Share, Collapse, End, Archive, a separator, then Delete", () => {
+  const rows = menuRows(cardsModule.cardMenuHTML({ id: "n1", title: "Alpha" }, { icons: MENU_ICONS, canShare: true, archived: false }));
+  assert.deepEqual(rows, [
+    { key: "card-share", icon: "share", label: "Share…", danger: false },
+    { key: "card-collapse", icon: "fold", label: "Collapse steps", danger: false },
+    { key: "exit", icon: "end", label: "End…", danger: false },
+    { key: "arch-action", icon: "archive", label: "Archive", danger: false },
+    { sep: true },
+    { key: "trash", icon: "trash", label: "Delete…", danger: true },
+  ]);
+});
+
+test("card menu: an ended chat has no End, an archived chat offers Restore, and no team server means no Share", () => {
+  const rows = menuRows(cardsModule.cardMenuHTML(
+    { id: "n1", title: "Alpha", ended_at: "2026-11-30T10:00:00Z" },
+    { icons: MENU_ICONS, canShare: false, archived: true },
+  ));
+  assert.deepEqual(rows.map(r => r.key ?? "sep"), ["card-collapse", "arch-action", "sep", "trash"]);
+  assert.equal(rows[1].label, "Restore");
+  assert.equal(rows[1].icon, "restore");
+});
+
+test("card menu: ids are escaped in every item", () => {
+  const id = 'x"y<z';
+  const html = cardsModule.cardMenuHTML({ id }, { icons: MENU_ICONS, canShare: true });
+  for (const attr of ["card-share", "card-collapse", "exit", "arch-action", "trash"]) {
+    assert.ok(html.includes(`data-${attr}="${sharedEsc(id)}"`), attr);
+  }
+});
+
+test("card menu: the ⋮ opens a menu in the panel, anchored under it, with focus on the first item", () => {
+  const h = cardsActionHarness({ icons: MENU_ICONS });
+  const menu = openMenuOn(h, "n1");
+  assert.equal(h.dom.panel.kids[0], menu);
+  assert.equal(menu.className, "popmenu cardmenu");
+  assert.equal(menu.style.left, "150px");
+  assert.equal(menu.style.top, "54px");
+  assert.equal(h.state.actionCard, "n1");
+  assert.equal(h.list.querySelector('[data-card-menu="n1"]').attrs["aria-expanded"], "true");
+  assert.equal(h.dom.doc.activeElement, menu.querySelectorAll("button")[0]);
+});
+
+test("card menu: Share… opens the chat, runs shareChat once, and closes the menu and overlay", () => {
+  const h = cardsActionHarness({ icons: MENU_ICONS });
+  const menu = openMenuOn(h, "n1");
+  h.clickMenu(menuItem(menu, '[data-card-share="n1"]'));
+  assert.deepEqual(h.effects.shareChat, ["n1"]);
+  assert.deepEqual(h.effects.selectNode, ["n1"]);
+  assert.equal(h.menu(), null);
+  assert.equal(h.state.actionCard, "");
+});
+
+test("card menu: Collapse steps opens the chat and runs foldAllFor once", () => {
+  const h = cardsActionHarness({ icons: MENU_ICONS });
+  const menu = openMenuOn(h, "n1");
+  h.clickMenu(menuItem(menu, '[data-card-collapse="n1"]'));
+  assert.deepEqual(h.effects.foldAllFor, ["n1"]);
+  assert.deepEqual(h.effects.selectNode, ["n1"]);
+  assert.equal(h.menu(), null);
+  assert.equal(h.state.actionCard, "");
+});
+
+test("card menu: End… runs exitThread once and closes the menu", () => {
+  const h = cardsActionHarness({ icons: MENU_ICONS });
+  const menu = openMenuOn(h, "n1");
+  h.clickMenu(menuItem(menu, '[data-exit="n1"]'));
+  assert.deepEqual(h.effects.exitThread, ["n1"]);
+  assert.equal(h.menu(), null);
+  assert.equal(h.state.actionCard, "");
+});
+
+test("card menu: Archive and Restore each run one uiMutate", () => {
+  const h = cardsActionHarness({ icons: MENU_ICONS });
+  h.clickMenu(menuItem(openMenuOn(h, "n1"), '[data-arch-action="n1"]'));
+  assert.deepEqual(h.effects.uiMutate, [{ k: "arch", id: "n1" }]);
+  assert.equal(h.menu(), null);
+
+  const restore = cardsActionHarness({ icons: MENU_ICONS, archived: ["n1"], cardTab: "archived" });
+  restore.clickMenu(menuItem(openMenuOn(restore, "n1"), '[data-arch-action="n1"]'));
+  assert.deepEqual(restore.effects.uiMutate, [{ k: "unarch", id: "n1" }]);
+});
+
+test("card menu: Delete… cancelled changes nothing", () => {
+  const h = cardsActionHarness({ icons: MENU_ICONS, confirm: () => false });
+  h.clickMenu(menuItem(openMenuOn(h, "n1"), '[data-trash="n1"]'));
+  assert.equal(h.effects.confirms.length, 1);
+  assert.equal(h.effects.apiCalls.length, 0);
+  assert.equal(h.state.nodes.length, 1);
+  assert.equal(h.menu(), null);
+  assert.equal(h.state.actionCard, "");
+});
+
+test("card menu: Delete… accepted removes the chat once and closes the menu", async () => {
+  const h = cardsActionHarness({ icons: MENU_ICONS });
+  h.clickMenu(menuItem(openMenuOn(h, "n1"), '[data-trash="n1"]'));
+  await flush();
+  assert.equal(h.effects.confirms.length, 1);
+  assert.equal(h.effects.apiCalls[0].init.method, "DELETE");
+  assert.deepEqual(h.effects.removeNode, ["n1"]);
+  assert.equal(h.menu(), null);
+  assert.equal(h.state.actionCard, "");
+});
+
+test("card menu: a click on the menu itself, not an item, changes nothing", () => {
+  const h = cardsActionHarness({ icons: MENU_ICONS });
+  const menu = openMenuOn(h, "n1");
+  h.clickMenu(menu);
+  assert.equal(h.menu(), menu);
+  assert.deepEqual(h.effects.shareChat, []);
+  assert.deepEqual(h.effects.exitThread, []);
+});
+
+test("card menu: a poll that keeps the card keeps the menu open", () => {
+  const h = cardsActionHarness({ icons: MENU_ICONS });
+  const menu = openMenuOn(h, "n1");
+  h.feature.render();
+  assert.equal(h.menu(), menu);
+  assert.equal(h.state.actionCard, "n1");
+});
+
+test("card menu: the card disappearing on a poll closes the menu", () => {
+  const h = cardsActionHarness({ icons: MENU_ICONS });
+  openMenuOn(h, "n1");
+  h.state.nodes = [];
+  h.feature.render();
+  assert.equal(h.menu(), null);
+  assert.equal(h.state.actionCard, "");
+});
+
+test("card menu: Escape closes the menu, keeps the card's overlay up, and focuses its ⋮ inside it", () => {
+  const h = cardsActionHarness({ icons: MENU_ICONS });
+  openMenuOn(h, "n1");
+  h.keydown({ key: "Escape" });
+  assert.equal(h.menu(), null);
+  assert.equal(h.state.actionCard, "n1");
+  assert.equal(h.list.querySelector('[data-card-menu="n1"]').attrs["aria-expanded"], "false");
+  assertFocusInOpenCard(h, "n1");
+});
+
+test("card menu: Escape leaves focus where the user moved it, with the overlay still up", () => {
+  const h = cardsActionHarness({ icons: MENU_ICONS });
+  openMenuOn(h, "n1");
+  h.dom.panel.focus();
+  h.keydown({ key: "Escape" });
+  assert.equal(h.menu(), null);
+  assert.equal(h.state.actionCard, "n1");
+  assert.equal(h.dom.doc.activeElement, h.dom.panel);
+});
+
+test("card menu: a tap outside closes it, while a tap on the same ⋮ does not", () => {
+  const h = cardsActionHarness({ icons: MENU_ICONS });
+  openMenuOn(h, "n1");
+  h.docClick(h.list.querySelector('[data-card-menu="n1"]'));
+  assert.ok(h.menu(), "a tap on ⋮ is left to the list handler");
+  h.docClick({ closest: () => null });
+  assert.equal(h.menu(), null);
+  assert.equal(h.state.actionCard, "");
+  assert.doesNotMatch(h.list.innerHTML, /actions-open/);
+});
+
+test("card menu: every item closes the menu and the card overlay, a cancelled Delete included", () => {
+  for (const sel of ['[data-card-share="n1"]', '[data-card-collapse="n1"]', '[data-exit="n1"]', '[data-arch-action="n1"]', '[data-trash="n1"]']) {
+    const h = cardsActionHarness({ icons: MENU_ICONS, confirm: () => false });
+    h.clickMenu(menuItem(openMenuOn(h, "n1"), sel));
+    assert.equal(h.menu(), null, sel);
+    assert.equal(h.state.actionCard, "", sel);
+    assert.doesNotMatch(h.list.innerHTML, /actions-open/, sel);
+  }
+});
+
+test("card menu: without a roots.panel the menu goes in the list's parent", () => {
+  const h = cardsActionHarness({ icons: MENU_ICONS, noPanel: true, listParent: true });
+  const menu = openMenuOn(h, "n1");
+  assert.equal(h.dom.panel.kids[0], menu);
+});
+
+test("card menu: with neither a panel nor a list parent the menu opens detached", () => {
+  const h = cardsActionHarness({ icons: MENU_ICONS, noPanel: true });
+  h.feature.render();
+  h.clickList(h.list.querySelector('[data-card-menu="n1"]'));
+  assert.equal(h.dom.panel.kids.length, 0);
+  assert.equal(h.state.actionCard, "n1");
+});
+
+test("card menu: the same ⋮ again closes its menu", () => {
+  const h = cardsActionHarness({ icons: MENU_ICONS });
+  openMenuOn(h, "n1");
+  h.clickList(h.list.querySelector('[data-card-menu="n1"]'));
+  assert.equal(h.menu(), null);
+  assert.equal(h.state.actionCard, "");
+  assert.equal(h.list.querySelector('[data-card-menu="n1"]').attrs["aria-expanded"], "false");
+});
+
+test("card menu: the ⋮ of another card replaces the open menu", () => {
+  const h = cardsActionHarness({
+    icons: MENU_ICONS,
+    nodes: [
+      { id: "n1", title: "Alpha", live: "quiet" },
+      { id: "n2", title: "Beta", live: "quiet" },
+    ],
+  });
+  openMenuOn(h, "n1");
+  h.clickList(h.list.querySelector('[data-card-menu="n2"]'));
+  assert.equal(h.dom.panel.kids.length, 1);
+  assert.match(h.menu().innerHTML, /data-card-share="n2"/);
+  assert.equal(h.state.actionCard, "n2");
+  assert.equal(h.list.querySelector('[data-card-menu="n2"]').attrs["aria-expanded"], "true");
+  assert.equal(h.list.querySelector('[data-card-menu="n1"]').attrs["aria-expanded"], "false");
+});
+
+test("card menu: team ids are refused by owner items, and owner ids by Leave", async () => {
+  const h = cardsActionHarness({ icons: MENU_ICONS });
+  const team = "team/abc";
+  h.clickList(actTarget({ "card-share": team }, ["[data-card-share]"]));
+  h.clickList(actTarget({ "card-collapse": team }, ["[data-card-collapse]"]));
+  h.clickList(actTarget({ exit: team }, ["[data-exit]"]));
+  h.clickList(actTarget({ "arch-action": team }, ["[data-arch-action]"]));
+  await h.clickList(actTarget({ trash: team }, ["[data-trash]"]));
+  h.clickList(actTarget({ "card-leave": "n1" }, ["[data-card-leave]"]));
+  assert.deepEqual(h.effects.shareChat, []);
+  assert.deepEqual(h.effects.foldAllFor, []);
+  assert.deepEqual(h.effects.exitThread, []);
+  assert.deepEqual(h.effects.uiMutate, []);
+  assert.deepEqual(h.effects.leaveShared, []);
+  assert.deepEqual(h.effects.selectNode, []);
+  assert.equal(h.effects.apiCalls.length, 0);
+});
+
+test("card menu: missing action hooks hide Share and are skipped without error", () => {
+  const h = cardsActionHarness({ icons: MENU_ICONS, omitActions: true });
+  const menu = openMenuOn(h, "n1");
+  assert.doesNotMatch(menu.innerHTML, /data-card-share/);
+  h.clickMenu(menuItem(menu, '[data-card-collapse="n1"]'));
+  assert.equal(h.menu(), null);
+  assert.deepEqual(h.effects.selectNode, ["n1"]);
+});
+
+test("card menu: destroy closes the menu and removes its document listeners", () => {
+  const h = cardsActionHarness({ icons: MENU_ICONS });
+  openMenuOn(h, "n1");
+  h.feature.destroy();
+  assert.equal(h.menu(), null);
+  assert.equal((h.dom.doc.listeners.click || []).length, 0);
+  assert.equal((h.dom.doc.listeners.keydown || []).length, 0);
+});
+
+test("card menu: a rebuild keeps keyboard focus on the card's ⋮", () => {
+  const h = cardsActionHarness({ icons: MENU_ICONS });
+  h.feature.render();
+  h.list.querySelector('[data-card-menu="n1"]').focus();
+  h.state.nodes[0].title = "Renamed";
+  h.feature.render();
+  assert.equal(h.dom.doc.activeElement, h.list.querySelector('[data-card-menu="n1"]'));
+});
+
+test("card menu CSS: Leave uses the bad colour, the hit area reaches 44px, focus reveals the actions, and the menu sits above the list", () => {
+  assert.match(cardsCssSrc, /\.card \.actions \.more\s*\{[^}]*color:/);
+  assert.match(cardsCssSrc, /\.card \.actions \.leave\s*\{[^}]*color:\s*var\(--bad\)/);
+  assert.match(cardsCssSrc, /\.card \.actions button::after\s*\{[^}]*inset:\s*-3px/);
+  assert.match(cardsCssSrc, /:has\(:focus-visible\) \.actions\s*\{[^}]*display:\s*flex/);
+  assert.match(cardsCssSrc, /\.popmenu\.cardmenu\s*\{[^}]*z-index/);
+});
+
+test("card button hit ring reaches 44px: the 40px circle less its 1px border, plus the ring's inset on each side", () => {
+  /* The ring is absolute inside the button's padding box, so its size is the
+     border-box width minus both borders, grown by |inset| on each side. */
+  const base = readFileSync(join(__dirname, "../css/base.css"), "utf8");
+  const circle = base.match(/\.roundactions\s+button\s*\{([^}]+)\}/);
+  assert.ok(circle, ".roundactions button rule must exist");
+  assert.match(base, /\*\s*\{\s*box-sizing:\s*border-box/, "width includes the border");
+  const width = Number(circle[1].match(/width:\s*(\d+(?:\.\d+)?)px/)?.[1]);
+  const border = Number(circle[1].match(/border:\s*(\d+(?:\.\d+)?)px\s+solid/)?.[1]);
+  assert.ok(Number.isFinite(width) && Number.isFinite(border), "circle width and border are px values");
+  assert.match(cardsCssSrc, /\.card \.actions button\s*\{\s*position:\s*relative/, "the ring is measured from the button");
+  const ring = cardsCssSrc.match(/\.card \.actions button::after\s*\{([^}]+)\}/);
+  assert.ok(ring, ".card .actions button::after rule must exist");
+  const inset = Number(ring[1].match(/inset:\s*(-?\d+(?:\.\d+)?)px/)?.[1]);
+  assert.ok(Number.isFinite(inset) && inset <= 0, "the ring grows outward");
+  const hit = (width - 2 * border) - 2 * inset;
+  assert.ok(hit >= 44, `hit ring is ${hit}px wide, needs at least 44px`);
+});
+
+test("card menu CSS: the rules for buttons that moved into the menu are gone", () => {
+  assert.doesNotMatch(cardsCssSrc, /\.card \.actions \.(endthread|archive|trash)\b/);
+});
+
+test("card renderers: with no icon set, glyphs are empty and the default context still renders", () => {
+  assert.equal(
+    cardsModule.cardActionsHTML({ id: "n1", title: "A" }),
+    '<div class="actions roundactions"><button class="pin" data-pin-action="n1" aria-label="pin"></button><button class="more" data-card-menu="n1" aria-label="More actions for A" title="More actions" aria-haspopup="menu" aria-expanded="false"></button></div>',
+  );
+  assert.equal(
+    cardsModule.cardActionsHTML({ id: "team/x", shared: {} }),
+    '<div class="actions roundactions"><button class="pin" data-pin-action="team/x" aria-label="pin"></button><button class="leave" data-card-leave="team/x" aria-label="Leave shared chat and remove local copy" title="Leave shared chat and remove local copy"></button></div>',
+  );
+  const archived = cardsModule.cardMenuHTML({ id: "n1" }, { canShare: true, archived: true });
+  assert.doesNotMatch(archived, /<svg/);
+  assert.equal(menuRows(archived).length, 6);
+  const live = cardsModule.cardMenuHTML({ id: "n1" });
+  assert.match(live, /data-card-collapse="n1"/);
+  assert.match(live, /data-trash="n1"/);
+  assert.doesNotMatch(live, /data-card-share/);
 });

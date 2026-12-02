@@ -4,7 +4,7 @@
  * -----------------------------
  * Owned roots / controls:
  *   - #chathead (details open, title display, mission, agent meta, desc)
- *   - #chatdetails / #chatfoldall / #chatdesc / #chatdescinput / #infobtn /
+ *   - #chatdetails / #chatdesc / #chatdescinput / #infobtn /
  *     #chatdot / #chattitle / #chatmission / #chatagentlogo / #chatmeta
  *   - #msgwrap / #msgs / #chatloading
  *   - #gauge / #gaugefill (context gauge)
@@ -44,7 +44,6 @@
  *
  * Events owned after one idempotent bind():
  *   - #infobtn click (details toggle / save description)
- *   - #chatfoldall click (fold every intermediate bubble in this tab)
  *   - #chathead click (header-row details toggle)
  *   - #msgs scroll (compact header)
  *   - #msgs load capture (thumbnail box + re-pin near bottom)
@@ -1443,7 +1442,6 @@ export function createChatFeature(deps){
   const chattitle = roots.chattitle;
   const chatmission = roots.chatmission;
   const chatdetails = roots.chatdetails;
-  const chatfoldall = roots.chatfoldall;
   const chatdesc = roots.chatdesc;
   const chatdescinput = roots.chatdescinput;
   const chatdot = roots.chatdot;
@@ -1477,8 +1475,10 @@ export function createChatFeature(deps){
   let foldByBK = {};
   let foldTurnEntries = [];
   let foldRows = [];
-  let foldCanAny = false;
   let foldAnchor = null;
+  /* A Collapse steps request for the selected chat whose log has not rendered
+     yet. The render that reads that chat's fold state applies it once. */
+  let pendingFoldAll = "";
   /* Where to put the focus after this fold, or null when the control that
      started it did not hold the focus. Kept until a rebuild uses it. */
   let foldReturnFocus = null;
@@ -1840,7 +1840,6 @@ export function createChatFeature(deps){
       const bk = hist ? histBk(segIndex, indexBase + item.index) : liveBk(indexBase + item.index);
       foldByBK[bk] = entry;
     }
-    if (view.canFoldAny) foldCanAny = true;
     let html = commentsAfter(-1);
     for (let i = 0; i < view.sequence.length; i++){
       const step = view.sequence[i];
@@ -1862,20 +1861,21 @@ export function createChatFeature(deps){
     return html;
   }
 
-  /* The head control is shown only while some loaded surface still has a
-     foldable bubble on screen. A chat with no uid never qualifies. */
-  function syncFoldAll(){
-    if (!chatfoldall) return;
-    const show = !!(foldUID && foldCanAny);
-    chatfoldall.hidden = !show;
-    if (show)
-      chatfoldall.innerHTML = (icons.ICON_FOLD || "") + "Fold all intermediate agent bubbles";
+  function persistFold(){
+    if (foldUID && d.foldStorage) writeFoldState(d.foldStorage, foldUID, foldState);
   }
 
   function commitFold(){
-    if (foldUID && d.foldStorage) writeFoldState(d.foldStorage, foldUID, foldState);
+    persistFold();
     chatSig = "";
     refreshChat();
+  }
+
+  /* Collapse every intermediate bubble. One body behind both the card's
+     request (foldAllFor) and a request that waited for its chat to load. */
+  function foldAllBubbles(){
+    foldState = foldAll(foldState);
+    foldAnchor = null;
   }
 
   /* Distance from the top of the scroll area, so the clicked control can be
@@ -1964,10 +1964,6 @@ export function createChatFeature(deps){
   }
 
   function restoreFoldFocus(el, focus){
-    if (focus.where === "info"){
-      focusWithoutScroll(infobtn);
-      return;
-    }
     if (focus.where === "turn"){
       focusWithoutScroll(firstShowOfTurn(el, focus.firstKey));
       return;
@@ -1979,8 +1975,6 @@ export function createChatFeature(deps){
   function foldFocusMayReturn(el){
     const active = doc && doc.activeElement;
     if (!active || active === doc.body) return true;
-    /* Fold all hides its own head control as part of this render. */
-    if (active === chatfoldall && foldState.all) return true;
     for (let node = active; node; node = node.parentNode){
       if (node === el) return true;
     }
@@ -2042,10 +2036,17 @@ export function createChatFeature(deps){
     commitFold();
   }
 
-  function onFoldAllClick(){
-    foldReturnFocus = controlHasFocus(chatfoldall) ? { where: "info" } : null;
-    foldState = foldAll(foldState);
-    foldAnchor = null;
+  /* Collapse steps from a chat card. The card selects the chat first, so only
+     the selected chat is folded. Until its log renders there is no fold UID,
+     so the request waits for that render (see refreshChat). */
+  function foldAllFor(id){
+    if (id !== g("sel", "")) return;
+    if (!foldUID){
+      pendingFoldAll = id;
+      return;
+    }
+    foldReturnFocus = null;
+    foldAllBubbles();
     commitFold();
   }
 
@@ -2172,6 +2173,10 @@ export function createChatFeature(deps){
     clearPinObserver();
     clearPermMoreObserver();
     if (msgs) msgs.innerHTML = "";
+    /* The fold UID still names the chat we left until its log renders. Forget
+       it, so a Collapse steps request cannot fold that old log. */
+    foldUID = "";
+    pendingFoldAll = "";
     renderedNode = "";
     peekHost = null;
     peekSig = "";
@@ -2711,8 +2716,6 @@ export function createChatFeature(deps){
     const n = nodeById(g("sel", ""));
     if (!n){
       foldUID = "";
-      foldCanAny = false;
-      syncFoldAll();
       if (typeof d.setComposerBusy === "function") d.setComposerBusy(false);
       clearChatLoad();
       return;
@@ -2935,6 +2938,13 @@ export function createChatFeature(deps){
     foldUID = nextUID;
     if (foldUID && d.foldStorage) foldState = readFoldState(d.foldStorage, foldUID);
     else foldState = { all: false, turns: [], open: [] };
+    if (pendingFoldAll === n.id){
+      pendingFoldAll = "";
+      if (foldUID){
+        foldAllBubbles();
+        persistFold();
+      }
+    }
     revealPendingFold(turns, priorSegs);
     const sig = buildChatSignature({
       nodeId: n.id,
@@ -3000,7 +3010,6 @@ export function createChatFeature(deps){
     foldByBK = {};
     foldTurnEntries = [];
     foldRows = [];
-    foldCanAny = false;
 
     const el = msgs;
     if (!el){ endChatLoad(); return; }
@@ -3097,7 +3106,6 @@ export function createChatFeature(deps){
     d.discussionRendered?.();
     const foldScrolled = !!foldAnchor;
     if (foldAnchor) restoreFoldAnchor(el);
-    syncFoldAll();
 
     let histScrolled = false;
     if (hist && chatHist.scrollTo){
@@ -3729,7 +3737,6 @@ export function createChatFeature(deps){
       cleanups.push(() => el.removeEventListener(event, handler, options));
     };
     on(infobtn, "click", onInfoClick);
-    on(chatfoldall, "click", onFoldAllClick);
     on(chathead, "click", onHeadClick);
     on(msgs, "scroll", onMsgsScroll);
     on(msgs, "load", onMsgsLoad, true);
@@ -3782,6 +3789,7 @@ export function createChatFeature(deps){
     openSharedMarker: (source, kind) => openBubbleMarker(source, null, kind),
     onSelectChange,
     onReselect,
+    foldAllFor,
     useTurnAsDescription,
     restartWorkPulse,
     cancelDescEdit,
