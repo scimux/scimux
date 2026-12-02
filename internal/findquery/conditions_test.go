@@ -45,6 +45,9 @@ func TestConditionOutcomes(t *testing.T) {
 		// applyBound: a range that is ambiguous with no bound yet is not.
 		{"single-clock-bound", "until:09:00", "until:2026-11-12T09:00+00:00", "", ""},
 		{"datetime-after-day", "from:2026-11-01 until:2026-11-02T10:00", "from:2026-11-01 until:2026-11-02T10:00+00:00", "", ""},
+		// text: an empty quoted phrase adds no words but still makes the query
+		// non-plain.
+		{"empty-phrase-adds-nothing", `poller ""`, "poller", "", "poller"},
 		// finish: a phrase alone is not plain text, so its spacing is collapsed.
 		{"phrase-only", `"poller   timeout"`, `"poller   timeout"`, "", "poller   timeout"},
 		// termsText: a colon, a quote, or inner spacing forces quoting.
