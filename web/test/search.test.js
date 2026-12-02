@@ -2900,3 +2900,89 @@ test("G10F-F2 a duplicate-title candidate shows its time in the viewer's format;
   assert.equal(html.includes(">" + esc(fmtWhen("2026-09-20T12:00:00Z")) + "<"), true, "the visible text is the viewer's format");
   assert.match(html, /findarchived">Archived</, "an archived candidate says so");
 });
+
+/* G10F-2: a candidate's chat key scopes the query text it was chosen for */
+function g10CandidateAnswer(){
+  return { status: "ambiguous_chat", rows: [], sections: [], candidates: [
+    { key: "aaaaaaaaaaaaaaaa", title: "poller timeout", time: "2026-11-01T08:00:00Z", archived: false, last_activity: "2026-11-07T10:00:00Z" },
+    { key: "bbbbbbbbbbbbbbbb", title: "poller timeout", time: "2026-10-01T08:00:00Z", archived: true, last_activity: "2026-10-02T00:00:00Z" }] };
+}
+
+function g10ScopedRow(){
+  return { kind: "message", id: "message|bbbbbbbbbbbbbbbb|0|2", field: "text", time: "2026-10-02T00:00:00Z",
+    excerpt: { before: "Ben: poller stall, ", match: "retry", after: "" },
+    chat: { kind: "live", node: "poller-timeout-2", uid: "bbbbbbbbbbbbbbbb", title: "poller timeout", archived: true },
+    address: { segment: 0, record: 2 }, bookmarked: false };
+}
+
+function g10ChooseSecond(h){
+  h.roots.searchfeed.dispatch("click", { target: { closest: sel => sel === "[data-key]"
+    ? { dataset: { key: "bbbbbbbbbbbbbbbb", title: "poller timeout", time: "2026-10-01T08:00:00Z", activity: "2026-10-02T00:00:00Z" } } : null } });
+}
+
+test("G10F-F2 the candidate click asks the chosen chat's results and keeps Find open; the token stays as typed", async () => {
+  const h = findFlow({ answers: [g10CandidateAnswer(), findAnswerFixture({ sections: [], rows: [g10ScopedRow()] })] });
+  await typeQuery(h, "in:\"poller timeout\" retry");
+  g10ChooseSecond(h);
+  await settle();
+  assert.equal(h.jumps.length, 0, "the click scopes Find; it does not open a chat");
+  assert.equal(h.roots.searchoverlay.hidden, false, "Find stays open");
+  assert.equal(h.roots.searchinput.value, "in:\"poller timeout\" retry", "the token stays as typed");
+  assert.match(h.requests[1], /chat=bbbbbbbbbbbbbbbb/, "the request names the chosen chat");
+  assert.match(h.requests[1], /q=in%3A%22poller%20timeout%22%20retry/, "for the text it was chosen for");
+  assert.match(h.roots.searchfeed.innerHTML, /data-row="0"/, "the scoped results are shown");
+  assert.match(h.roots.searchfeed.innerHTML, /Only in/, "the answer says it is bound to a chat");
+  assert.match(h.roots.searchfeed.innerHTML, /poller timeout/);
+  assert.match(h.roots.searchfeed.innerHTML, new RegExp(esc(fmtWhen("2026-10-01T08:00:00Z")).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")), "the chosen chat's time is shown");
+});
+
+test("G10F-F2 the binding ends with the query text: an edit asks by title again", async () => {
+  const h = findFlow({ answers: [g10CandidateAnswer(), findAnswerFixture({ sections: [], rows: [g10ScopedRow()] }), g10CandidateAnswer()] });
+  await typeQuery(h, "in:\"poller timeout\" retry");
+  g10ChooseSecond(h);
+  await settle();
+  await typeQuery(h, "in:\"poller timeout\" retry more");
+  assert.doesNotMatch(h.requests[2], /chat=/, "a changed query is not scoped");
+  assert.match(h.roots.searchfeed.innerHTML, /More than one chat/, "and the title is ambiguous again");
+});
+
+test("G10F-F2 a scoped answer pages on its own cursor, still for the chosen chat", async () => {
+  const flat = { status: "ok", rows: [g10ScopedRow()], sections: [], next: "1.x.2.abc" };
+  const page = { status: "ok", rows: [g10ScopedRow()], sections: [], next: "" };
+  const h = findFlow({ answers: [g10CandidateAnswer(), flat, page] });
+  await typeQuery(h, "in:\"poller timeout\" retry");
+  g10ChooseSecond(h);
+  await settle();
+  key(h, "ArrowDown");
+  key(h, "ArrowDown");
+  await settle();
+  assert.match(h.requests[2], /cursor=1\.x\.2\.abc/);
+  assert.match(h.requests[2], /chat=bbbbbbbbbbbbbbbb/, "the next page is still scoped");
+});
+
+test("G10F-F2 a dismissal ends the binding: the same text typed in a new visit asks by title", async () => {
+  const h = findFlow({ answers: [g10CandidateAnswer(), findAnswerFixture({ sections: [], rows: [g10ScopedRow()] }), g10CandidateAnswer()] });
+  await typeQuery(h, "in:\"poller timeout\" retry");
+  g10ChooseSecond(h);
+  await settle();
+  key(h, "Escape");
+  h.feature.open();
+  await typeQuery(h, "in:\"poller timeout\" retry");
+  assert.doesNotMatch(h.requests[2], /chat=/);
+});
+
+test("G10F-F2 the candidate rows show the chat's time and last activity in the viewer's format, and Archived", () => {
+  const html = find.findSectionsHTML(find.normalizeFindAnswer(g10CandidateAnswer()), { esc });
+  assert.match(html, /data-activity="2026-10-02T00:00:00Z"/);
+  assert.match(html, /data-time="2026-10-01T08:00:00Z"/);
+  assert.match(html, new RegExp("active " + esc(fmtWhen("2026-10-02T00:00:00Z")).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+  assert.match(html, /findarchived">Archived</);
+});
+
+test("G10F-F2 the bound note names the chat and its time, escaped; no note for a failed answer", () => {
+  const bound = { title: "poller <timeout>", time: "2026-10-01T08:00:00Z", activity: "2026-10-02T00:00:00Z" };
+  const html = find.findSectionsHTML(find.normalizeFindAnswer({ status: "ok", rows: [], sections: [] }), { esc, bound });
+  assert.match(html, /Only in <strong>poller &lt;timeout&gt;<\/strong>/);
+  const none = find.findSectionsHTML(find.normalizeFindAnswer({ status: "unknown_chat", rows: [], sections: [] }), { esc, bound });
+  assert.doesNotMatch(none, /Only in/);
+});
