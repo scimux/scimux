@@ -223,6 +223,23 @@ Claude lifecycle changes also require `docs/invariants/claude-hooks.md`.
   limit is an explicit write error and an observable `/api/state` storage
   condition; scimux never silently truncates or deletes durable history to get
   back under budget.
+- **The find index is derived, disposable and versioned.** Find keeps one
+  snapshot of its index under `<data>/index/find-v1/` (`snapshot.json.gz`,
+  owner-only, written through the free-space reserve). It is not a history
+  budget: index bytes never count toward the global, per-node or session
+  limits. The snapshot holds copies of visible turn text, file names and
+  context, log frontiers and the IDs of owned bookmarks. It never holds
+  bookmark text, note text or archive versions; notes and bookmarks are read
+  again at each start, and a log whose bookmark still waits for an owner is
+  built again rather than saved. Nothing outside `index/find-v1/` is written
+  for the index. Older binaries never read that directory, and a format or
+  schema they do not know is ignored and rebuilt. Deleting the directory costs
+  only a rebuild. A removed log or a rebuilt one writes the snapshot at once,
+  and a failed write of that pass removes the previous snapshot, so deleted
+  text does not outlive the pass. Before anything is served, every restored log
+  is verified against its file (size and head and tail fingerprints). An
+  unreadable log is dropped, and a changed log is caught up or rebuilt.
+
 - **Reference media is immutable global storage.** A new bookmark containing
   managed raster-image markers first publishes content-addressed blobs and a
   canonical capture manifest under `reference-media/`. The manifest freezes
