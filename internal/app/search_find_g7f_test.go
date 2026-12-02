@@ -5,6 +5,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
+
+	"github.com/scimux/scimux/internal/findindex"
 )
 
 // g7fRows decodes the find rows of GET url generically, so the fix-up tests
@@ -83,5 +86,18 @@ func TestG7fBareMessagesListShowsTheTurnText(t *testing.T) {
 		if ex["before"] == "" && ex["match"] == "" {
 			t.Errorf("bare messages: row %v shows no text", r["id"])
 		}
+	}
+}
+
+// A chat row with no entry in the activity table (a chat with no dated message)
+// carries no activity; a non-chat row never does (G7-10).
+func TestG7fActivityOfChatWithoutAMessageIsEmpty(t *testing.T) {
+	chat := findindex.Row{Kind: findindex.KindChat, Chat: findindex.ChatRef{Node: "quiet", UID: "eeeeeeeeeeeeeeee"}}
+	if got := activityOf(chat, map[string]time.Time{}); got != "" {
+		t.Errorf("activity of a chat with no message = %q, want none", got)
+	}
+	msg := findindex.Row{Kind: findindex.KindMessage, Chat: chat.Chat}
+	if got := activityOf(msg, map[string]time.Time{chat.Chat.Key(): time.Now()}); got != "" {
+		t.Errorf("activity of a message row = %q, want none", got)
 	}
 }
