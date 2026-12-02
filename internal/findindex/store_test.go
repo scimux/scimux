@@ -819,3 +819,26 @@ func TestRestartWithoutChangesDoesNotRewriteTheSnapshot(t *testing.T) {
 		t.Fatal("an unchanged restart rewrote the snapshot")
 	}
 }
+
+// TestTopUpThatFailsCapturesNothing: a top-up whose pass fails leaves the
+// persisted snapshot as it was.
+func TestTopUpThatFailsCapturesNothing(t *testing.T) {
+	lab := newRnLab(t)
+	lab.r = lab.runner(lab.dir)
+	rnTick(t, lab.r, rnT0)
+	before := readSnapshotRaw(t, lab.dir)
+	appendLog(t, lab.livePath(), turnEv("user", minuteAt(9), "topfail token"))
+	// The notes store cannot be listed: the top-up's pass fails.
+	if err := os.RemoveAll(lab.notes); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(lab.notes, []byte("not a directory"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lab.r.TopUp(rnT0.Add(time.Second), lab.livePath()); err == nil {
+		t.Fatal("the top-up over an unlistable notes store succeeded")
+	}
+	if !bytes.Equal(readSnapshotRaw(t, lab.dir), before) {
+		t.Fatal("a failed top-up changed the snapshot")
+	}
+}
