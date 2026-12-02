@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
@@ -385,4 +386,32 @@ func deadChatHit(t *testing.T, a *app, file, q string) (sessionlog.Hit, string) 
 		t.Fatalf("no hit of %q in %s", q, file)
 	}
 	return res.Hits[0], res.UID
+}
+
+// U-5: a deleted chat is never presented, not even its window. The archived
+// log's uid is refused with 410 and a truthful message, and no turn text leaks
+// into the body. The legacy (header-less) form is refused the same way.
+func TestPreviewRefusesADeletedChat(t *testing.T) {
+	f := &fakeTmux{}
+	a := newTestApp(t, f)
+	appendLog(t, a, filepath.Join("archive", "dead.jsonl"),
+		sessionlog.NewMeta("dead", "codex", "sonnet", "high", a.home),
+		sessionlog.Event{T: "user", Text: "the deleted needle", Time: "2026-07-10T00:00:00Z"},
+	)
+	appendLog(t, a, filepath.Join("archive", "ancient.jsonl"),
+		sessionlog.Event{T: "user", Text: "the legacy needle", Time: "2026-07-10T00:00:00Z"},
+	)
+	_, uid := deadChatHit(t, a, "dead.jsonl", "needle")
+	for _, u := range []string{uid, "legacy:ancient.jsonl"} {
+		code, _, body := doPreviewRaw(t, a, "/api/preview?uid="+u)
+		if code != http.StatusGone {
+			t.Errorf("deleted uid %q code = %d, want %d", u, code, http.StatusGone)
+		}
+		if !strings.Contains(body, "This chat was deleted") {
+			t.Errorf("deleted uid %q body = %q, want the truthful message", u, body)
+		}
+		if strings.Contains(body, "needle") {
+			t.Errorf("deleted uid %q leaked its content: %q", u, body)
+		}
+	}
 }
