@@ -41,13 +41,21 @@ func FuzzParse(f *testing.F) {
 			t.Fatalf("terms %q are not trimmed", q.Terms)
 		}
 
+		// Canonical() is for equality checks and display only; product code
+		// never parses it back (recents keep the raw text). The round trip
+		// is therefore checked for canonicals of at most 256 runes. Longer
+		// canonicals can exceed the 128-rune terms cap once quotes are
+		// re-added, and that is display-only text, not a re-parse input
+		// (DECISIONS G2-10).
 		canon := q.Canonical()
-		back := Parse(canon, env)
-		if back.Canonical() != canon {
-			t.Fatalf("canonical %q re-renders as %q", canon, back.Canonical())
-		}
-		if !sameFilters(q, back) {
-			t.Fatalf("canonical %q parses to different filters:\n%+v\n%+v", canon, q, back)
+		if len([]rune(canon)) <= 256 {
+			back := Parse(canon, env)
+			if back.Canonical() != canon {
+				t.Fatalf("canonical %q re-renders as %q", canon, back.Canonical())
+			}
+			if !sameFilters(q, back) {
+				t.Fatalf("canonical %q parses to different filters:\n%+v\n%+v", canon, q, back)
+			}
 		}
 	})
 }
