@@ -2853,3 +2853,29 @@ test("G10F-F5 a return target without setSelectionRange is focused and no caret 
   key(h, "Escape");
   assert.equal(h.document.activeElement, ta);
 });
+
+test("G10F-F6 a typed value that is exactly the one suggestion is committed: the chooser closes and ↓ enters the results", async () => {
+  const h = findFlow();
+  await typeQuery(h, "type:image");
+  assert.equal(h.roots.searchchooser.innerHTML, "", "no chooser is left open on the exact value");
+  assert.match(h.roots.searchtokens.innerHTML, /image/i, "the value became a token");
+  key(h, "ArrowDown");
+  assert.equal(h.roots.searchpanel.dataset.zone, "list", "↓ enters the results, not the chooser");
+});
+
+test("G10F-F6 a partial value keeps the chooser open with its suggestions", async () => {
+  const h = findFlow();
+  await typeQuery(h, "type:im");
+  assert.match(h.roots.searchchooser.innerHTML, /role="listbox"/, "one suggestion, not yet chosen");
+});
+
+test("G10F-F6 exactChoice: only the one suggestion that the typed value spells out is chosen", () => {
+  const chats = [{ title: "poller timeout", detail: "" }];
+  assert.deepEqual(find.exactChoice("type:image", 10, { hasOrigin: false, chats }), { key: "type", value: "image" });
+  assert.deepEqual(find.exactChoice("type:FILE", 9, { hasOrigin: false, chats }), { key: "type", value: "file" }, "case does not matter; the option's own spelling is written");
+  assert.deepEqual(find.exactChoice("in:here", 7, { hasOrigin: true, chats }), { key: "in", value: "here" });
+  assert.equal(find.exactChoice("type:im", 7, { hasOrigin: false, chats }), null, "a partial value is still a choice");
+  assert.equal(find.exactChoice("type:", 5, { hasOrigin: false, chats }), null, "every option is still on offer");
+  assert.equal(find.exactChoice("poller", 6, { hasOrigin: false, chats }), null, "no key, no choice");
+  assert.equal(find.exactChoice("type:image", 3, { hasOrigin: false, chats }), null, "the caret is before the colon");
+});
