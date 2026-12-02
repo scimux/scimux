@@ -2733,3 +2733,62 @@ test("G10F-F1 the shell is asked only about notes and bookmarks: a message row's
   assert.equal(h.jumps[0].kind, "file");
   assert.deepEqual(checked, [], "no check for a message or a file");
 });
+
+/* a message row whose excerpt carries the given words */
+function g10MessageRow(word, record){
+  return { kind: "message", id: "message|g" + record, field: "text", time: "2026-11-01T08:10:00Z",
+    excerpt: { before: "", match: word, after: "" },
+    chat: { kind: "live", node: "harbor-sync", uid: "bbbbbbbbbbbbbbbb", title: "harbor sync", archived: false },
+    address: { segment: 0, record }, bookmarked: false };
+}
+
+/* a list with both sections still having more: This chat first, Other chats last */
+function g10BothSections(){
+  return findAnswerFixture({ sections: [
+    { name: "this_chat", total: 4, more: 2, next: "4.this_chat.2.abc", rows: [g10MessageRow("poller", 2)] },
+    { name: "other_chats", total: 9, more: 8, next: "4.other_chats.1.abc", rows: [g10MessageRow("poller", 6)] },
+  ], rows: [] });
+}
+
+function g10Page(word){
+  return findAnswerFixture({ sections: [
+    { name: "other_chats", total: 9, more: 6, next: "4.other_chats.2.abc", rows: [g10MessageRow(word, 8)] },
+  ], rows: [] });
+}
+
+test("G10F-F3 scrolling the list to its end asks for the next page of Other chats, the bottom section", async () => {
+  const h = findFlow({ answers: [g10BothSections(), g10Page("scrolled page")] });
+  await typeQuery(h, "poller");
+  const feed = h.roots.searchfeed;
+  feed.scrollHeight = 1000;
+  feed.clientHeight = 400;
+  feed.scrollTop = 0;
+  feed.dispatch("scroll", { target: feed });
+  await settle();
+  assert.equal(h.requests.length, 1, "far from the end: no page");
+  feed.scrollTop = 560;
+  feed.dispatch("scroll", { target: feed });
+  await settle();
+  assert.equal(h.requests.length, 2, "near the end: one page");
+  assert.match(h.requests[1], /cursor=4\.other_chats\.1\.abc/, "the list grows at its bottom");
+  assert.match(feed.innerHTML, /scrolled page/, "the page's rows join the list");
+});
+
+test("G10F-F3 a scroll near the end while a page is already on its way asks nothing more", async () => {
+  const pending = [];
+  const h = findFlow({ answers: [g10BothSections()] });
+  h.setFetch(async (url) => {
+    h.calls.push({ url, opts: {} });
+    if (url.includes("cursor=")) return new Promise((resolve) => pending.push(resolve));
+    return { ok: true, json: async () => g10BothSections() };
+  });
+  await typeQuery(h, "poller");
+  const feed = h.roots.searchfeed;
+  feed.scrollHeight = 1000;
+  feed.clientHeight = 400;
+  feed.scrollTop = 600;
+  feed.dispatch("scroll", { target: feed });
+  feed.dispatch("scroll", { target: feed });
+  await settle();
+  assert.equal(h.calls.filter((c) => c.url.includes("cursor=")).length, 1, "one page at a time");
+});
