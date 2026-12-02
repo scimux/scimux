@@ -3199,6 +3199,141 @@ async function permissionLifecycle(mode,ownerSeat,readerSeat) {
   assertID('permission-closed-owner-no-prompt-'+mode,await owner.locator('[data-gact=prompt]').count()===0);
   manifest['permission-'+mode]={key,denied,before,after:counts(ownerSeat)};
 }
+// G8 rooms scenario: the server section, groups, direct chats and the header
+// rules, driven through the page on desktop and phone. Synthetic seats only.
+async function roomsJourney(mode, owner, member) {
+  const hub = await pageFor(owner, mode, 'rooms-owner-' + mode);
+  // On a phone a chat fills the pane: go back to the list before using the cards.
+  // A phone shows the list or the chat, never both: go back only when the list is off to the side.
+  // A person is an open button until the direct chat exists, and a card after that.
+  const openPerson = async (p, text) => { const card = p.locator('#cardlist .shared-card', {hasText: text}).first(); if (await card.count()) await card.locator('.go').click(); else await p.locator('#cardlist .hub-open[data-hub-kind=direct]', {hasText: text}).first().click(); };
+  const back = async p => { if (mode !== 'phone') return; await delay(800); const onList = await p.evaluate(() => { const el = document.querySelector('#cardlist .hub-header'); if (!el) return false; const r = el.getBoundingClientRect(); return r.width > 0 && r.left >= 0 && r.right <= window.innerWidth + 1; }); if (!onList && await p.locator('#chatback').isVisible()) await p.locator('#chatback').click({timeout: 8000}); };
+  await hub.locator('[data-tab=shared]').click();
+  const fold = hub.locator('#cardlist .hub-header .attnfold');
+  await fold.waitFor({timeout: 30000});
+  const generalCard = hub.locator('#cardlist .shared-card', {hasText: 'general'}).first();
+  await generalCard.waitFor({timeout: 30000});
+  assertID('rooms-general-visible-' + mode, await generalCard.isVisible());
+  await fold.click();
+  assertID('rooms-fold-hides-' + mode, (await fold.getAttribute('aria-expanded')) === 'false' && !(await generalCard.isVisible()));
+  await fold.click();
+  assertID('rooms-unfold-shows-' + mode, (await fold.getAttribute('aria-expanded')) === 'true' && (await generalCard.isVisible()));
+  // (+) New group: an invalid title, then a valid one opens the group.
+  const plus = hub.locator('#cardlist .hub-new');
+  await plus.click();
+  await hub.locator('#roomsheet.open').waitFor({timeout: 15000});
+  await hub.locator('#roomsheettitle').fill(' bad');
+  assertID('rooms-sheet-invalid-disabled-' + mode, await hub.locator('#roomsheetprimary').isDisabled());
+  assertID('rooms-sheet-invalid-says-why-' + mode, /No spaces at the start or end/.test(await hub.locator('#roomsheetnote').textContent()));
+  await hub.locator('#roomsheettitle').fill('seminar');
+  await hub.locator('#roomsheetprimary').click();
+  await hub.locator('#roomsheet.open').waitFor({state: 'detached', timeout: 30000});
+  assertID('rooms-create-opens-' + mode, (await hub.locator('#chattitle').textContent()).includes('seminar'));
+  await until(async () => (await owner.api('/api/team/subscriptions')).subscriptions.some(view => view.title === 'seminar'), 30000, 'seminar listed');
+  // On a phone the created group fills the pane: go back to the list for the (+) again.
+  await back(hub);
+  await plus.waitFor({state: 'visible', timeout: 15000});
+  await plus.click();
+  await hub.locator('#roomsheettitle').fill('SEMINAR');
+  assertID('rooms-sheet-duplicate-inline-' + mode, /A group with this name exists/.test(await hub.locator('#roomsheetnote').textContent()) && await hub.locator('#roomsheetprimary').isDisabled());
+  await hub.locator('#roomsheetcancel').click();
+  await hub.locator('#roomsheet.open').waitFor({state: 'detached', timeout: 15000});
+  // A second seat taps the unjoined group: it joins and opens.
+  const guest = await pageFor(member, mode, 'rooms-member-' + mode);
+  await guest.locator('[data-tab=shared]').click();
+  const join = guest.locator('#cardlist .hub-open', {hasText: 'seminar'}).first();
+  await join.waitFor({timeout: 90000});
+  await join.click();
+  await guest.locator('#chattitle', {hasText: 'seminar'}).waitFor({timeout: 30000});
+  assertID('rooms-unjoined-tap-joins-' + mode, true);
+  // Unread: the member goes to general, the owner posts, the dot appears, opening clears it.
+  await back(guest);
+  await guest.locator('#cardlist .shared-card', {hasText: 'general'}).first().locator('.go').click();
+  await back(hub);
+  await hub.locator('#cardlist .shared-card', {hasText: 'seminar'}).first().locator('.go').click();
+  await hub.locator('#prompt[contenteditable=true]').waitFor({timeout: 15000});
+  await hub.locator('#prompt').fill('Synthetic room hello ' + mode);
+  await hub.locator('#sendbtn').click();
+  const dot = guest.locator('#cardlist .shared-card', {hasText: 'seminar'}).locator('.activity-unread');
+  await back(guest);
+  await dot.waitFor({timeout: 90000});
+  assertID('rooms-post-unread-dot-' + mode, await dot.isVisible());
+  await back(guest);
+  await guest.locator('#cardlist .shared-card', {hasText: 'seminar'}).first().locator('.go').click();
+  await guest.locator('#msgs').getByText('Synthetic room hello ' + mode, {exact: true}).waitFor({timeout: 30000});
+  await until(async () => (await dot.count()) === 0, 30000, 'unread cleared');
+  assertID('rooms-open-clears-unread-' + mode, (await dot.count()) === 0);
+  // Rename by a member: the header target is 44 px, and the new title reaches the owner after the poll.
+  await guest.locator('#roomrename').waitFor({state: 'visible', timeout: 15000});
+  const renameBox = await guest.locator('#roomrename').boundingBox();
+  assertID('rooms-header-targets-44-' + mode, renameBox.width >= 44 && renameBox.height >= 44);
+  await guest.locator('#roomrename').click();
+  await guest.locator('#roomsheet.open').waitFor({timeout: 15000});
+  assertID('rooms-rename-prefilled-' + mode, (await guest.locator('#roomsheettitle').inputValue()) === 'seminar' && (await guest.locator('#roomsheet_title').textContent()) === 'Rename group');
+  await guest.locator('#roomsheettitle').fill('weekly-seminar');
+  await guest.locator('#roomsheetprimary').click();
+  await guest.locator('#roomsheet.open').waitFor({state: 'detached', timeout: 30000});
+  await until(async () => (await hub.locator('#cardlist .shared-card', {hasText: 'weekly-seminar'}).count()) > 0, 90000, 'rename reached the owner');
+  assertID('rooms-rename-everywhere-' + mode, true);
+  // Direct chat with the other seat, the self-chat, and the header rules for direct chats and general.
+  await back(hub);
+  await openPerson(hub, member.name);
+  await hub.locator('#chattitle', {hasText: member.name}).waitFor({timeout: 30000});
+  assertID('rooms-direct-opens-' + mode, true);
+  assertID('rooms-direct-no-rename-leave-' + mode, !(await hub.locator('#roomrename').isVisible()) && (await roomCard(hub, member.name).locator('[data-card-leave]').count()) === 0);
+  await back(hub);
+  await openPerson(hub, '(you)');
+  await hub.locator('#chattitle', {hasText: '(you)'}).waitFor({timeout: 30000});
+  assertID('rooms-self-chat-opens-' + mode, true);
+  await back(hub);
+  await hub.locator('#cardlist .shared-card', {hasText: 'general'}).first().locator('.go').click();
+  await hub.locator('#chattitle', {hasText: 'general'}).waitFor({timeout: 30000});
+  assertID('rooms-general-no-rename-leave-' + mode, !(await hub.locator('#roomrename').isVisible()) && (await roomCard(hub, 'general').locator('[data-card-leave]').count()) === 0);
+  // Leave the group from its card: cancel keeps it, accept leaves and it is joinable again.
+  // cardControl brings the list back itself (showCardList); a second back here would race it.
+  guest.once('dialog', dialog => dialog.dismiss());
+  await (await cardControl(guest, roomCard(guest, 'weekly-seminar'), '[data-card-leave]')).click();
+  await delay(1500);
+  assertID('rooms-leave-cancel-keeps-' + mode, (await guest.locator('#chattitle').textContent()).includes('weekly-seminar'));
+  guest.once('dialog', dialog => dialog.accept());
+  await (await cardControl(guest, roomCard(guest, 'weekly-seminar'), '[data-card-leave]')).click();
+  await until(async () => (await guest.locator('#cardlist .hub-open', {hasText: 'weekly-seminar'}).count()) > 0, 60000, 'left group joinable');
+  assertID('rooms-leave-accept-joinable-' + mode, true);
+  // The owner is now the last member: leaving deletes the group, and the other seat no longer sees it.
+  // The owner's list must show the member's leave before the owner is the last member.
+  await until(async () => (await owner.api('/api/team/subscriptions')).subscriptions.some(view => view.title === 'weekly-seminar' && view.members && view.members.length === 1), 90000, 'owner sees the member left');
+  // The page's own list too (cardControl below brings the list back itself): the confirm text reads the members the page last polled.
+  await until(async () => /Group · 1 member\b/.test(await roomCard(hub, 'weekly-seminar').locator('.status').textContent().catch(() => '')), 60000, 'owner page sees the member left');
+  const texts = [];
+  hub.once('dialog', dialog => { texts.push(dialog.message()); dialog.accept(); });
+  await (await cardControl(hub, roomCard(hub, 'weekly-seminar'), '[data-card-leave]')).click();
+  await until(async () => (await guest.locator('#cardlist .hub-open', {hasText: 'weekly-seminar'}).count()) === 0, 90000, 'last member deleted for the other seat');
+  assertID('rooms-last-member-deletion-text-' + mode, texts.some(text => /last member/.test(text)));
+  assertID('rooms-last-member-gone-for-other-' + mode, true);
+  await screenshot(hub, 'rooms-owner-' + mode + '.png');
+}
+// A room's card in the server section, by its visible text.
+function roomCard(page, text) { return page.locator('#cardlist .shared-card', {hasText: text}).first(); }
+// G8 widths: the (+), the entries and the room header button are 44 px at 320 and 768.
+async function roomsTargets(mode, owner) {
+  const page = await pageFor(owner, mode, 'rooms-targets-' + mode);
+  await page.locator('[data-tab=shared]').click();
+  const plus = page.locator('#cardlist .hub-new');
+  await plus.waitFor({timeout: 30000});
+  const size = loc => loc.evaluate(el => { const r = el.getBoundingClientRect(); return [r.width, r.height]; });
+  const [pw, ph] = await size(plus);
+  const heights = await page.locator('#cardlist .hub-open').evaluateAll(els => els.map(el => el.getBoundingClientRect().height));
+  assertID('rooms-plus-44-' + mode, pw >= 44 && ph >= 44);
+  assertID('rooms-entries-44-' + mode, heights.length > 0 && heights.every(h => h >= 44));
+  await plus.click();
+  await page.locator('#roomsheet.open').waitFor({timeout: 15000});
+  await page.locator('#roomsheettitle').fill('widths-' + mode);
+  await page.locator('#roomsheetprimary').click();
+  await page.locator('#roomsheet.open').waitFor({state: 'detached', timeout: 30000});
+  const [rw, rh] = await size(page.locator('#roomrename'));
+  assertID('rooms-header-44-' + mode, rw >= 44 && rh >= 44);
+  await screenshot(page, 'rooms-targets-' + mode + '.png');
+}
 async function lanesShare(owner, reader) {
   const minted = '#007AFF';
   const lane = 'protein';
@@ -3769,6 +3904,7 @@ async function run() {
  if(selected==='ui-join')return;
  for(const s of selected==='default'?[r,observer]:seats){const issue=JSON.parse(execFileSync(relayBin,['-state-dir',relay.dir,'-url',relay.url,'-json','issue'],{env:baseEnv,encoding:'utf8'}));await s.api('/api/team/servers','POST',{link:issue.link,name:selected==='received-offline'&&s===a?'Synthetic sharer':s.name});}
  for(const s of seats){s.serverID=(await s.api('/api/team/servers')).servers[0].id;s.self=(await s.api('/api/team/servers/'+s.serverID+'/seats')).self;}
+ if(selected==='rooms'){for(const mode of ['desktop','phone'])await roomsJourney(mode,a,b);for(const mode of ['w320','w768'])await roomsTargets(mode,a);return;}
  if(selected==='lanes'){await lanesShare(a,r);return;}
  for(const s of [a,b])await s.api('/api/team/shares/'+s.node.id,'PUT',{server:s.serverID,scope:'all',members:[{seat:r.self,access:'write'},...(s===b?[{seat:observer.self,access:'write'}]:[])]});
  if(selected==='people-source-cancel'){for(const mode of ['desktop','phone'])await peopleSourceCancellation(mode,a,r);return;}
@@ -3837,7 +3973,9 @@ async function run() {
  if(selected==='conversation-native'){for(const mode of ['desktop','phone'])await nativeTrace(mode,a,r);return;}
  if(selected==='conversation-refusal'){for(const mode of ['desktop','phone']){await refusalTrace(mode,a,r,false);await refusalTrace(mode,a,r,true);}return;}
  if(selected!=='default')return;
- const subscriptions=await until(async()=>{const list=(await r.api('/api/team/subscriptions')).subscriptions.filter(x=>x.access!=='owner');return list.length===2?list:null;},40000,'two shares');
+ // D1 (G9a): with the rooms relay every seat has room subscriptions (kind is set only for
+ // rooms), so the share count ignores them. Only ordinary shares are counted here.
+ const subscriptions=await until(async()=>{const list=(await r.api('/api/team/subscriptions')).subscriptions.filter(x=>x.access!=='owner'&&!x.kind);return list.length===2?list:null;},40000,'two shares');
  assertID('two-sharers-and-recipient-local',subscriptions.length===2 && !!r.node.id);
  const shared=subscriptions.find(x=>x.owner===a.self);assert.ok(shared);
  const received='team/'+[shared.server,shared.owner,shared.chat,shared.generation].join('/');
@@ -3945,7 +4083,8 @@ async function run() {
   await p.context().setOffline(true);await delay(3000);await p.context().setOffline(false);await delay(3000);
   assertID('fold-reconnect-'+mode,(await p.locator('[data-activity-group="'+groupA+'"]').getAttribute('aria-expanded'))==='false');
   await p.locator('[data-tab=shared]').click();
-  assertID('shared-excludes-own-'+mode,await p.locator('[data-activity-group=mine]').count()===0&&await p.locator('[data-open="'+r.node.id+'"]').count()===0&&await p.locator('[data-activity-group]').count()===2);
+  assertID('shared-excludes-own-'+mode,await p.locator('[data-activity-group=mine]').count()===0&&await p.locator('[data-open="'+r.node.id+'"]').count()===0&&await p.locator('[data-activity-group^="owner/"]').count()===2);
+  // D1 (G9a): the rooms section header is data-activity-group="server/<id>" and is not a shared group, so only owner groups are counted.
   await screenshot(p,'groups-shared-'+mode+'.png');
   await p.locator('[data-activity-group="'+groupA+'"]').click();
   await open(p,received);await p.locator('#msgs').getByText('Unread folded '+mode,{exact:true}).waitFor({timeout:30000});await delay(2500);await goBack();

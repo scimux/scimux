@@ -58,6 +58,8 @@ var productionJSModules = []string{
 	"web/js/state.js",
 	"web/js/storage.js",
 	"web/js/team-guest.js",
+	"web/js/team-hub.js",
+	"web/js/team-room.js",
 	"web/js/team-share.js",
 	"web/js/team-ui.js",
 	"web/js/usage.js",

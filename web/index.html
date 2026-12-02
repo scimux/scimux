@@ -91,6 +91,7 @@
         <span class="dot" id="chatdot"></span>
         <h2 id="chattitle" tabindex="-1">scimux</h2>
         <button class="headtoggle" id="infobtn" aria-label="show details"></button>
+        <button class="headtoggle" id="roomrename" type="button" aria-label="Rename group" title="Rename group" hidden></button>
         <button class="headtoggle" id="bookmarksbtn" aria-label="open bookmarks"></button>
         <!-- dock only: closes the wall map's chat pop-out. Trailing, so it sits
              top-right where the bookmarks chevron does outside the dock. -->
@@ -107,6 +108,7 @@
         <div id="sharepeople" hidden></div>
         <div class="chatdesc" id="chatdesc"></div>
         <textarea class="chatdescbox" id="chatdescinput"></textarea>
+        <ul class="roommembers" id="chatmembers" hidden></ul>
       </div>
     </div>
     <div id="gauge" hidden><i id="gaugefill"></i></div>
@@ -360,6 +362,20 @@
   <div class="grab"></div>
   <h3 id="sendto_title">Send to&#8230;</h3>
   <div class="sect" id="sendto_list"></div>
+</div>
+
+<!-- New group and rename group (G6): one sheet for both. Its primary button is
+     Create or Rename; the error text sits in the note under the field. -->
+<div class="sheet" id="roomsheet" role="dialog" aria-labelledby="roomsheet_title">
+  <div class="grab"></div>
+  <h3 id="roomsheet_title">New group</h3>
+  <label for="roomsheettitle">Group name</label>
+  <input id="roomsheettitle" type="text" maxlength="200" autocomplete="off" placeholder="e.g. weekly-seminar" aria-describedby="roomsheetnote">
+  <div id="roomsheetnote" role="status"></div>
+  <div class="sheet-actions">
+    <button class="cta secondary" id="roomsheetcancel" type="button">Cancel</button>
+    <button class="cta" id="roomsheetprimary" type="button" disabled>Create</button>
+  </div>
 </div>
 
 <div class="sheet" id="sharesheet">

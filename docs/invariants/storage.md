@@ -138,6 +138,8 @@ Claude lifecycle changes also require `docs/invariants/claude-hooks.md`.
   names, access, state and mirror and comment counters and read positions, with no chat content
   or token. Removing a shared chat deletes its subscription entry. Only the
   muxer writes it; it is untouched until a subscription exists.
+  Room data (kind, members, usage and rename stamps) is held in memory from the
+  last listing and is never written to `team-subs.json` or any other file.
   An owner subscription may retain its local node and exact share-start
   segment/record frontier, without message content. The node is exposed only
   after verifying its current session-log UID against the subscription.

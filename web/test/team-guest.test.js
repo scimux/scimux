@@ -9,6 +9,8 @@ import { createBubbleActionController } from '../js/menu.js';
 import { createPeopleFileStore, createIndexedDBPeopleDriver } from "../js/people-file-store.js";
 import { createGuestFeature, guestGroups, guestKey, guestStateText, guestErrorText, guestEntryHTML, guestMessageHTML, guestHexKey } from "../js/team-guest.js";
 import { createCardsFeature } from "../js/cards.js";
+import { createComposerFeature } from "../js/composer.js";
+import { refusalWatchingFetch } from "../js/team-guest.js";
 import { harnessTermsHTML } from "../js/harness.js";
 import { editorHTML, editedLabelHTML } from "../js/message-edits.js";
 
@@ -422,17 +424,23 @@ test("items sort live first, then case-insensitive title and first seen", () => 
 
 // Exercises the same native roots wired by app.js, with selection routed through
 // the panel callback just as an Activities card routes it in the application.
+// A class list for the fake elements (D5 reads and sets chathead classes).
+function classListOf() {
+  const names = new Set();
+  return { add(n) { names.add(n); }, remove(n) { names.delete(n); }, contains(n) { return names.has(n); },
+    toggle(n, on) { const value = on === undefined ? !names.has(n) : Boolean(on); if (value) names.add(n); else names.delete(n); return value; } };
+}
 function nativeViewFixture(api, commentsApi = async () => ({ entries: [], names: {}, next: 0, more: false }), randomBytes = n => new Uint8Array(n), extra = {}) {
   let time = 0, invalidations = 0, selected = "";
   const elements = new Map();
   const docListeners = new Map();
   const doc = { activeElement: null, querySelector: selector => elements.get(selector) || null,
-    addEventListener(type,listener) { docListeners.set(type,listener); }, removeEventListener(type) { docListeners.delete(type); } };
-  const ids = ["cardlist", "cardtabs", "chattitle", "chatmission", "gueststate", "msgs", "guestmore", "guestnote"];
+    addEventListener(type,listener) { docListeners.set(type,[...(docListeners.get(type)||[]),listener]); }, removeEventListener(type,listener) { docListeners.set(type,(docListeners.get(type)||[]).filter(fn=>fn!==listener)); } };
+  const ids = ["cardlist", "cardtabs", "chattitle", "chatmission", "gueststate", "msgs", "guestmore", "guestnote", "roomrename", "roomsheet", "roomsheet_title", "roomsheettitle", "roomsheetnote", "roomsheetprimary", "roomsheetcancel", "chatmembers", "chatdetails", "infobtn"];
   if (!extra.omitChatHead) ids.push("chathead");
   for (const id of ids) {
     const listeners = new Map();
-    const el = { id, innerHTML: "", textContent: "", value: "", disabled: false, hidden: false, dataset: {}, scrollTop: 0, scrollHeight: 1000, clientHeight: 200, listeners,
+    const el = { id, innerHTML: "", textContent: "", value: "", disabled: false, hidden: false, dataset: {}, scrollTop: 0, scrollHeight: 1000, clientHeight: 200, listeners, classList: classListOf(),
       addEventListener(type, fn) { listeners.set(type, fn); }, removeEventListener(type) { listeners.delete(type); },
       attrs: {}, title: "", setAttribute(name, value) { this.attrs[name] = String(value); }, getAttribute(name) { return Object.prototype.hasOwnProperty.call(this.attrs, name) ? this.attrs[name] : null; },
       focus() { doc.activeElement = el; }, contains(node) { return node === el; }, getBoundingClientRect() { return {left:0, top:0, right:400, bottom:600, width:400, height:600}; },
@@ -543,7 +551,7 @@ function nativeViewFixture(api, commentsApi = async () => ({ entries: [], names:
   const get = id => elements.get("#" + id);
   feature.bind();
   return { feature, doc, get, actionRoot: "msgs", setTime: n => { time = n; }, invalidations: () => invalidations, selected: () => selected,
-    dispatchDocument(type,event) { docListeners.get(type)?.(event); },
+    dispatchDocument(type,event) { for (const fn of docListeners.get(type)||[]) fn(event); },
     open(id = "team/" + guestKey(base)) { feature.tab.open(id); },
     leave(id = "team/" + guestKey(base)) { feature.tab.leave(id); },
     navigate(id = "local") { selected = id; feature.selectActivity(id); },
@@ -3331,19 +3339,170 @@ test('readonly lookup handles empty bindings and vanished enumerated entries', a
   const x=retainedPendingLookupFixture();try{x.f.feature.tick();await x.f.feature.settled();const context=x.f.feature.localReviewContexts()[0],slot=x.storageKey('');x.values.set(slot,x.value());let result=x.f.feature.readRetainedPeoplePending(context);assert.equal(result.entries.length,1);assert.equal(result.entries[0].binding,'');assert.equal(result.unavailable,false);x.storage.keys=()=>[slot,x.storageKey('vanished')];result=x.f.feature.readRetainedPeoplePending(context);assert.equal(result.entries.length,1);assert.equal(result.unavailable,true);assert.equal(x.writes(),0);}finally{x.f.feature.destroy();}
 });
 
+// D6c (G9d, plan §2.4: the composer closes after a post or an upload answered 507): a room's
+// People file publish answered 507 is the room-full state, through the real send path (the
+// composer calls this same sendPeople with the staged file ids and its admission).
+test('D6c: a room that answers 507 to a People file publish is the room-full state; the publication is retired and a poll at 98 % keeps it full', async () => {
+  const x = await pendingFenceFixture({room:true});
+  try {
+    const {flight} = await x.start();
+    x.posts[0].reject(Object.assign(new Error('{"error":"server_full"}'), {status:507}));
+    const rejection = await flight.then(() => null, error => error);
+    assert.equal(rejection?.message, 'This group is full — ask the server operator', 'the publish says the group is full');
+    assert.equal(x.f.feature.peopleContext().writable, false, 'the room is full for the composer');
+    assert.equal(x.f.feature.pendingPeople(), null, 'the refused file message is not offered as an unconfirmed retry');
+    assert.equal((await x.state()).pending.length, 0, 'the durable file publication is retired');
+    assert.equal(x.f.get('gueststate').textContent, 'This group is full — ask the server operator', 'the header says the group is full');
+    assert.equal((await x.files()).length, 1, 'the staged file stays in the composer');
+    await x.f.feature.refresh();
+    await x.f.feature.settled();
+    assert.equal(x.f.feature.peopleContext().writable, false, 'a poll at 98 % keeps the room full');
+    assert.equal(x.f.get('gueststate').textContent, 'This group is full — ask the server operator', 'the header still says the group is full after a poll');
+  } finally {
+    x.posts.forEach(post => post.reject(Error('fixture cleanup')));
+    x.f.feature.destroy();
+  }
+});
+
+// D6c (upload): plan §2.4. A room's People file upload answered 507 is the room-full state.
+// The composer's upload is the real path: composer.addFiles stages the file and POSTs it to
+// the room's attachments route; the 507 answer must reach the guest.
+// D6c (codes): a 507 is a room refusal only when the body says the room refused (server_full: its
+// message log; relay_quota: its blob quota). storage_full is the seat's own disk budget and says
+// nothing about the room.
+test('D6c: a 507 storage_full on a People file publish is the seat\'s own disk, not the room: the room stays open', async () => {
+  const x = await pendingFenceFixture({room:true});
+  try {
+    const {flight} = await x.start();
+    x.posts[0].reject(Object.assign(new Error('{"error":"storage_full"}'), {status:507}));
+    const rejection = await flight.then(() => null, error => error);
+    assert.equal(rejection?.status, 507, 'the seat\'s own 507 comes through');
+    assert.equal(x.f.feature.peopleContext().writable, true, 'the room is not full: the disk is');
+  } finally {
+    x.posts.forEach(post => post.reject(Error('fixture cleanup')));
+    x.f.feature.destroy();
+  }
+});
+
+test('D6c: a 507 storage_full on a People file upload is the seat\'s own disk, not the room: the room stays open', async () => {
+  const x = await pendingFenceFixture({room:true});
+  const f = x.f;
+  const uploads = [];
+  const roots = {};
+  for (const id of ['recovery', 'destinationPeople', 'destinationAgent', 'destination', 'sendbtn', 'promptbar', 'prompt', 'attstage', 'attmenu', 'attimg', 'attfile', 'attadd']) roots[id] = composerElement();
+  let composer = null;
+  const fetchImpl = refusalWatchingFetch(async path => { uploads.push(String(path)); return new Response(JSON.stringify({error:'storage_full'}), {status:507}); }, f.feature);
+  try {
+    composer = createComposerFeature({
+      roots,
+      document: { execCommand: () => false, activeElement: null, body: composerElement(), documentElement: composerElement(), createElement: () => composerElement(), addEventListener() {}, removeEventListener() {} },
+      storage: { getItem: () => null, setItem() {}, removeItem() {} },
+      sel: () => 'team/' + x.key,
+      nodeById: () => null,
+      alert: () => {},
+      esc: text => String(text),
+      icons: {},
+      now: () => 1_000_000,
+      agentAllowed: () => false,
+      peopleContext: () => f.feature.peopleContext(),
+      sendPeople: (...args) => f.feature.sendPeople(...args),
+      peopleFileStore: x.store,
+      randomBytes: () => new Uint8Array([9,8,7,6,5,4,3,2]),
+      fetchImpl,
+      withCsrf: opts => opts,
+      FormData: globalThis.FormData,
+      URL: { createObjectURL: () => 'blob:synthetic', revokeObjectURL() {} },
+    });
+    composer.bind();
+    composer.onSelect();
+    await f.feature.settled();
+    await composer.addFiles([new File(['abc'], 'synthetic.txt', {type:'text/plain'})], 'team/' + x.key);
+    for (let i = 0; i < 200 && uploads.length === 0; i++) await new Promise(resolve => setTimeout(resolve, 5));
+    await new Promise(resolve => setTimeout(resolve, 50));
+    assert.equal(uploads.length, 1, 'the file was uploaded once');
+    assert.equal(f.feature.peopleContext().writable, true, 'the seat\'s own disk does not make the room full');
+  } finally {
+    composer?.destroy();
+    x.posts.forEach(post => post.reject(Error('fixture cleanup')));
+    f.feature.destroy();
+  }
+});
+
+// D6c pins (coverage of the code-check arms): a body that is not JSON is not a room refusal, and
+// a 507 for a room that is not open does not close the open room.
+test('D6c pin: a non-JSON 507 body is not a room refusal, and a refusal for another room leaves the open room open', async () => {
+  assert.equal(guestModule.isRoomRefusal('synthetic text'), false);
+  assert.equal(guestModule.isRoomRefusal('{"error":"server_full"}'), true);
+  const x = await pendingFenceFixture({room:true});
+  try {
+    const wrapped = refusalWatchingFetch(async () => new Response('{"error":"server_full"}', {status:507}), x.f.feature);
+    const response = await wrapped('/api/team/subscriptions/' + ['f'.repeat(32), 'e'.repeat(32), 'd'.repeat(16), 'c'.repeat(16)].join('/') + '/attachments?stage_id=0123456789abcdef', {method:'POST'});
+    assert.equal(response.status, 507, 'the answer passes through unchanged');
+    assert.equal(x.f.feature.peopleContext().writable, true, 'another room\'s refusal does not close the open room');
+  } finally {
+    x.posts.forEach(post => post.reject(Error('fixture cleanup')));
+    x.f.feature.destroy();
+  }
+});
+
+test('D6c: a room whose People file upload answers 507 is the room-full state, through the composer', async () => {
+  const x = await pendingFenceFixture({room:true});
+  const f = x.f;
+  const uploads = [];
+  const roots = {};
+  for (const id of ['recovery', 'destinationPeople', 'destinationAgent', 'destination', 'sendbtn', 'promptbar', 'prompt', 'attstage', 'attmenu', 'attimg', 'attfile', 'attadd']) roots[id] = composerElement();
+  let composer = null;
+  const fetchImpl = async path => { uploads.push(String(path)); return new Response(JSON.stringify({error:'server_full'}), {status:507}); };
+  try {
+    composer = createComposerFeature({
+      roots,
+      document: { execCommand: () => false, activeElement: null, body: composerElement(), documentElement: composerElement(), createElement: () => composerElement(), addEventListener() {}, removeEventListener() {} },
+      storage: { getItem: () => null, setItem() {}, removeItem() {} },
+      sel: () => 'team/' + x.key,
+      nodeById: () => null,
+      alert: () => {},
+      esc: text => String(text),
+      icons: {},
+      now: () => 1_000_000,
+      agentAllowed: () => false,
+      peopleContext: () => f.feature.peopleContext(),
+      sendPeople: (...args) => f.feature.sendPeople(...args),
+      peopleFileStore: x.store,
+      randomBytes: () => new Uint8Array([9,8,7,6,5,4,3,2]),
+      fetchImpl: refusalWatchingFetch(fetchImpl, f.feature),
+      withCsrf: opts => opts,
+      FormData: globalThis.FormData,
+      URL: { createObjectURL: () => 'blob:synthetic', revokeObjectURL() {} },
+    });
+    composer.bind();
+    composer.onSelect();
+    await f.feature.settled();
+    await composer.addFiles([new File(['abc'], 'synthetic.txt', {type:'text/plain'})], 'team/' + x.key);
+    for (let i = 0; i < 200 && (uploads.length === 0 || f.feature.peopleContext()?.writable !== false); i++) await new Promise(resolve => setTimeout(resolve, 5));
+    assert.equal(uploads.length, 1, 'the file was uploaded once');
+    assert.match(uploads[0], /\/attachments\?/);
+    assert.equal(f.feature.peopleContext().writable, false, 'an upload answered 507 makes the room full');
+    assert.equal(f.get('gueststate').textContent, 'This group is full — ask the server operator', 'the header says the group is full');
+  } finally {
+    composer?.destroy();
+    x.posts.forEach(post => post.reject(Error('fixture cleanup')));
+    f.feature.destroy();
+  }
+});
+
 test('current People pending lookup returns null for an empty current slot', async () => {
   const view={...base,access:'write',people_copy_instance:'1'.repeat(32)},storage={persistent:true,getItem:()=>null,setItem(){},removeItem(){}};
   const f=nativeViewFixture(async path=>path==='/api/team/subscriptions'?list([view]):readAnswer([],0,false,view),undefined,undefined,{storage});
   try {f.feature.tick();await f.feature.settled();f.open();await f.feature.settled();assert.equal(f.feature.pendingPeople(),null);}finally{f.feature.destroy();}
 });
 
-async function pendingFenceFixture({abortOnSignal=false}={}) {
+async function pendingFenceFixture({abortOnSignal=false, room=false}={}) {
   const server='a'.repeat(32),owner='b'.repeat(32),chat='c'.repeat(16),generation='d'.repeat(16),key=[server,owner,chat,generation].join('/'),copyInstance='1'.repeat(32),binding='binding',scope=`people\0${key}\0binding:${binding}\0copy:${copyInstance}\0`,id='0123456789abcdef',revision='e'.repeat(64),posts=[],values=new Map(),waiters=[];
   let files=[],recovery=[{key:'allocator',epoch:'a'.repeat(32),next:1}],tail=Promise.resolve(),fail=false,reads=0,random=0;
   const writePeople=fn=>{const operation=tail.then(()=>{if(fail)throw Error('synthetic transaction failure');const next=fn({files,recovery});files=next.files;recovery=next.recovery;return next.value;});tail=operation.then(()=>{},()=>{});return operation;};
   const driver={read:async()=>files,readWrite:fn=>writePeople(({files,recovery})=>{const next=fn(files);return {files:next.rows,recovery,value:next.value};}),writePeople},store=createPeopleFileStore(driver),token=await store.save(scope,id,{name:'synthetic.txt',type:'text/plain',size:2});await store.setStageRevision(scope,id,revision,token);const draft=await store.savePeopleDraft({scope,text:'synthetic'});
   const storage={persistent:true,getItem:k=>values.get(k)??null,setItem:(k,v)=>values.set(k,v),removeItem(){assert.fail('legacy storage must not be removed');}};
-  const view={...base,server,owner,chat,generation,access:'write',people_copy_instance:copyInstance};
+  const view={...base,server,owner,chat,generation,access:'write',people_copy_instance:copyInstance,...(room?{kind:'group',title:'seminar',members:[{seat:owner,access:'write'}],usage:{log_bytes:98,log_max:100,blob_bytes:0,blob_max:100,blobs:0,blobs_max:10}}:{})};
   const api=async(path,options)=>{if(path==='/api/team/subscriptions')return {...list([view],[{id:server,delivery:'ok',people_files:'supported',people_file_binding:binding}]),people_attachments:{version:1,max_file_bytes:4194304,max_files:16,max_total_bytes:16777216}};if(options?.method==='POST'&&path.split('?')[0].endsWith('/comments'))return new Promise((resolve,reject)=>{posts.push({path,options,resolve,reject});for(const waiter of waiters.splice(0))waiter();if(abortOnSignal&&options.signal)options.signal.addEventListener('abort',()=>reject(Error('aborted')),{once:true});});assert.ok(path.startsWith('/api/team/subscriptions/'),'no Agent or unrelated API calls');assert.ok(!options?.method||options.method==='GET');reads++;return readAnswer([],0,false,view);};
   const f=nativeViewFixture(api,undefined,n=>new Uint8Array(n).fill(++random),{storage,peopleFileStore:store});
   const waitPost=async count=>{while(posts.length<count)await new Promise(resolve=>waiters.push(resolve));};
@@ -3788,10 +3947,10 @@ test('People recovery loads text for missing and invalid copy identities and inv
  }
 });
 
-async function durableTextRetirementGuestFixture() {
+async function durableTextRetirementGuestFixture({room=false}={}) {
  const server='a'.repeat(32),owner='b'.repeat(32),chat='c'.repeat(16),generation='d'.repeat(16),key=[server,owner,chat,generation].join('/'),copyInstance='1'.repeat(32),binding='binding',scope=`people\0${key}\0binding:${binding}\0copy:${copyInstance}\0`;let files=[],recovery=[{key:'allocator',epoch:'a'.repeat(32),next:1}],random=0,serverBinding=binding;const posts=[],waiters=[];
  const driver={read:async()=>files,readWrite:async fn=>{const next=fn(files);files=next.rows;return next.value;},writePeople:async fn=>{const next=fn({files,recovery});files=next.files;recovery=next.recovery;return next.value;}},store=createPeopleFileStore(driver),draft=await store.savePeopleDraft({scope,text:'saved'}),capture=await store.freezePeopleDraft({scope,text:'saved',...draft}),expected={peopleKey:key,copyInstance,binding,native:'',...capture,request:{text:'saved',anchor:0,key:'2'.repeat(16)}},created=await store.beginPeopleTextPublication({scope,...expected});await store.save(scope,'3'.repeat(16),{name:'kept.txt',type:'text/plain',size:1});
- const storageValues=new Map([['synthetic-legacy','unchanged']]),storage={persistent:true,getItem:k=>storageValues.get(k)??null,setItem:(k,v)=>storageValues.set(k,v),removeItem:()=>assert.fail('legacy deletion')},view={...base,server,owner,chat,generation,access:'write',people_copy_instance:copyInstance};
+ const storageValues=new Map([['synthetic-legacy','unchanged']]),storage={persistent:true,getItem:k=>storageValues.get(k)??null,setItem:(k,v)=>storageValues.set(k,v),removeItem:()=>assert.fail('legacy deletion')},view={...base,server,owner,chat,generation,access:'write',people_copy_instance:copyInstance,...(room?{kind:'group',title:'seminar',members:[{seat:owner,access:'write'}],usage:{log_bytes:98,log_max:100,blob_bytes:0,blob_max:100,blobs:0,blobs_max:10}}:{})};
  const api=async(path,opts)=>{if(path==='/api/team/subscriptions')return list([view],[{id:server,people_file_binding:serverBinding}]);if(opts?.method==='POST'){assert.equal(path,`/api/team/subscriptions/${key}/comments`);return new Promise((resolve,reject)=>{posts.push({body:JSON.parse(opts.body),resolve,reject});for(const wake of waiters.splice(0))wake();});}assert.ok(!opts?.method||opts.method==='GET');assert.ok(path.startsWith('/api/team/subscriptions/'));return readAnswer([],0,false,view);};
  const make=async(selectedKey=key)=>{let f;f=nativeViewFixture(api,undefined,n=>new Uint8Array(n).fill(++random),{storage,peopleFileStore:store,selectedNode:()=>f?.selected()||''});f.feature.tick();await f.feature.settled();f.open('team/'+selectedKey);await f.feature.settled();assert.equal(f.selected(),'team/'+selectedKey);assert.equal(f.feature.peopleContext()?.key,selectedKey);await f.feature.refreshPeopleRecovery(scope);return f;};
  const waitPost=async count=>{while(posts.length<count)await new Promise(resolve=>waiters.push(resolve));};
@@ -3811,6 +3970,47 @@ test('stale guest retry after another graph retires its exact text request refus
  try{assert.equal(first.feature.pendingPeopleText().publication,x.publication);assert.equal(second.feature.pendingPeopleText().publication,x.publication);assert.equal(typeof x.store.retirePeopleTextPublication,'function','future text retirement API is not implemented');await x.store.retirePeopleTextPublication({scope:x.scope,publication:x.publication,expected:x.expected,current:()=>true});const before=JSON.stringify(x.recovery());
   flight=first.feature.sendPeople(x.key,'saved',undefined,'',x.admission);flight.then(()=>{settled=true;},()=>{settled=true;});for(let i=0;i<4&&!settled&&!x.posts.length;i++)await new Promise(resolve=>setImmediate(resolve));assert.equal(x.posts.length,0);assert.equal(settled,true,'retry must settle without a network request');await assert.rejects(flight,/retired|review|changed/i);assert.equal(x.posts.length,0);assert.equal(JSON.stringify(x.recovery()),before);assert.equal(x.storageValues.get('synthetic-legacy'),'unchanged');
  }finally{x.posts.forEach(post=>post.reject(Error('fixture cleanup')));if(flight)await Promise.race([flight.catch(()=>{}),new Promise(resolve=>setImmediate(resolve))]);first.feature.destroy();second.feature.destroy();}
+});
+
+// D6 (G9b, G10 dry run): a room's 507 on a People text means nothing was stored. The
+// composer's send must not leave the text in "Review unconfirmed People text"; it sets
+// the room-full state and the message says so.
+test('D6: a room answers a People text 507 with the room-full state, and no unconfirmed text is left for review', async () => {
+  const x = await durableTextRetirementGuestFixture({room:true}), f = await x.make();
+  let flight;
+  try {
+    flight = f.feature.sendPeople(x.key, 'saved', undefined, '', x.admission);
+    flight.catch(() => {});
+    await x.waitPost(1);
+    x.posts[0].reject(Object.assign(new Error('{"error":"quota"}'), { status: 507 }));
+    const rejection = await flight.then(() => null, error => error);
+    assert.equal(rejection?.message, 'This group is full — ask the server operator', 'the room says it is full');
+    assert.equal(f.feature.peopleContext().writable, false, 'the composer is off while the group is full');
+    assert.equal(f.feature.pendingPeopleText(), null, 'the refused text is not offered as an unconfirmed retry');
+    assert.deepEqual((await x.store.listPeopleRecovery(x.scope)).textPending, [], 'the durable retry is retired, not left pending');
+  } finally {
+    x.posts.forEach(post => post.reject(Error('fixture cleanup')));
+    if (flight) await flight.catch(() => {});
+    f.feature.destroy();
+  }
+});
+
+test('D6 pin: a 507 from a chat that is not a room keeps the ordinary error and its durable retry', async () => {
+  const x = await durableTextRetirementGuestFixture(), f = await x.make();
+  let flight;
+  try {
+    flight = f.feature.sendPeople(x.key, 'saved', undefined, '', x.admission);
+    flight.catch(() => {});
+    await x.waitPost(1);
+    x.posts[0].reject(Object.assign(new Error('{"error":"quota"}'), { status: 507 }));
+    const rejection = await flight.then(() => null, error => error);
+    assert.equal(rejection?.status, 507, 'the ordinary error comes through');
+    assert.equal((await x.store.listPeopleRecovery(x.scope)).textPending.length, 1, 'the ordinary path keeps its durable retry, as before');
+  } finally {
+    x.posts.forEach(post => post.reject(Error('fixture cleanup')));
+    if (flight) await flight.catch(() => {});
+    f.feature.destroy();
+  }
 });
 
 test('fresh explicit text send after retirement uses a new key and leaves the old decision',async()=>{
@@ -5526,6 +5726,849 @@ test("cancelling a lane leave deletes nothing", async () => {
   assert.equal(message, "Leave the shared lane Protein and remove its saved chats from this computer? The owner's chats will not be deleted.");
   assert.equal(deletes, 0);
   f.feature.destroy();
+});
+
+/* G5: the shared-tab facade's hub section and its join and direct actions. */
+import { hubSections } from "../js/team-hub.js";
+const hubFixture = (api, extra = {}) => nativeViewFixture(api, undefined, undefined, { hubSections, ...extra });
+const LIST_PATH = "/api/team/subscriptions";
+const HUB_SRV = 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee';
+const HUB_ADA = '11111111111111111111111111111111';
+const HUB_BEN = '22222222222222222222222222222222';
+const hubRoom = (extra) => ({ server: HUB_SRV, owner: HUB_SRV, server_name: 'lab', owner_name: 'lab', access: 'write', state: 'live', title: 'general', kind: 'general', chat: '0000000000000000', generation: 'g0', first_seen: '2026-11-12T09:30:00Z', mirror_last: 0, comments_last: 0, seen_mirror: 0, seen_comments: 0, ...extra });
+const hubDirectory = (joined) => [{ server: HUB_SRV, self: HUB_ADA, rooms: [
+  { chat: '0000000000000000', title: 'general', kind: 'general', member_count: 2, joined: true },
+  { chat: 'journal-chat', title: 'journal-club', kind: 'group', member_count: 5, joined }], seats: [{ id: HUB_ADA, name: 'Ada' }, { id: HUB_BEN, name: 'Ben' }] }];
+const hubAnswer = (subs, joined) => ({ subscriptions: subs, servers: [{ id: HUB_SRV, delivery: 'ok' }], directory: hubDirectory(joined), truncated: false });
+
+test('G5: tab.hub shows the server section from the directory and the room subscriptions', async () => {
+  const f = hubFixture(async () => hubAnswer([hubRoom({})], false));
+  await f.feature.refresh();
+  await f.feature.settled();
+  const [section] = f.feature.tab.hub();
+  assert.equal(section.key, 'server/' + HUB_SRV);
+  assert.equal(section.rooms[0].label, 'general');
+  assert.equal(section.rooms[0].activityId, 'team/' + guestKey(hubRoom({})));
+  assert.equal(section.rooms[1].activityId, null);
+});
+
+test('G5: a listing without a directory or servers has no sections', async () => {
+  const f = hubFixture(async () => ({ subscriptions: [hubRoom({})], truncated: false }));
+  await f.feature.refresh();
+  await f.feature.settled();
+  assert.deepEqual(f.feature.tab.hub(), []);
+});
+
+test('G5: tab.groups leaves the room subscriptions out of the owner groups', async () => {
+  const f = hubFixture(async () => hubAnswer([hubRoom({})], false));
+  await f.feature.refresh();
+  await f.feature.settled();
+  assert.deepEqual(f.feature.tab.groups(), []);
+  assert.equal(f.feature.tab.activities().length, 1, 'the room stays in the activities');
+});
+
+test('G5: hubJoin joins with one PUT and opens the group once it is listed', async () => {
+  const joinedView = hubRoom({ chat: 'journal-chat', generation: 'j1', title: 'journal-club', kind: 'group', first_seen: '2026-11-20T09:30:00Z' });
+  const sent = [];
+  let joined = false;
+  const api = async (path, opts) => {
+    sent.push([opts && opts.method ? opts.method : 'GET', path]);
+    if (path === LIST_PATH) return hubAnswer(joined ? [hubRoom({}), joinedView] : [hubRoom({})], joined);
+    joined = true;
+    return joinedView;
+  };
+  const opened = [];
+  const f = hubFixture(api, { panel: { select(id) { opened.push(id); } } });
+  await f.feature.refresh();
+  await f.feature.settled();
+  await f.feature.tab.hubJoin(HUB_SRV, 'journal-chat');
+  await f.feature.settled();
+  assert.equal(sent.filter(([method]) => method === 'PUT').length, 1);
+  assert.deepEqual(opened, ['team/' + guestKey(joinedView)]);
+});
+
+test('G5: a second hubJoin while the first is pending is ignored', async () => {
+  const joinedView = hubRoom({ chat: 'journal-chat', generation: 'j1', title: 'journal-club', kind: 'group' });
+  let puts = 0;
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const api = async (path) => {
+    if (path === LIST_PATH) return hubAnswer([hubRoom({})], false);
+    puts++;
+    await gate;
+    return joinedView;
+  };
+  const f = hubFixture(api);
+  await f.feature.refresh();
+  await f.feature.settled();
+  const first = f.feature.tab.hubJoin(HUB_SRV, 'journal-chat');
+  const second = f.feature.tab.hubJoin(HUB_SRV, 'journal-chat');
+  release();
+  await Promise.all([first, second]);
+  assert.equal(puts, 1);
+});
+
+test('G5: hubDirect opens the direct chat with one PUT', async () => {
+  const direct = hubRoom({ chat: 'chat-ben', generation: 'd1', title: '', kind: 'direct', peer: { seat: HUB_BEN, name: 'Ben' } });
+  const sent = [];
+  let opened = false;
+  const api = async (path, opts) => {
+    sent.push([opts && opts.method ? opts.method : 'GET', path]);
+    if (path === LIST_PATH) return hubAnswer(opened ? [hubRoom({}), direct] : [hubRoom({})], false);
+    opened = true;
+    return direct;
+  };
+  const shown = [];
+  const f = hubFixture(api, { panel: { select(id) { shown.push(id); } } });
+  await f.feature.refresh();
+  await f.feature.settled();
+  await f.feature.tab.hubDirect(HUB_SRV, HUB_BEN);
+  await f.feature.settled();
+  assert.equal(sent.filter(([method]) => method === 'PUT').length, 1);
+  assert.deepEqual(shown, ['team/' + guestKey(direct)]);
+});
+
+test('G5: a failed join says so in the toast and opens nothing', async () => {
+  const toasts = [];
+  const api = async (path) => {
+    if (path === LIST_PATH) return hubAnswer([hubRoom({})], false);
+    throw Object.assign(new Error('{"error":"unreachable"}'), { status: 502 });
+  };
+  const opened = [];
+  const f = hubFixture(api, { toast: text => toasts.push(text), panel: { select(id) { opened.push(id); } } });
+  await f.feature.refresh();
+  await f.feature.settled();
+  await f.feature.tab.hubJoin(HUB_SRV, 'journal-chat');
+  await f.feature.settled();
+  assert.equal(toasts.length, 1);
+  assert.match(toasts[0], /server could not be reached/);
+  assert.deepEqual(opened, []);
+});
+
+test('G5: a failure with another code, or with no code, gets the general text', async () => {
+  for (const message of ['{"error":"refused"}', 'not json']) {
+    const toasts = [];
+    const api = async (path) => {
+      if (path === LIST_PATH) return hubAnswer([hubRoom({})], false);
+      throw Object.assign(new Error(message), { status: 502 });
+    };
+    const f = hubFixture(api, { toast: text => toasts.push(text) });
+    await f.feature.refresh();
+    await f.feature.settled();
+    await f.feature.tab.hubJoin(HUB_SRV, 'journal-chat');
+    await f.feature.settled();
+    assert.deepEqual(toasts, ['That did not work. Try again.'], message);
+  }
+});
+
+/* G6: the room panel, its header actions, the limit line, the composer gate,
+   the details list, the leave flow and the rename and create sheet. */
+const RS = 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee';
+const RADA = '11111111111111111111111111111111';
+const RBEN = '22222222222222222222222222222222';
+const RCHEN = '33333333333333333333333333333333';
+const roomView = (extra) => ({ server: RS, owner: RS, server_name: 'lab', owner_name: 'lab', access: 'write', state: 'live', title: 'seminar', kind: 'group', chat: 'seminar-chat', generation: 'g1', first_seen: '2026-11-12T09:30:00Z', mirror_last: 0, comments_last: 0, seen_mirror: 0, seen_comments: 0, members: [{ seat: RADA, name: 'Ada', access: 'write' }, { seat: RBEN, name: 'Ben', access: 'write' }], ...extra });
+const roomDir = (rooms) => [{ server: RS, self: RADA, rooms: rooms || [{ chat: 'seminar-chat', title: 'seminar', kind: 'group', member_count: 2, joined: true }], seats: [{ id: RADA, name: 'Ada' }, { id: RBEN, name: 'Ben' }, { id: RCHEN, name: 'Chen' }] }];
+const roomAnswer = (subs, dir) => ({ subscriptions: subs, servers: [{ id: RS, delivery: 'ok' }], directory: dir || roomDir(), truncated: false });
+function roomFixture(api, extra = {}) {
+  const sheets = [];
+  const counts = { closes: 0, confirms: [], selects: [], removed: 0 };
+  // A room's read answers its own view (the list is answered by the test's api).
+  const reading = async (path, opts) => {
+    const read = !opts || !opts.method || opts.method === 'GET';
+    if (read && path.startsWith('/api/team/subscriptions/')) {
+      const key = path.slice('/api/team/subscriptions/'.length).split('?')[0];
+      const listed = (await api('/api/team/subscriptions')).subscriptions.find(view => guestKey(view) === key);
+      return readAnswer([], 0, false, listed);
+    }
+    return api(path, opts);
+  };
+  const f = nativeViewFixture(reading, undefined, undefined, {
+    hubSections,
+    openSheet: id => sheets.push(id),
+    closeSheets: () => { counts.closes++; },
+    confirmRemove: text => { counts.confirms.push(text); return extra.confirmAnswer ?? true; },
+    panel: { select(id) { counts.selects.push(id); }, removed() { counts.removed++; } },
+    ...extra,
+  });
+  return { ...f, sheets, counts };
+}
+async function openRoom(f, view) {
+  await f.feature.refresh();
+  await f.feature.settled();
+  f.feature.selectActivity('team/' + guestKey(view));
+  await f.feature.settled();
+}
+const click = (f, id) => f.get(id).listeners.get('click')();
+
+test('G6: a group header shows its title and "Group · <server>", with no "From" line', async () => {
+  const v = roomView({});
+  const f = roomFixture(async () => roomAnswer([v]));
+  await openRoom(f, v);
+  assert.equal(f.get('chattitle').textContent, 'seminar');
+  assert.equal(f.get('chatmission').textContent, 'Group · lab');
+  assert.doesNotMatch(f.get('chatmission').textContent, /From/);
+});
+
+test('G6: a direct header shows the other person, and yourself for the chat with yourself', async () => {
+  const dm = roomView({ chat: 'chat-ben', generation: 'd1', title: '', kind: 'direct', peer: { seat: RBEN, name: 'Ben' } });
+  const f = roomFixture(async () => roomAnswer([dm]));
+  await openRoom(f, dm);
+  assert.equal(f.get('chattitle').textContent, 'Ben');
+  assert.equal(f.get('chatmission').textContent, 'Direct chat · lab');
+  const me = roomView({ chat: 'chat-me', generation: 'd2', title: '', kind: 'direct', peer: { seat: RADA, name: 'Ada' } });
+  const g = roomFixture(async () => roomAnswer([me]));
+  await openRoom(g, me);
+  assert.equal(g.get('chattitle').textContent, 'Ada (you)');
+});
+
+test('G6: a room has no sharing notice; an ordinary shared chat keeps it', async () => {
+  const v = roomView({});
+  const f = roomFixture(async () => roomAnswer([v]));
+  await openRoom(f, v);
+  assert.doesNotMatch(f.get('msgs').innerHTML, /sharing-notice/);
+});
+
+test('G6: the status line shows the limit text when the room is high, and the share state otherwise', async () => {
+  const high = roomView({ usage: { log_bytes: 96, log_max: 100, blob_bytes: 0, blob_max: 100, blobs: 0, blobs_max: 10 } });
+  const f = roomFixture(async () => roomAnswer([high]));
+  await openRoom(f, high);
+  assert.equal(f.get('gueststate').textContent, 'seminar is 96 % full (messages) — ask the server operator');
+  const plain = roomView({ usage: { log_bytes: 10, log_max: 100, blob_bytes: 0, blob_max: 100, blobs: 0, blobs_max: 10 } });
+  const g = roomFixture(async () => roomAnswer([plain]));
+  await openRoom(g, plain);
+  assert.equal(g.get('gueststate').textContent, '', 'a room below the limit shows no status line (B3)');
+});
+
+test('G6: the composer is off when the room is full, and on again when a later list shows it below full', async () => {
+  const full = roomView({ usage: { log_bytes: 100, log_max: 100, blob_bytes: 0, blob_max: 100, blobs: 0, blobs_max: 10 } });
+  let subs = [full];
+  const f = roomFixture(async () => roomAnswer(subs));
+  await openRoom(f, full);
+  assert.equal(f.feature.peopleContext().writable, false);
+  subs = [roomView({ usage: { log_bytes: 10, log_max: 100, blob_bytes: 0, blob_max: 100, blobs: 0, blobs_max: 10 } })];
+  await f.feature.refresh();
+  await f.feature.settled();
+  assert.equal(f.feature.peopleContext().writable, true);
+});
+
+test('G6: a post answered 507 closes the composer until a later list shows the room below full', async () => {
+  const v = roomView({});
+  let subs = [v];
+  const api = async (path, opts) => {
+    if (path === '/api/team/subscriptions') return roomAnswer(subs);
+    if (opts && opts.method === 'POST') throw Object.assign(new Error('{"error":"storage_full"}'), { status: 507 });
+  };
+  const f = roomFixture(api);
+  await openRoom(f, v);
+  assert.equal(f.feature.peopleContext().writable, true);
+  await f.feature.sendPeople(guestKey(v), 'hello').catch(() => {});
+  assert.equal(f.feature.peopleContext().writable, false);
+  subs = [roomView({ usage: { log_bytes: 10, log_max: 100, blob_bytes: 0, blob_max: 100, blobs: 0, blobs_max: 10 } })];
+  await f.feature.refresh();
+  await f.feature.settled();
+  assert.equal(f.feature.peopleContext().writable, true);
+});
+
+// D5 (G9b, G10 dry run): a room's ⓘ opens its details, which hold only the members
+// and the Renamed-by line. app.js used to hide ⓘ and the panel for every received chat,
+// so the decision now lives here (syncHeaderButtons) and app.js does not override it.
+test('D5: a room shows ⓘ, and ⓘ opens its members and Renamed-by line only', async () => {
+  const room = roomView({ renamed_by: RBEN, renamed_by_name: 'Ben', renamed_at: '2026-11-30T09:00:00.000Z' });
+  const f = roomFixture(async () => roomAnswer([room]));
+  await openRoom(f, room);
+  // The state app.js left before D5 for a received chat: ⓘ and the panel hidden.
+  f.get('infobtn').hidden = true;
+  f.get('chatdetails').hidden = true;
+  f.feature.syncHeaderButtons(true);
+  assert.equal(f.get('infobtn').hidden, false, 'a room shows ⓘ');
+  assert.equal(f.get('chathead').classList.contains('room-info'), true, 'the room hides its description controls');
+  assert.equal(f.get('chathead').classList.contains('details-open'), false, 'the details start closed');
+  let stopped = 0;
+  f.dispatchDocument('click', { target: f.get('infobtn'), stopPropagation() { stopped++; } });
+  assert.equal(f.get('chathead').classList.contains('details-open'), true, 'ⓘ opens the details');
+  assert.equal(f.get('chatdetails').hidden, false);
+  assert.equal(f.get('infobtn').attrs['aria-label'], 'hide details');
+  assert.match(f.get('chatmembers').innerHTML, /Renamed by Ben/);
+  assert.equal(stopped, 1, 'the click does not reach the chat\'s own details toggle');
+  f.dispatchDocument('click', { target: f.get('infobtn'), stopPropagation() { stopped++; } });
+  assert.equal(f.get('chathead').classList.contains('details-open'), false, 'a second click closes them');
+  assert.equal(f.get('infobtn').attrs['aria-label'], 'show details');
+});
+
+test('D5: a received chat without a room has no ⓘ, and an own chat keeps its own ⓘ', async () => {
+  const room = roomView({});
+  const f = roomFixture(async () => roomAnswer([room]));
+  f.get('infobtn').hidden = false;
+  f.feature.syncHeaderButtons(true);
+  assert.equal(f.get('infobtn').hidden, true, 'nothing is open, so a received chat has no ⓘ');
+  f.get('infobtn').hidden = true;
+  f.feature.syncHeaderButtons(false);
+  assert.equal(f.get('infobtn').hidden, true, 'an own chat is left to the chat\'s ⓘ');
+  f.get('infobtn').hidden = false;
+  f.feature.syncHeaderButtons(false);
+  assert.equal(f.get('infobtn').hidden, false, 'an own chat\'s ⓘ is not hidden by the guest');
+});
+
+// D6b (G9c, real binaries): the composer's send handler, the guest's publish, a list
+// poll and the composer's chrome in one fixture. A room at 98 % answers 507 to the send.
+// The list poll at 98 % must not reopen the composer: the flag holds while the room is
+// high or full, and the header says the group is full.
+function composerElement() {
+  const attrs = {}, listeners = new Map();
+  return {
+    id: '', innerHTML: '', textContent: '', get innerText() { return this.textContent; }, value: '', hidden: false, disabled: false, title: '',
+    dataset: {}, style: {}, children: [], parentNode: null, classList: classListOf(), attrs,
+    setAttribute(name, value) { attrs[name] = String(value); }, getAttribute(name) { return Object.prototype.hasOwnProperty.call(attrs, name) ? attrs[name] : null; },
+    addEventListener(type, fn) { listeners.set(type, [...(listeners.get(type) || []), fn]); }, removeEventListener() {}, listeners,
+    focus() {}, blur() {}, select() {}, contains(node) { return node === this; }, closest() { return null; },
+    querySelector() { return null; }, querySelectorAll() { return []; }, insertAdjacentHTML() {},
+    appendChild(child) { this.children.push(child); child.parentNode = this; return child; }, remove() {},
+    getBoundingClientRect() { return { left: 0, top: 0, width: 300, height: 40, right: 300, bottom: 40 }; },
+    scrollHeight: 40, offsetHeight: 40, clientHeight: 40, scrollTop: 0,
+  };
+}
+const usagePercent = pct => ({ log_bytes: pct, log_max: 100, blob_bytes: 0, blob_max: 100, blobs: 0, blobs_max: 10 });
+test('D6b: the composer send of a room at 98 % that answers 507 keeps the room full across list polls, with the draft in the composer', async () => {
+  const v = roomView({ usage: usagePercent(98) });
+  let composer = null, posts = 0;
+  const api = async (path, opts) => {
+    if (path === '/api/team/subscriptions') return roomAnswer([v]);
+    if (opts && opts.method === 'POST') { posts++; throw Object.assign(new Error('{"error":"server_full"}'), { status: 507 }); }
+  };
+  const f = roomFixture(api, { panel: { select() {}, removed() {}, changed: () => composer?.refreshDestination() } });
+  const alerts = [];
+  const roots = {};
+  for (const id of ['recovery', 'destinationPeople', 'destinationAgent', 'destination', 'sendbtn', 'promptbar', 'prompt', 'attstage', 'attmenu', 'attimg', 'attfile', 'attadd']) roots[id] = composerElement();
+  try {
+    await openRoom(f, v);
+    composer = createComposerFeature({
+      roots,
+      document: { execCommand: () => false, activeElement: null, body: composerElement(), documentElement: composerElement(), createElement: () => composerElement(), addEventListener() {}, removeEventListener() {} },
+      storage: { getItem: () => null, setItem() {}, removeItem() {} },
+      sel: () => 'team/' + guestKey(v),
+      nodeById: () => null,
+      alert: message => alerts.push(message),
+      esc: text => String(text),
+      icons: {},
+      now: () => 1_000_000,
+      agentAllowed: () => false,
+      peopleContext: () => f.feature.peopleContext(),
+      sendPeople: (...args) => f.feature.sendPeople(...args),
+    });
+    composer.bind();
+    composer.onSelect();
+    await f.feature.settled();
+    composer.setPromptText('saved text');
+    await composer.sendPrompt();
+    await f.feature.settled();
+    assert.equal(posts, 1, 'the composer posted once');
+    assert.ok(alerts.includes('This group is full — ask the server operator'), 'the send says the group is full: ' + alerts.join(' | '));
+    assert.equal(f.feature.peopleContext().writable, false, 'the room is full for the composer');
+    assert.equal(roots.prompt.attrs.contenteditable, 'false', 'the composer is off');
+    assert.equal(roots.promptbar.classList.contains('closed'), true, 'the composer bar is closed');
+    assert.equal(composer.promptText(), 'saved text', 'the draft stays in the composer');
+    assert.equal(f.get('gueststate').textContent, 'This group is full — ask the server operator', 'the header says the group is full');
+    // The list still says 98 %; a poll must keep the room full.
+    await f.feature.refresh();
+    await f.feature.settled();
+    assert.equal(f.feature.peopleContext().writable, false, 'a list at 98 % after the refusal keeps the room full');
+    assert.equal(f.get('gueststate').textContent, 'This group is full — ask the server operator', 'the header still says the group is full after a poll');
+    composer.refreshDestination();
+    assert.equal(roots.prompt.attrs.contenteditable, 'false', 'the composer stays off after a poll');
+    assert.equal(composer.promptText(), 'saved text', 'the draft is still in the composer');
+  } finally {
+    composer?.destroy();
+    f.feature.destroy();
+  }
+});
+
+test('G6: the details list the members A–Z and say who renamed the group', async () => {
+  const v = roomView({ renamed_by: RBEN, renamed_by_name: 'Ben', renamed_at: '2026-11-30T09:00:00.000Z' });
+  const f = roomFixture(async () => roomAnswer([v]));
+  await openRoom(f, v);
+  const items = f.get('chatmembers').innerHTML;
+  assert.ok(items.indexOf('Ada') >= 0 && items.indexOf('Ben') > items.indexOf('Ada'), items);
+  assert.match(items, /Renamed by Ben/);
+});
+
+test('G6: rename in the header and leave on the card follow the room kind: group both; general and a live direct none; an ended direct a local removal', async () => {
+  const group = roomView({});
+  const f = roomFixture(async () => roomAnswer([group]));
+  await openRoom(f, group);
+  assert.equal(f.feature.tab.leaveLabel('team/' + guestKey(group)), 'Leave group');
+  assert.equal(f.get('roomrename').hidden, false);
+  const general = roomView({ chat: '0000000000000000', title: 'general', kind: 'general', generation: 'g0', members: undefined });
+  const g = roomFixture(async () => roomAnswer([general], roomDir([{ chat: '0000000000000000', title: 'general', kind: 'general', member_count: 3, joined: true }])));
+  await openRoom(g, general);
+  assert.equal(g.feature.tab.leaveLabel('team/' + guestKey(general)), '');
+  assert.equal(g.get('roomrename').hidden, true);
+  const live = roomView({ chat: 'chat-ben', generation: 'd1', title: '', kind: 'direct', peer: { seat: RBEN, name: 'Ben' } });
+  const h = roomFixture(async () => roomAnswer([live]));
+  await openRoom(h, live);
+  assert.equal(h.feature.tab.leaveLabel('team/' + guestKey(live)), '');
+  const ended = roomView({ chat: 'chat-ben', generation: 'd1', title: '', kind: 'direct', state: 'ended', peer: { seat: RBEN, name: 'Ben' } });
+  const k = roomFixture(async () => roomAnswer([ended]));
+  await openRoom(k, ended);
+  assert.equal(k.feature.tab.leaveLabel('team/' + guestKey(ended)), 'Remove local copy');
+  assert.equal(k.get('roomrename').hidden, true);
+});
+
+test('G6: an ordinary shared chat keeps today\'s leave label and no rename', async () => {
+  const ordinary = { server: RS, owner: RBEN, owner_name: 'Ben', server_name: 'lab', access: 'write', state: 'live', title: 'Ben chat', chat: 'ben-chat', generation: 'x1', first_seen: '2026-11-12T09:30:00Z', mirror_last: 0, comments_last: 0, seen_mirror: 0, seen_comments: 0 };
+  const f = roomFixture(async () => ({ subscriptions: [ordinary], servers: [{ id: RS, delivery: 'ok' }], truncated: false }));
+  await openRoom(f, ordinary);
+  assert.equal(f.feature.tab.leaveLabel('team/' + guestKey(ordinary)), 'Leave shared chat and remove local copy');
+  assert.equal(f.get('roomrename').hidden, true);
+});
+
+test('G6: leave asks with the room text; cancel keeps the room open', async () => {
+  const v = roomView({});
+  const f = roomFixture(async () => roomAnswer([v]), { confirmAnswer: false });
+  await openRoom(f, v);
+  f.feature.tab.leave('team/' + guestKey(v));
+  assert.deepEqual(f.counts.confirms, ['Leave seminar?']);
+  assert.equal(f.feature.tab.selected(), 'team/' + guestKey(v));
+  assert.equal(f.counts.removed || 0, 0);
+});
+
+test('G6: the last member is told that leaving deletes the group', async () => {
+  const v = roomView({ members: [{ seat: RADA, name: 'Ada', access: 'write' }] });
+  const f = roomFixture(async () => roomAnswer([v]), { confirmAnswer: false });
+  await openRoom(f, v);
+  f.feature.tab.leave('team/' + guestKey(v));
+  assert.deepEqual(f.counts.confirms, ['You are the last member. Leaving deletes seminar and its messages for everyone.']);
+});
+
+test('G6: a leave that succeeds removes the room and moves focus to the list; a second activation is ignored', async () => {
+  const v = roomView({});
+  let deletes = 0;
+  let subs = [v];
+  const api = async (path, opts) => {
+    if (path === '/api/team/subscriptions') return roomAnswer(subs);
+    if (opts && opts.method === 'DELETE') { deletes++; subs = []; return null; }
+  };
+  const f = roomFixture(api);
+  await openRoom(f, v);
+  f.feature.tab.leave('team/' + guestKey(v));
+  f.feature.tab.leave('team/' + guestKey(v));
+  await f.feature.settled();
+  assert.equal(deletes, 1);
+  assert.equal(f.counts.removed, 1);
+  assert.equal(f.doc.activeElement, f.get('cardlist'));
+});
+
+test('G6: a failed leave shows the note and can be tried again', async () => {
+  const v = roomView({});
+  const api = async (path, opts) => {
+    if (path === '/api/team/subscriptions') return roomAnswer([v]);
+    if (opts && opts.method === 'DELETE') throw Object.assign(new Error('{"error":"unreachable"}'), { status: 502 });
+  };
+  const f = roomFixture(api);
+  await openRoom(f, v);
+  f.feature.tab.leave('team/' + guestKey(v));
+  await f.feature.settled();
+  assert.equal(f.get('guestnote').textContent, 'The server could not be reached. Try again later.');
+  f.feature.tab.leave('team/' + guestKey(v));
+  assert.equal(f.counts.confirms.length, 2, 'the failed leave can be repeated');
+});
+
+test('G6: the rename sheet is prefilled, and stays disabled with each error text until the title is valid', async () => {
+  const v = roomView({});
+  const dir = roomDir([{ chat: 'seminar-chat', title: 'seminar', kind: 'group', member_count: 2, joined: true }, { chat: 'journal-chat', title: 'Journal', kind: 'group', member_count: 1, joined: true }]);
+  const f = roomFixture(async () => roomAnswer([v], dir));
+  await openRoom(f, v);
+  click(f, 'roomrename');
+  assert.deepEqual(f.sheets, ['#roomsheet']);
+  assert.equal(f.get('roomsheettitle').value, 'seminar');
+  assert.equal(f.get('roomsheetprimary').disabled, false);
+  const cases = [['', 'Use 1–80 characters'], ['bad\u0007', 'No control characters'], [' x', 'No spaces at the start or end'], ['journal', 'A group with this name exists']];
+  for (const [title, text] of cases) {
+    f.get('roomsheettitle').value = title;
+    f.feature.roomSheetInput?.();
+    assert.equal(f.get('roomsheetprimary').disabled, true, JSON.stringify(title));
+    assert.equal(f.get('roomsheetnote').textContent, text, JSON.stringify(title));
+  }
+});
+
+test('G6: a rename answered 409 shows the taken text inline, keeps the sheet open and focuses the field', async () => {
+  const v = roomView({});
+  const api = async (path, opts) => {
+    if (path === '/api/team/subscriptions') return roomAnswer([v]);
+    if (opts && opts.method === 'PUT') throw Object.assign(new Error('{"error":"title_taken"}'), { status: 409 });
+  };
+  const f = roomFixture(api);
+  await openRoom(f, v);
+  click(f, 'roomrename');
+  f.get('roomsheettitle').value = 'Other';
+  f.feature.roomSheetInput?.();
+  click(f, 'roomsheetprimary');
+  await f.feature.settled();
+  assert.equal(f.get('roomsheetnote').textContent, 'A group with this name exists');
+  assert.equal(f.counts.closes, 0);
+  assert.equal(f.doc.activeElement, f.get('roomsheettitle'));
+});
+
+test('G6: a rename that succeeds updates the header and closes the sheet, focus back on the opener', async () => {
+  const v = roomView({});
+  let title = 'seminar';
+  const api = async (path, opts) => {
+    if (path === '/api/team/subscriptions') return roomAnswer([roomView({ title })]);
+    if (opts && opts.method === 'PUT') { title = 'Seminar II'; return roomView({ title }); }
+  };
+  const f = roomFixture(api);
+  await openRoom(f, v);
+  click(f, 'roomrename');
+  f.get('roomsheettitle').value = 'Seminar II';
+  f.feature.roomSheetInput?.();
+  click(f, 'roomsheetprimary');
+  await f.feature.settled();
+  assert.equal(f.get('chattitle').textContent, 'Seminar II');
+  assert.equal(f.counts.closes, 1);
+  assert.equal(f.doc.activeElement, f.get('roomrename'));
+});
+
+test('G6: the cancel button closes the sheet and restores focus to the opener', async () => {
+  const v = roomView({});
+  const f = roomFixture(async () => roomAnswer([v]));
+  await openRoom(f, v);
+  click(f, 'roomrename');
+  click(f, 'roomsheetcancel');
+  assert.equal(f.counts.closes, 1);
+  assert.equal(f.doc.activeElement, f.get('roomrename'));
+});
+
+test('G6: a late rename answer after the sheet closed is dropped', async () => {
+  const v = roomView({});
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  let title = 'seminar';
+  const api = async (path, opts) => {
+    if (path === '/api/team/subscriptions') return roomAnswer([roomView({ title })]);
+    if (opts && opts.method === 'PUT') { await gate; title = 'Late'; return roomView({ title: 'Late' }); }
+  };
+  const f = roomFixture(api);
+  await openRoom(f, v);
+  click(f, 'roomrename');
+  f.get('roomsheettitle').value = 'Late';
+  f.feature.roomSheetInput?.();
+  click(f, 'roomsheetprimary');
+  click(f, 'roomsheetcancel');
+  release();
+  await f.feature.settled();
+  assert.equal(f.get('chattitle').textContent, 'seminar');
+});
+
+test('G6: the create sheet from (+) opens a new group and shows it', async () => {
+  const v = roomView({});
+  const created = roomView({ chat: 'new-chat', generation: 'n1', title: 'Journal club' });
+  let makes = false;
+  const api = async (path, opts) => {
+    if (path === '/api/team/subscriptions') return roomAnswer(makes ? [v, created] : [v]);
+    if (opts && opts.method === 'POST') { makes = true; return created; }
+  };
+  const f = roomFixture(api);
+  await openRoom(f, v);
+  f.feature.tab.hubNew(RS);
+  assert.deepEqual(f.sheets, ['#roomsheet']);
+  assert.equal(f.get('roomsheetprimary').textContent, 'Create');
+  f.get('roomsheettitle').value = 'Journal club';
+  f.feature.roomSheetInput?.();
+  click(f, 'roomsheetprimary');
+  await f.feature.settled();
+  assert.deepEqual(f.counts.selects, ['team/' + guestKey(created)]);
+  assert.equal(f.counts.closes, 1);
+});
+
+test('G6: a late create answer after the sheet was cancelled opens nothing', async () => {
+  const v = roomView({});
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const late = roomView({ chat: 'late', generation: 'l1', title: 'Late' });
+  const api = async (path, opts) => {
+    if (path === '/api/team/subscriptions') return roomAnswer([v]);
+    if (opts && opts.method === 'POST') { await gate; return late; }
+  };
+  const f = roomFixture(api);
+  await openRoom(f, v);
+  f.feature.tab.hubNew(RS);
+  f.get('roomsheettitle').value = 'Late';
+  f.feature.roomSheetInput?.();
+  click(f, 'roomsheetprimary');
+  click(f, 'roomsheetcancel');
+  release();
+  await f.feature.settled();
+  assert.deepEqual(f.counts.selects, [], 'nothing new opened');
+});
+
+test('G6: a poll that removes the open room closes it and reports it removed', async () => {
+  const v = roomView({});
+  let subs = [v];
+  const f = roomFixture(async () => roomAnswer(subs));
+  await openRoom(f, v);
+  subs = [];
+  await f.feature.refresh();
+  await f.feature.settled();
+  assert.equal(f.counts.removed, 1);
+  click(f, 'roomrename');
+  assert.deepEqual(f.sheets, [], 'a closed room cannot be renamed');
+});
+
+// G6: the header's rename button follows the open view and the selection.
+test('G6: syncHeaderButtons follows the open room and whether the chat is received', async () => {
+  const group = roomView({});
+  const general = roomView({ chat: '0000000000000000', title: 'general', kind: 'general', generation: 'g0', members: undefined });
+  const ordinary = { server: RS, owner: RBEN, owner_name: 'Ben', server_name: 'lab', access: 'write', state: 'live', title: 'Ben chat', chat: 'ben-chat', generation: 'x1', first_seen: '2026-11-12T09:30:00Z', mirror_last: 0, comments_last: 0, seen_mirror: 0, seen_comments: 0 };
+  const f = roomFixture(async () => roomAnswer([group, general, ordinary], roomDir([{ chat: 'seminar-chat', title: 'seminar', kind: 'group', member_count: 2, joined: true }, { chat: '0000000000000000', title: 'general', kind: 'general', member_count: 3, joined: true }])));
+  await f.feature.refresh();
+  await f.feature.settled();
+  f.feature.syncHeaderButtons(true);
+  assert.equal(f.get('roomrename').hidden, true, 'no open room: no rename');
+  f.feature.selectActivity('team/' + guestKey(group));
+  f.feature.syncHeaderButtons(false);
+  assert.equal(f.get('roomrename').hidden, true, 'a chat that is not received has no rename');
+  f.feature.syncHeaderButtons(true);
+  assert.equal(f.get('roomrename').hidden, false);
+  f.feature.selectActivity('team/' + guestKey(general));
+  f.feature.syncHeaderButtons(true);
+  assert.equal(f.get('roomrename').hidden, true, 'general cannot be renamed');
+  f.feature.selectActivity('team/' + guestKey(ordinary));
+  f.feature.syncHeaderButtons(true);
+  assert.equal(f.get('roomrename').hidden, true);
+});
+
+test('G6: Escape closes the room sheet and restores focus to the opener', async () => {
+  const v = roomView({});
+  const f = roomFixture(async () => roomAnswer([v]));
+  await openRoom(f, v);
+  click(f, 'roomrename');
+  f.get('roomsheet').listeners.get('keydown')({ key: 'Escape' });
+  assert.equal(f.counts.closes, 1);
+  assert.equal(f.doc.activeElement, f.get('roomrename'));
+});
+
+test('G6: a rename answered after the selection moved on is dropped', async () => {
+  const v = roomView({});
+  const other = { server: RS, owner: RBEN, owner_name: 'Ben', server_name: 'lab', access: 'write', state: 'live', title: 'Ben chat', chat: 'ben-chat', generation: 'x1', first_seen: '2026-11-12T09:30:00Z', mirror_last: 0, comments_last: 0, seen_mirror: 0, seen_comments: 0 };
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  let title = 'seminar';
+  const api = async (path, opts) => {
+    if (path === '/api/team/subscriptions') return roomAnswer([roomView({ title }), other]);
+    if (opts && opts.method === 'PUT') { await gate; title = 'Moved on'; return roomView({ title }); }
+  };
+  const f = roomFixture(api);
+  await openRoom(f, v);
+  click(f, 'roomrename');
+  f.get('roomsheettitle').value = 'Moved on';
+  f.feature.roomSheetInput();
+  click(f, 'roomsheetprimary');
+  f.feature.selectActivity('team/' + guestKey(other));
+  release();
+  await f.feature.settled();
+  assert.equal(f.counts.closes, 0, 'the sheet is not closed for a chat that is no longer open');
+  assert.notEqual(f.get('chattitle').textContent, 'Moved on');
+});
+
+// G6: a rename or create that fails without a readable code, or with the server unreachable.
+test('G6: a sheet answer with no readable code, or an unreachable server, says so inline', async () => {
+  const v = roomView({});
+  let mode = 'plain';
+  const api = async (path, opts) => {
+    if (path === '/api/team/subscriptions') return roomAnswer([v]);
+    if (opts && opts.method === 'PUT' && mode === 'plain') throw Object.assign(new Error('not json'), { status: 500 });
+    if (opts && opts.method === 'PUT') throw Object.assign(new Error('{"error":"unreachable"}'), { status: 502 });
+  };
+  const f = roomFixture(api);
+  await openRoom(f, v);
+  click(f, 'roomrename');
+  f.get('roomsheettitle').value = 'Other';
+  f.feature.roomSheetInput();
+  click(f, 'roomsheetprimary');
+  await f.feature.settled();
+  assert.equal(f.get('roomsheetnote').textContent, 'That did not work. Try again.');
+  mode = 'unreachable';
+  click(f, 'roomsheetprimary');
+  await f.feature.settled();
+  assert.equal(f.get('roomsheetnote').textContent, 'The server could not be reached. Try again later.');
+  assert.equal(f.counts.closes, 0);
+});
+
+// G6: a sheet answer that fails after the sheet was cancelled is dropped.
+test('G6: a sheet error that arrives after the sheet was cancelled is dropped', async () => {
+  const v = roomView({});
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const api = async (path, opts) => {
+    if (path === '/api/team/subscriptions') return roomAnswer([v]);
+    if (opts && opts.method === 'PUT') { await gate; throw Object.assign(new Error('{"error":"title_taken"}'), { status: 409 }); }
+  };
+  const f = roomFixture(api);
+  await openRoom(f, v);
+  click(f, 'roomrename');
+  f.get('roomsheettitle').value = 'Other';
+  f.feature.roomSheetInput();
+  click(f, 'roomsheetprimary');
+  click(f, 'roomsheetcancel');
+  release();
+  await f.feature.settled();
+  assert.equal(f.get('roomsheetnote').textContent, '');
+  assert.equal(f.counts.closes, 1, 'only the cancel closed the sheet');
+});
+
+// G6: the primary button sends nothing while no sheet is open or the title is invalid.
+test('G6: the sheet sends nothing with no sheet open or an invalid title', async () => {
+  const v = roomView({});
+  let writes = 0;
+  const api = async (path, opts) => {
+    if (path === '/api/team/subscriptions') return roomAnswer([v]);
+    if (opts && opts.method) writes++;
+  };
+  const f = roomFixture(api);
+  await openRoom(f, v);
+  click(f, 'roomsheetprimary');
+  await f.feature.settled();
+  click(f, 'roomsheetcancel');
+  assert.equal(f.counts.closes, 0, 'cancel with no sheet open closes nothing');
+  click(f, 'roomrename');
+  f.get('roomsheettitle').value = '';
+  f.feature.roomSheetInput();
+  click(f, 'roomsheetprimary');
+  await f.feature.settled();
+  assert.equal(writes, 0);
+});
+
+// G6: the room panel's edge cases: a direct chat whose server is not in the
+// directory, a direct chat with no peer, an unnamed group at the limit, a rename
+// with no date, and a sheet opened or checked with no directory entry.
+test('G6: room panel edge cases cover unnamed rooms, missing peers, undated renames and sheets without a directory', async () => {
+  const dm = roomView({ chat: 'chat-x', generation: 'x1', title: '', kind: 'direct', peer: { seat: RBEN, name: 'Ben' } });
+  const a = roomFixture(async () => roomAnswer([dm], []));
+  await openRoom(a, dm);
+  assert.equal(a.get('chattitle').textContent, 'Ben');
+
+  const nopeer = roomView({ chat: 'chat-np', generation: 'x2', title: '', kind: 'direct' });
+  const b = roomFixture(async () => roomAnswer([nopeer]));
+  await openRoom(b, nopeer);
+  assert.equal(b.get('chattitle').textContent, 'Someone');
+
+  const unnamed = roomView({ title: '', usage: { log_bytes: 96, log_max: 100, blob_bytes: 0, blob_max: 100, blobs: 0, blobs_max: 10 }, renamed_by: RBEN, renamed_by_name: 'Ben' });
+  const c = roomFixture(async () => roomAnswer([unnamed]));
+  await openRoom(c, unnamed);
+  assert.equal(c.get('chattitle').textContent, 'Untitled chat');
+  assert.equal(c.get('gueststate').textContent, 'Untitled chat is 96 % full (messages) — ask the server operator');
+  assert.match(c.get('chatmembers').innerHTML, /Renamed by Ben<\/li>/);
+  click(c, 'roomrename');
+  assert.equal(c.get('roomsheettitle').value, '');
+  c.feature.tab.hubNew('dddddddddddddddddddddddddddddddd');
+  assert.equal(c.sheets.at(-1), '#roomsheet');
+  c.feature.roomSheetInput();
+  assert.equal(c.get('roomsheetprimary').disabled, true);
+  click(c, 'roomsheetcancel');
+  c.feature.roomSheetInput();
+  assert.equal(c.get('roomsheetprimary').disabled, true, 'no sheet, nothing to create');
+});
+
+// G6b (review-G6 B3, B4, B6): the room panel shows no sharing disclosure, its
+// status line is the limit line only, a limit line at high or full is a warning,
+// and the sheet shows no error until the user types and submits on Enter.
+test('G6b B3: a room has no sharing disclosure in the header', async () => {
+  const v = roomView({});
+  const f = roomFixture(async () => roomAnswer([v]));
+  await openRoom(f, v);
+  assert.equal(f.get('chathead').children.length, 0, 'no sharing disclosure is added to the chat header');
+});
+
+test('G6b B6: the limit line is a warning at high and full only', async () => {
+  for (const [used, warn] of [[10, false], [85, false], [96, true], [100, true]]) {
+    const v = roomView({ usage: { log_bytes: used, log_max: 100, blob_bytes: 0, blob_max: 100, blobs: 0, blobs_max: 10 } });
+    const f = roomFixture(async () => roomAnswer([v]));
+    await openRoom(f, v);
+    assert.equal(((f.get('gueststate').className) || '').includes('warn'), warn, 'usage ' + used);
+  }
+});
+
+test('G6b B4: the sheet shows no error before the user types, and Enter submits a valid title', async () => {
+  const v = roomView({});
+  let makes = 0;
+  const api = async (path, opts) => {
+    if (path === '/api/team/subscriptions') return roomAnswer([v]);
+    if (opts && opts.method === 'POST') { makes++; return roomView({ chat: 'n', generation: 'n1', title: 'Journal' }); }
+  };
+  const f = roomFixture(api);
+  await openRoom(f, v);
+  f.feature.tab.hubNew(RS);
+  assert.equal(f.get('roomsheetnote').textContent, '', 'no error on an untouched field');
+  assert.equal(f.get('roomsheetprimary').disabled, true);
+  f.get('roomsheettitle').value = '';
+  f.get('roomsheettitle').listeners.get('input')();
+  assert.equal(f.get('roomsheetnote').textContent, 'Use 1–80 characters', 'the error shows after typing');
+  f.get('roomsheettitle').value = 'Journal';
+  f.get('roomsheettitle').listeners.get('input')();
+  assert.equal(f.get('roomsheetnote').textContent, '');
+  f.get('roomsheettitle').listeners.get('keydown')({ key: 'Enter' });
+  await f.feature.settled();
+  assert.equal(makes, 1, 'Enter submits a valid title');
+});
+
+test('G6b B4: Enter does nothing while the title is invalid', async () => {
+  const v = roomView({});
+  let makes = 0;
+  const api = async (path, opts) => {
+    if (path === '/api/team/subscriptions') return roomAnswer([v]);
+    if (opts && opts.method === 'POST') makes++;
+  };
+  const f = roomFixture(api);
+  await openRoom(f, v);
+  f.feature.tab.hubNew(RS);
+  f.get('roomsheettitle').value = '';
+  f.get('roomsheettitle').listeners.get('keydown')({ key: 'Enter' });
+  await f.feature.settled();
+  assert.equal(makes, 0);
+});
+
+// G7 pins (else-less if arms the branch gate cannot see).
+// Each list resets roomFullByPost (G9a D4: an unconditional reset). A list that still
+// shows the room full keeps the composer closed through the level, and a later list
+// below full reopens it.
+test('G7 pin: a list that still shows the room full keeps the composer closed, and one below full reopens it', async () => {
+  const v = roomView({});
+  const full = { log_bytes: 100, log_max: 100, blob_bytes: 0, blob_max: 100, blobs: 0, blobs_max: 10 };
+  const ok = { log_bytes: 10, log_max: 100, blob_bytes: 0, blob_max: 100, blobs: 0, blobs_max: 10 };
+  let subs = [v];
+  const api = async (path, opts) => {
+    if (path === '/api/team/subscriptions') return roomAnswer(subs);
+    if (opts && opts.method === 'POST') throw Object.assign(new Error('{"error":"storage_full"}'), { status: 507 });
+  };
+  const f = roomFixture(api);
+  await openRoom(f, v);
+  await f.feature.sendPeople(guestKey(v), 'hello').catch(() => {});
+  assert.equal(f.feature.peopleContext().writable, false);
+  subs = [roomView({ usage: full })];
+  await f.feature.refresh();
+  await f.feature.settled();
+  assert.equal(f.feature.peopleContext().writable, false, 'still full: closed');
+  assert.match(f.get('gueststate').textContent, /This group is full/, 'the header is refreshed after the full list');
+  subs = [roomView({ usage: ok })];
+  await f.feature.refresh();
+  await f.feature.settled();
+  assert.equal(f.feature.peopleContext().writable, true, 'below full: reopened');
+});
+
+// The false arm of hubFailed's toast guard: with no toast callback a failed join
+// opens nothing and does not throw.
+test('G7 pin: a failed join with no toast callback opens nothing and does not throw', async () => {
+  const opened = [];
+  const api = async (path) => {
+    if (path === LIST_PATH) return hubAnswer([hubRoom({})], false);
+    throw Object.assign(new Error('{"error":"unreachable"}'), { status: 502 });
+  };
+  const f = hubFixture(api, { panel: { select(id) { opened.push(id); } } });
+  await f.feature.refresh();
+  await f.feature.settled();
+  await f.feature.tab.hubJoin(HUB_SRV, 'journal-chat');
+  await f.feature.settled();
+  assert.deepEqual(opened, []);
 });
 
 /* G4: People edits — rendering, in-place updates, owner copies, classification and D7 captures.

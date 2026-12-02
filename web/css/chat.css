@@ -28,6 +28,9 @@
 }
 #chathead.details-open #chatdetails { display: grid; }
 #chathead.details-open .mission { display: none; }
+/* D5: a room's details hold only its members and Renamed-by line; a room has no
+   description to read or fold. */
+#chathead.room-info #chatdesc, #chathead.room-info #chatdescinput { display: none; }
 .detailmeta { display: flex; align-items: center; gap: 7px; min-width: 0; }
 .detailmeta .meta { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* A description is read here, not composed here: bound it and let it scroll
@@ -740,6 +743,11 @@ body.cards-open #msgs { overflow: hidden; }
 #keyrow .ci-card .ci-native-choice { font: inherit; text-align: left; }
 #keyrow .ci-card textarea { font: inherit; width: 100%; }
 
+/* Rename control in a group's chat header. The later rule wins over the 34px
+   headtoggle. */
+#roomrename.headtoggle {
+  width: 44px; height: 44px; min-height: 44px;
+}
 /* Keep the full square clickable even where the painted control is rounded. */
 #sendbtn { position: relative; }
 #sendbtn::before {
@@ -768,6 +776,11 @@ body.cards-open #msgs { overflow: hidden; }
 .chat-subtitle .mission { flex: 1 1 0; min-width: 0; }
 #chathead.compact .chat-subtitle:has(#gueststate:not([hidden])) .mission { max-height: 40px; opacity: 1; }
 #gueststate { flex: 0 1 auto; max-width: 45%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+/* A room near or at its limit says so in the warning colour (review-G6 B6). The
+   attention yellow is too light for text on a light header (1.4:1), so the warning
+   is a filled chip: --attn behind ink text, the pattern of the attention chips in
+   map.css. Ink on --attn is 11:1 in light and 12:1 in dark (D7, G9b). */
+#gueststate.warn { color: #1C1C1E; background: var(--attn); font-weight: 600; border-radius: 6px; padding: 0 6px; }
 #msgs .turn.user .gwho { color: #fff; }
 @media (prefers-color-scheme: dark) {
   #msgs .turn.user .bubble:has(> .gwho) { background: #0a6c75; }

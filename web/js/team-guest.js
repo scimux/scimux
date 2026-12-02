@@ -1,5 +1,5 @@
 /* Shared subscription list and read-only guest view. */
-import { esc, md, stripAssetRefs, bubbleTitle, bubbleSpeaker } from "./format.js";
+import { esc, md, stripAssetRefs, bubbleTitle, bubbleSpeaker, ageText } from "./format.js";
 import { fixedProviderVendor, sharingTermsAnchor } from "./harness.js";
 import { usageAgentDisplayName } from "./usage.js";
 import { pinnedOrder } from "./map-model.js";
@@ -7,6 +7,8 @@ import { promptSourceKey } from "./storage.js";
 import { peoplePendingStorageKey, parsePeoplePendingSnapshot } from "./people-local-review.js";
 import { attachmentTileHTML, attachmentUnavailableHTML } from "./attachment-tile.js";
 import { activateBubbleKey, routeBubbleClick, renderBubbleTurn, renderActionRow, createBubbleActionController, dispatchBubbleAction } from "./menu.js";
+import { SHARED_CHAT_REMOVE_MESSAGE, roomActions, roomUsage, roomUsageText, validRoomTitle } from "./team-room.js";
+export { SHARED_CHAT_REMOVE_MESSAGE } from "./team-room.js";
 import { REACTIONS, reactionEligible, reactionControlHTML, reactionChipsHTML, replayReactionEvents, acceptedReactionEvents, projectReactionIntent, reactionParticipants, createReactionInteraction } from "./reactions.js";
 import { currentEdits, settledEditKeys, projectEditIntent, editedLabelHTML, editEligible, editorHTML, editActionHTML, saveState, newEditKey, definiteEditRefusal, editRefusalText } from "./message-edits.js";
 import { shouldSendOnEnter } from "./composer.js";
@@ -121,8 +123,16 @@ export function guestCapture(entry, view, names, people = {}) {
   return capture;
 }
 
-function compare(a, b) {
+export function compare(a, b) {
   return a.localeCompare(b, undefined, { sensitivity: "base" });
+}
+
+// deliveryLabelSuffix is the words a server's delivery state adds to a label.
+export function deliveryLabelSuffix(delivery) {
+  if (delivery === "offline") return " · offline";
+  if (delivery === "refused") return " · access ended";
+  if (delivery === "changed") return " · not the same server";
+  return "";
 }
 
 function isLaneIndex(view) {
@@ -198,11 +208,7 @@ export function guestGroups(subs, servers, people = {}) {
       let label = ownerName + " · " + view.server_name;
       if (mine) label = "Mine · " + view.server_name;
       const server = servers.find(item => item.id === view.server);
-      if (server) {
-        if (server.delivery === "offline") label += " · offline";
-        if (server.delivery === "refused") label += " · access ended";
-        if (server.delivery === "changed") label += " · not the same server";
-      }
+      if (server) label += deliveryLabelSuffix(server.delivery);
       groups.set(key, { key, label, ownerName, serverName: view.server_name, owner: view.owner, server: view.server, mine, items: [] });
     }
     groups.get(key).items.push(view);
@@ -241,7 +247,26 @@ export function guestGroups(subs, servers, people = {}) {
   return result.filter(group => group.items.length || group.lanes.some(lane => lane.items.length));
 }
 
-export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes, uiMutate, bookmarks, openSendTo, toast, retainPeople, assetURL = path => path, people = () => ({}), localNodes = () => [], panel, bubbleController = createBubbleActionController(), storage = null, peopleFileStore = null, selectedNode, selectedUID, localAgentAvailable, confirmRemove, classificationTimeoutMs = 8000, isPhoneTouch = () => false }) {
+// D6b: the room-full line after a 507 (the server refused the post; the list may still say 98 %).
+const ROOM_FULL_TEXT = "This group is full — ask the server operator";
+// D6c (upload): the composer's fetch, with each answer reported to the guest so a room's 507
+// upload makes the room full (plan §2.4). Other requests pass through unchanged.
+export function refusalWatchingFetch(fetchImpl, guest) {
+  return async (path, options) => {
+    const response = await fetchImpl(path, options);
+    if (response.status === 507) guest.observeUpload(String(path), await response.clone().text());
+    return response;
+  };
+}
+// A 507 is the room's refusal only when its body says so: server_full (the room's message log)
+// or relay_quota (the room's blob quota). storage_full is the seat's own disk budget.
+export function isRoomRefusal(body) {
+  try {
+    const code = JSON.parse(String(body))?.error;
+    return code === "server_full" || code === "relay_quota";
+  } catch { return false; }
+}
+export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes, uiMutate, bookmarks, openSendTo, toast, retainPeople, assetURL = path => path, people = () => ({}), localNodes = () => [], panel, bubbleController = createBubbleActionController(), storage = null, peopleFileStore = null, selectedNode, selectedUID, localAgentAvailable, confirmRemove, classificationTimeoutMs = 8000, hubSections = () => [], openSheet, closeSheets, isPhoneTouch = () => false }) {
   let off = false;
   let destroyed = false;
   let answer = { subscriptions: [], servers: [], truncated: false };
@@ -263,6 +288,8 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
   let ownerShare = null;
   let readGeneration = 0;
   let knownPeople = {};
+  const hubPending = new Set();
+  let openAfterList = "";
   let disclosure = null;
   let disclosureCopy = null;
   let noticeHTML = "";
@@ -856,10 +883,29 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
       }
       hasAnswer = true;
       answer = next;
+      const wanted = openAfterList;
+      openAfterList = "";
       const present = new Set(next.subscriptions.map(classificationKey));
       for (const key of classificationProgress.keys()) if (!present.has(key)) classificationProgress.delete(key);
       for (const key of classificationResults.keys()) if (!present.has(key)) classificationResults.delete(key);
       classifyList(next.subscriptions);
+      if (wanted && activities().some(view => "team/" + guestKey(view) === wanted)) openActivity(wanted);
+      if (open && open.view.kind) {
+        const listed = next.subscriptions.find(view => guestKey(view) === open.key);
+        if (!listed) {
+          open = null;
+          reactionUI.close();
+          readGeneration++;
+          clearDisclosure();
+          panel.removed();
+        } else {
+          // D6b: a 507 keeps the room full while the list says it is high or full; a room
+          // below high reopens. (The G6 rule cleared the flag at 98 %, which reopened the composer.)
+          if (["ok", "near"].includes(roomUsage(listed.usage).level)) open.roomFullByPost = false;
+          open.view = listed;
+          header(listed);
+        }
+      }
       if (open && !next.subscriptions.some(view => guestKey(view) === open.key)) {
         readGeneration++;
         open.busy = false;
@@ -960,6 +1006,12 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
      changed. Assigning #msgs.innerHTML would drop the reader's scroll position. */
   function syncNotice(current) {
     const body = $("msgs");
+    if (current.view.kind) {
+      const first = body.firstElementChild;
+      if (first && first.classList.contains("sharing-notice")) first.remove();
+      clearDisclosure();
+      return;
+    }
     const ownerName = guestName(current.view.server, current.view.owner, current.view.owner_name, knownPeople);
     const found = laneForChat(current.view, answer.subscriptions);
     const html = sharingNoticeHTML(ownerName, mirrorEntries(current), found ? found.name : "");
@@ -997,7 +1049,50 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
     reactionUI.sync();
     return changed;
   }
+  /* The room panel (G6): a room's header names it by kind; its status line is the
+     limit text when the room is high or full; its details list the members. */
+  function roomSelf(view) {
+    return answer.directory?.find(dir => dir.server === view.server)?.self || "";
+  }
+  function roomHeaderTitle(view) {
+    if (view.kind !== "direct") return view.title || "Untitled chat";
+    if (!view.peer) return "Someone";
+    const name = guestName(view.server, view.peer.seat, view.peer.name, knownPeople);
+    return view.peer.seat === roomSelf(view) ? name + " (you)" : name;
+  }
+  function roomFull(view, current) {
+    return roomUsage(view.usage).level === "full" || Boolean(current?.roomFullByPost);
+  }
+  function renderRoomDetails(view) {
+    const list = $("chatmembers");
+    let seats = view.members || [];
+    if (!seats.length && view.kind === "direct") {
+      seats = [view.peer, { seat: roomSelf(view) }].filter(seat => seat && seat.seat);
+    }
+    const names = seats.map(seat => guestName(view.server, seat.seat, seat.name, knownPeople)).sort(compare);
+    if (view.renamed_by) {
+      const age = view.renamed_at ? " · " + ageText(Date.parse(view.renamed_at), now()) : "";
+      names.push("Renamed by " + guestName(view.server, view.renamed_by, view.renamed_by_name, knownPeople) + age);
+    }
+    list.innerHTML = names.map(name => "<li>" + esc(name) + "</li>").join("");
+    list.hidden = false;
+  }
+  function roomHeader(view) {
+    const title = roomHeaderTitle(view);
+    $("chattitle").textContent = title;
+    $("chatmission").dataset.seat = "";
+    $("chatmission").textContent = (view.kind === "direct" ? "Direct chat" : "Group") + " · " + view.server_name;
+    const usage = roomUsage(view.usage);
+    const refused = Boolean(open?.roomFullByPost);
+    $("gueststate").textContent = refused ? ROOM_FULL_TEXT : usage.level === "ok" ? "" : roomUsageText(view.title || title, usage);
+    $("gueststate").className = refused || usage.level === "high" || usage.level === "full" ? "warn" : "";
+    syncHeaderButtons(true);
+    renderRoomDetails(view);
+  }
   function header(view) {
+    if (view.kind) return roomHeader(view);
+    $("roomrename").hidden = true;
+    $("chatmembers").hidden = true;
     let title = view.title;
     if (!title) title = "Untitled chat";
     let owner = guestName(view.server, view.owner, view.owner_name, knownPeople);
@@ -1253,23 +1348,123 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
       if (JSON.stringify(view) !== before) invalidateCards();
     } catch {}
   }
+  // The sheet's messages, and the failure words shared with the hub and the leave.
+  const roomSheetMessages = { empty: "Use 1–80 characters", too_long: "Use 1–80 characters", control: "No control characters", spaces: "No spaces at the start or end", taken: "A group with this name exists" };
+  const errorCode = error => { try { return JSON.parse(error.message).error; } catch { return ""; } };
+  const failureText = code => code === "unreachable" ? "The server could not be reached. Try again later." : "That did not work. Try again.";
+  let roomSheet = null;
+  let roomSheetSeq = 0;
+  let roomSheetTyped = false;
+  // An error shows only after the user has typed; the button follows validity.
+  function roomSheetCheck(typed) {
+    if (typed) roomSheetTyped = true;
+    const dir = roomSheet && answer.directory?.find(item => item.server === roomSheet.server);
+    const others = dir ? dir.rooms.filter(room => room.chat !== roomSheet.chat).map(room => room.title) : [];
+    const error = validRoomTitle($("roomsheettitle").value, others);
+    $("roomsheetnote").textContent = error && roomSheetTyped ? roomSheetMessages[error] : "";
+    $("roomsheetprimary").disabled = Boolean(error) || !roomSheet;
+    return !error;
+  }
+  function openRoomSheet(mode, server, chat, title, opener) {
+    roomSheetSeq++;
+    roomSheetTyped = false;
+    roomSheet = { mode, server, chat, opener, session: roomSheetSeq };
+    $("roomsheet_title").textContent = mode === "create" ? "New group" : "Rename group";
+    $("roomsheettitle").value = title;
+    $("roomsheetprimary").textContent = mode === "create" ? "Create" : "Rename";
+    roomSheetCheck(false);
+    openSheet("#roomsheet");
+    $("roomsheettitle").focus();
+  }
+  function renameClick() {
+    if (!open || !open.view.kind) return;
+    openRoomSheet("rename", open.view.server, open.view.chat, open.view.title || "", $("roomrename"));
+  }
+  function hubNew(server) {
+    openRoomSheet("create", server, "", "", doc.activeElement || null);
+  }
+  function roomSheetCancel() {
+    if (!roomSheet) return;
+    const opener = roomSheet.opener;
+    roomSheet = null;
+    closeSheets();
+    opener?.focus?.();
+  }
+  function roomSheetInput() { roomSheetCheck(true); }
+  async function roomSheetSubmit() {
+    if (!roomSheet || !roomSheetCheck()) return;
+    const sheet = roomSheet;
+    const current = open;
+    const title = $("roomsheettitle").value;
+    const base = "/api/team/servers/" + encodeURIComponent(sheet.server) + "/rooms";
+    $("roomsheetprimary").disabled = true;
+    try {
+      const view = sheet.mode === "create"
+        ? await api(base, { method: "POST", body: JSON.stringify({ title }) })
+        : await api(base + "/" + encodeURIComponent(sheet.chat), { method: "PUT", body: JSON.stringify({ title }) });
+      if (roomSheet !== sheet || open !== current) return;
+      roomSheet = null;
+      closeSheets();
+      if (sheet.mode === "create") openAfterList = "team/" + guestKey(view);
+      refresh();
+      if (sheet.mode === "rename") sheet.opener?.focus?.();
+    } catch (error) {
+      if (roomSheet !== sheet) return;
+      $("roomsheetprimary").disabled = false;
+      const code = errorCode(error);
+      $("roomsheetnote").textContent = code === "title_taken" ? roomSheetMessages.taken : failureText(code);
+      $("roomsheettitle").focus();
+    }
+  }
+  /* The header's Rename and ⓘ follow a room's actions, which the app must not
+     override on selection. Leave is on the card (cardActionsHTML). */
+  function syncHeaderButtons(received) {
+    const room = open?.view?.kind ? open.view : null;
+    const actions = room ? roomActions(room) : null;
+    $("roomrename").hidden = !(received && actions?.rename);
+    // D5: a room's ⓘ opens its members and Renamed-by line; the description controls
+    // stay with chats. An own chat's ⓘ belongs to the chat, so nothing is set for it here.
+    const shown = Boolean(received && room && open.infoOpen);
+    $("chathead")?.classList.toggle("room-info", Boolean(received && room));
+    if (!received) return;
+    $("infobtn").hidden = !room;
+    $("chathead")?.classList.toggle("details-open", shown);
+    $("chatdetails").hidden = !shown;
+    $("chatdetails").setAttribute("aria-hidden", String(!shown));
+    $("infobtn").setAttribute("aria-label", shown ? "hide details" : "show details");
+  }
+  // D5: ⓘ on a room toggles the room's details. The capture listener stops the event
+  // before the chat's own ⓘ handler, which is for chats only.
+  function roomInfoClick(event) {
+    const button = $("infobtn");
+    if (!open?.view?.kind || !button.contains(event.target)) return;
+    event.stopPropagation();
+    open.infoOpen = !open.infoOpen;
+    syncHeaderButtons(true);
+  }
   /* The card's Leave: only the chat that is open can be left. The card opens it
      first, so the open chat is the one the reader tapped. */
   function leave(id) {
     if (!open || "team/" + open.key !== id || open.removing) return;
     const current = open;
     const lane = laneForChat(current.view, answer.subscriptions);
-    const message = lane
-      ? "Leave the shared lane " + lane.name + " and remove its saved chats from this computer? The owner's chats will not be deleted."
-      : "Leave this shared chat and remove its saved copy from this computer? The owner's chat will not be deleted.";
+    const actions = current.view.kind ? roomActions(current.view) : null;
+    const lastMember = (current.view.members || []).length === 1;
+    const message = actions?.leave
+      ? actions.leave.confirm(lastMember)
+      : lane
+        ? "Leave the shared lane " + lane.name + " and remove its saved chats from this computer? The owner's chats will not be deleted."
+        : SHARED_CHAT_REMOVE_MESSAGE;
     if (!confirmRemove(message)) return;
     if (open !== current) return;
     current.removing = true;
     current.removeNote = true;
     track(lane ? removeLane(current) : remove(current));
   }
+  // A room's card names its own leave; "" when it has none (general, a live direct chat).
   function leaveLabel(id) {
     const view = answer.subscriptions.find(item => "team/" + guestKey(item) === id);
+    if (view?.kind) return roomActions(view).leave?.label || "";
     return laneForChat(view, answer.subscriptions) ? LEAVE_LANE : LEAVE_LABEL_DEFAULT;
   }
   async function deleteSubscription(view) {
@@ -1284,11 +1479,7 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
     if (open !== current) return;
     current.removing = false;
     current.removeNote = true;
-    let code = "";
-    try { code = JSON.parse(error.message).error; } catch {}
-    let text = "That did not work. Try again.";
-    if (code === "unreachable") text = "The server could not be reached. Try again later.";
-    $("guestnote").textContent = text;
+    $("guestnote").textContent = failureText(errorCode(error));
   }
   function removalFinished(current, keys) {
     if (destroyed) return;
@@ -1301,6 +1492,7 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
     reactionUI.close();
     readGeneration++;
     clearDisclosure();
+    if (current.view.kind) $("cardlist")?.focus?.();
     panel.removed();
   }
   async function removeLane(current) {
@@ -1506,6 +1698,7 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
     };
     if (typeof doc.addEventListener === "function") {
       doc.addEventListener("click", reactionClick, true);
+      doc.addEventListener("click", roomInfoClick, true);
       doc.addEventListener("pointerover", reactionHover);
       doc.addEventListener("pointerout", reactionHover);
       messages.addEventListener("pointermove", reactionPointer, {passive:true});
@@ -1514,6 +1707,7 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
     removeReactionListeners = () => {
       if (typeof doc.removeEventListener === "function") {
         doc.removeEventListener("click", reactionClick, true);
+        doc.removeEventListener("click", roomInfoClick, true);
         doc.removeEventListener("pointerover", reactionHover);
         doc.removeEventListener("pointerout", reactionHover);
         messages.removeEventListener("pointermove", reactionPointer);
@@ -1522,6 +1716,12 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
       reactionUI.close();
       (doc.body || doc.documentElement)?.classList?.remove("reaction-input-mouse");
     };
+    $("roomrename").addEventListener("click", renameClick);
+    $("roomsheetprimary").addEventListener("click", () => track(roomSheetSubmit()));
+    $("roomsheetcancel").addEventListener("click", roomSheetCancel);
+    $("roomsheettitle").addEventListener("input", roomSheetInput);
+    $("roomsheettitle").addEventListener("keydown", event => { if (event.key === "Enter" && !$("roomsheetprimary").disabled) track(roomSheetSubmit()); });
+    $("roomsheet").addEventListener("keydown", event => { if (event.key === "Escape") roomSheetCancel(); });
   }
   function destroy() {
     reactionUI.close();
@@ -1562,7 +1762,38 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
   }
   function ownerUnread(id) { return !!id && ownerUnreadStatus(id) === "unread"; }
   function groups() { return sharedGroups(); }
-  function sharedGroups() { return guestGroups(answer.subscriptions.filter(view => view.access !== "owner").map(presented), answer.servers, knownPeople); }
+  function sharedGroups() { return guestGroups(answer.subscriptions.filter(view => view.access !== "owner" && !view.kind).map(presented), answer.servers, knownPeople); }
+  // The server sections of the shared tab, from the last listing (G5).
+  function hub() {
+    return hubSections(answer.directory || [], activities().filter(view => view.kind), answer.servers || [], knownPeople);
+  }
+  function hubFailed(error) {
+    if (typeof toast === "function") toast(failureText(errorCode(error)));
+  }
+  // hubRequest sends one join or direct PUT. A second request for the same key
+  // while the first is pending is ignored; on success the list is refreshed and
+  // the resulting activity opens once it is listed.
+  function hubRequest(key, path) {
+    if (hubPending.has(key)) return Promise.resolve();
+    hubPending.add(key);
+    return (async () => {
+      try {
+        const view = await api(path, { method: "PUT" });
+        openAfterList = "team/" + guestKey(view);
+        refresh();
+      } catch (error) {
+        hubFailed(error);
+      } finally {
+        hubPending.delete(key);
+      }
+    })();
+  }
+  function hubJoin(server, chat) {
+    return hubRequest("join/" + server + "/" + chat, "/api/team/servers/" + encodeURIComponent(server) + "/rooms/" + encodeURIComponent(chat) + "/membership");
+  }
+  function hubDirect(server, seat) {
+    return hubRequest("direct/" + server + "/" + seat, "/api/team/servers/" + encodeURIComponent(server) + "/direct/" + encodeURIComponent(seat));
+  }
   function openActivity(id) {
     const view = activities().find(item => "team/" + guestKey(item) === id);
     if (!view) return;
@@ -1759,7 +1990,7 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
     const writable = item => item && item.state === "live" && (item.access === "write" || item.access === "owner");
     const attachments = fileCapability(view);
     const binding = answer.servers.find(item => item.id === view.server)?.people_file_binding || "";
-    return { key: current.key, binding, copyInstance:listed?.people_copy_instance || "", copyIdentityMissing:relayFileCapability(view) && !attachments, owner: current === owner, writable: !off && !current.failed && !!writable(view) && !!writable(listed) && (!current.share || current.share.state === "active"), attachments };
+    return { key: current.key, binding, copyInstance:listed?.people_copy_instance || "", copyIdentityMissing:relayFileCapability(view) && !attachments, owner: current === owner, writable: !off && !current.failed && !!writable(view) && !!writable(listed) && !roomFull(view, current) && (!current.share || current.share.state === "active"), attachments };
   }
   function relayFileCapability(view) {
     const limits = answer.people_attachments;
@@ -1946,6 +2177,26 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
       return onConfirmed(result);
     } finally { peopleFileFlights.delete(flight); }
   }
+  // D6c: a room's post or upload answered 507 (plan §2.4). The room stays full until a list
+  // shows it below high; the header and the composer follow.
+  function refuseRoom(key) {
+    if (open?.key !== key || !open.view.kind) return;
+    open.roomFullByPost = true;
+    panel.changed();
+    roomHeader(open.view);
+  }
+  // D6c (upload): a People file upload to a room answered 507. The route is the room's attachments
+  // route; the room is full until a list shows it below high.
+  function observeUpload(path, body) {
+    const match = /^\/api\/team\/subscriptions\/([^?]+)\/attachments(?:\?|$)/.exec(path);
+    if (match && isRoomRefusal(body)) refuseRoom(match[1].split("/").map(decodeURIComponent).join("/"));
+  }
+  function postCommentRequest(key, pending) {
+    return api(LIST + "/" + key + "/comments", { method: "POST", body: JSON.stringify(pending) }).catch(error => {
+      if (error.status === 507 && open?.key === key) { open.roomFullByPost = true; panel.changed(); }
+      throw error;
+    });
+  }
   async function sendPeople(key, text, attachments, instance = "", admission = null) {
     const context = peopleContext();
     const current = open || (context?.owner ? owner : null);
@@ -1976,11 +2227,21 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
       peopleDurablePending.set(scope, [snapshot]);
       check(); admission.onPrepared(snapshot); check();
       const suffix = "?copy_instance=" + encodeURIComponent(context.copyInstance) + (instance ? "&chat_instance=" + encodeURIComponent(instance) : "");
-      return postPeopleFile(LIST + "/" + key + "/comments" + suffix, JSON.stringify(pending.request), snapshot, result => {
-        if (open === current) { current.lastRead = 0; startRead(); }
-        if (owner === current) { current.lastRead = 0; startOwnerRead(); }
-        return {...result, peoplePending:snapshot};
-      });
+      try {
+        return await postPeopleFile(LIST + "/" + key + "/comments" + suffix, JSON.stringify(pending.request), snapshot, result => {
+          if (open === current) { current.lastRead = 0; startRead(); }
+          if (owner === current) { current.lastRead = 0; startOwnerRead(); }
+          return {...result, peoplePending:snapshot};
+        });
+      } catch (error) {
+        if (error.status !== 507 || !isRoomRefusal(error.message) || open?.key !== key || !open.view.kind) throw error;
+        // D6c: a room that answers 507 to a file publish stored nothing. Retire the file publication
+        // (its files stay staged in the composer) and report the room as full.
+        await peopleFileStore.decidePeoplePublication({scope, publication:snapshot.publication, expected:snapshot, proof:{state:"locally_discarded"}, current:admission.current});
+        peopleDurablePending.set(scope, (peopleDurablePending.get(scope) || []).filter(item => item.publication !== snapshot.publication));
+        refuseRoom(key);
+        throw Object.assign(new Error(ROOM_FULL_TEXT), {code:"ROOM_FULL"});
+      }
     }
     const native = context.owner ? (localNodes().find(item => item.id === selectedNode())?.instance_id || "") : "";
     const scope = peopleRecoveryScope(context, native);
@@ -2017,7 +2278,20 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
       peopleTextPending.set(scope, pending);
     }
     if (!durable && typeof toast === "function") toast("People message retry is available only while this page remains open." + (storageUnavailable ? " Previous saved retries could not be checked." : ""));
-    const result = await api(LIST + "/" + key + "/comments", { method: "POST", body: JSON.stringify(pending) });
+    let result;
+    try { result = await postCommentRequest(key, pending); }
+    catch (error) {
+      if (error.status !== 507 || open?.key !== key || !open.view.kind) throw error;
+      // D6: a room that answers 507 stored nothing, so the text is not unconfirmed. Retire
+      // the local retry (the durable one too) and report the room as full.
+      if (durable) {
+        await peopleFileStore.retirePeopleTextPublication({scope, publication:durable.publication, expected:durable, current:admission.current});
+        peopleDurableText.set(scope, (peopleDurableText.get(scope) || []).filter(item => item.publication !== durable.publication));
+      }
+      if (peopleTextPending.get(scope) === pending) peopleTextPending.delete(scope);
+      roomHeader(open.view);
+      throw Object.assign(new Error(ROOM_FULL_TEXT), {code:"ROOM_FULL"});
+    }
     if (!Number.isSafeInteger(result?.seq) || result.seq <= 0) throw new Error("Comment delivery is unconfirmed");
     if (storageUnavailable) result.peopleTextStorageUnavailable = true;
     if (peopleTextPending.get(scope) === pending) peopleTextPending.delete(scope);
@@ -2132,7 +2406,7 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
     if (!resolved || anchor.getAttribute?.('href') !== resolved) return null;
     return {url:anchor.href || resolved, name:file.name};
   }
-  return { tick, refresh, refreshMarkers, bind, destroy, settled, selectActivity, setOwnerShare, localIdentityChanged, ownerSnapshot, ownerSnapshots, localReviewContexts, readRetainedPeoplePending, readRetainedPeopleTextPending, retirePeopleText, canPreparePrompt, capturePromptAuthority, sharedPreview, peopleContext, sendPeople, pendingPeople, pendingPeopleText, retryPeople, finishPeople, clearPeoplePending, fencePeoplePending, refreshPeopleRecovery, refreshRetainedPeopleRecovery, restoreEditor, jumpToSource, loaded: () => hasAnswer, hasActivity: id => activities().some(view => "team/" + guestKey(view) === id), tab: { tabHTML, activities, groups, mineUnread, mineUnknown, ownerUnread, ownerUnreadStatus, open: openActivity, selected: selectedActivity, leave, leaveLabel } };
+  return { tick, refresh, refreshMarkers, bind, observeUpload, syncHeaderButtons, roomSheetInput, destroy, settled, selectActivity, setOwnerShare, localIdentityChanged, ownerSnapshot, ownerSnapshots, localReviewContexts, readRetainedPeoplePending, readRetainedPeopleTextPending, retirePeopleText, canPreparePrompt, capturePromptAuthority, sharedPreview, peopleContext, sendPeople, pendingPeople, pendingPeopleText, retryPeople, finishPeople, clearPeoplePending, fencePeoplePending, refreshPeopleRecovery, refreshRetainedPeopleRecovery, restoreEditor, jumpToSource, loaded: () => hasAnswer, hasActivity: id => activities().some(view => "team/" + guestKey(view) === id), tab: { tabHTML, activities, groups, mineUnread, mineUnknown, ownerUnread, ownerUnreadStatus, open: openActivity, selected: selectedActivity, hub, hubJoin, hubDirect, hubNew, leave, leaveLabel } };
 }
 
 export function guestStateText(view) {
@@ -2249,8 +2523,9 @@ export const ACTIVITY_FOLDS_KEY = "scimux-activity-folds";
 export const SHARED_ACTIVITY_PREFIX = "team/";
 export function sharedActivityId(view) { return SHARED_ACTIVITY_PREFIX + guestKey(view); }
 export function isSharedActivityId(id) { return typeof id === "string" && id.startsWith(SHARED_ACTIVITY_PREFIX); }
+// Room subscriptions (view.kind) are not owner groups: the server section shows them.
 export function sharedActivityGroups(views, servers, people) {
-  return guestGroups((views || []).filter(view => view.access !== "owner"), servers || [], people || {});
+  return guestGroups((views || []).filter(view => view.access !== "owner" && !view.kind), servers || [], people || {});
 }
 export function sharedPinnedOrder(nodes, views, pinned) {
   const shares = (views || []).filter(view => view.access !== "owner" && !isLaneIndex(view)).map(view => ({id:sharedActivityId(view), shared:view}));
