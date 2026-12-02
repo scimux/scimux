@@ -138,6 +138,13 @@ func TestFindSourcesReadTheSameLogsAsSearch(t *testing.T) {
 	a.nodes = append(a.nodes, &Node{ID: "poller-timeout", Title: "poller timeout", CreatedAt: "2026-11-01T08:00:00Z", Agent: "claude"})
 	archived := filepath.Join(a.sessionsDir, "archive", "old-chat.jsonl")
 	writeFindChatLog(t, archived, sessionlog.MetaEvent{Node: "old chat", UID: "bbbbbbbbbbbbbbbb", Agent: "claude", Created: "2026-10-01T08:00:00Z"})
+	// Entries that are not archived logs are not chats.
+	if err := os.MkdirAll(filepath.Join(a.sessionsDir, "archive", "subdir.jsonl"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(a.sessionsDir, "archive", "notes.txt"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 
 	src := a.findSources()
 	if src.Live == nil || src.Archived == nil {
