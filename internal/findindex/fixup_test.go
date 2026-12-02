@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/scimux/scimux/internal/findquery"
 	"github.com/scimux/scimux/internal/notestore"
@@ -183,5 +184,26 @@ func TestMaintainerKeepsTheNotesListOrder(t *testing.T) {
 	mustUpdate(t, m, in)
 	if len(m.central) < 2 || m.central[0].ID != "note|"+noteB+"|s1" || m.central[1].ID != "note|"+noteA+"|s1" {
 		t.Errorf("the notes come as %v, want the stored order", []string{m.central[0].ID, m.central[1].ID})
+	}
+}
+
+// TestSameSizeNoteEditWithANewTimeIsPickedUp: a note file that keeps its size
+// but gets a new modification time is read again (the stat gate compares both).
+func TestSameSizeNoteEditWithANewTimeIsPickedUp(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "notes")
+	writeNoteDoc(t, dir, noteDoc(noteA, "retry the lane"))
+	m := NewMaintainer()
+	in := Input{Notes: notestore.New(dir)}
+	mustUpdate(t, m, in)
+
+	writeNoteDoc(t, dir, noteDoc(noteA, "retry the lamp"))
+	path := filepath.Join(dir, noteA, "note.json")
+	later := time.Now().Add(time.Hour)
+	if err := os.Chtimes(path, later, later); err != nil {
+		t.Fatal(err)
+	}
+	mustUpdate(t, m, in)
+	if got := answerIDs(t, m, findquery.Query{Terms: "lamp"}); len(got) != 1 {
+		t.Errorf("a same-size edit with a new time answers %v for its new text, want one", got)
 	}
 }
