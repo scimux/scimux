@@ -911,3 +911,18 @@ test("searchbtn/scrim/close click open and close", () => {
   h.roots.searchclose.dispatch("click");
   assert.equal(h.feature.isOpen(), false);
 });
+
+/* ---------- G5: a new-shape answer renders through the base renderer ----------
+   The server adds a find object to the same response (D5). The base renderer
+   reads only groups, so the golden answer (written by the Go test, synthetic)
+   renders with every group and hit and no error. */
+test("golden find answer renders through searchFeedHTML: groups and hits as the fixture", () => {
+  const here = dirname(fileURLToPath(import.meta.url));
+  const golden = JSON.parse(readFileSync(join(here, "testdata", "find-answer-golden.json"), "utf8"));
+  assert.ok(golden.find, "the fixture carries a find object");
+  const html = searchFeedHTML(golden, { esc, laneColor: () => "", agentLogo: () => "" });
+  const wantHits = golden.groups.reduce((n, g) => n + g.hits.length, 0);
+  assert.ok(wantHits > 0);
+  assert.equal((html.match(/class="searchgroup"/g) || []).length, golden.groups.length);
+  assert.equal((html.match(/class="searchhit"/g) || []).length, wantHits);
+});
