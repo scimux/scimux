@@ -1990,3 +1990,44 @@ test("G7-8: the type: chooser offers all nine choices, and its box is not clippe
   assert.ok(rule, "the chooser rule exists");
   assert.match(rule[0], /max-height: 50dvh/, "nine 36px rows fit: the chooser may take half the viewport");
 });
+
+/* G7 fix-up coverage fill (after the green): the factory's chip and preview paths. */
+
+test("G7-2: a paste finishes every token it holds, the last one too", async () => {
+  const h = findFlow();
+  h.roots.searchinput.value = "files:README.md";
+  h.roots.searchinput.dispatch("input", { target: h.roots.searchinput, inputType: "insertFromPaste" });
+  assert.equal(h.roots.searchinput.value, "");
+  assert.match(h.roots.searchtokens.innerHTML, /data-chip="0"/);
+  assert.match(h.roots.searchtokens.innerHTML, /files:/);
+});
+
+test("G7-2: typing a finished token and a space makes a chip; Backspace in the empty field brings it back", async () => {
+  const h = findFlow();
+  await typeQuery(h, "in:here ");
+  assert.equal(h.roots.searchinput.value, "", "the finished token left the field");
+  key(h, "Backspace");
+  assert.equal(h.roots.searchinput.value, "in:here", "its raw text is back for editing");
+  assert.equal(h.roots.searchtokens.innerHTML, "", "and it is no longer a chip");
+});
+
+test("G7-2: a click on a chip restores its raw text before what the field holds; × removes it; an unknown chip is ignored", async () => {
+  const inTok = { key: "in", value: "here", start: 0, end: 7, status: "ok" };
+  const h = findFlow({ answers: [findAnswerFixture({ tokens: [inTok] }), findAnswerFixture({ tokens: [inTok] })] });
+  await typeQuery(h, "in:here ");
+  await typeQuery(h, "retry");
+  assert.match(h.roots.searchtokens.innerHTML, /data-chip="0"/);
+  h.roots.searchtokens.dispatch("click", { target: { closest: sel => sel === "[data-chip]" ? { dataset: { chip: "0" } } : null } });
+  assert.equal(h.roots.searchinput.value, "in:here retry");
+  await typeQuery(h, "retry ");
+  h.roots.searchtokens.dispatch("click", { target: { closest: sel => sel === "[data-remove]" ? { dataset: { remove: "9" } } : null } });
+  assert.equal(h.roots.searchinput.value, "retry ", "an unknown chip index changes nothing");
+});
+
+test("G7-9: the preview control opens its row's preview on a wide layout", async () => {
+  const h = findFlow({ wide: true, answers: [findAnswerFixture()] });
+  await typeQuery(h, "poller");
+  h.roots.searchfeed.dispatch("click", { target: { closest: sel => sel === "[data-preview]" ? { dataset: { preview: "1" } } : null } });
+  assert.equal(h.roots.searchpanel.dataset.zone, "preview");
+  assert.match(h.roots.searchpreview.innerHTML, /findpreviewturn|findprimary/);
+});

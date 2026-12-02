@@ -743,7 +743,7 @@ export function createSearchFeature(deps){
      waits the debounce. */
   function fieldEdited(caret, immediate, opts = {}){
     const input = root("searchinput");
-    if (input){
+    if (input && !opts.keepOpen){
       const cut = closeTokens(input.value, caret, !!opts.closeAll);
       if (cut.closed.length){
         chips.push(...cut.closed);
@@ -803,7 +803,7 @@ export function createSearchFeature(deps){
     const input = root("searchinput");
     input.value = input.value.trim() ? raw + " " + input.value : raw;
     setCaretAt(input, raw.length);
-    fieldEdited(raw.length, true);
+    fieldEdited(raw.length, true, { keepOpen: true });
   }
 
   /* ---- the list, the preview, the focus ---- */

@@ -477,3 +477,7 @@ test("closeTokens: an open token (no space yet) stays in the field; closeAll tak
 test("closeTokens: a caret inside a closed token moves to where its text was cut", () => {
   assert.deepEqual(closeTokens("in:here retry", 2, false), { text: "retry", caret: 0, closed: ["in:here"] });
 });
+
+test("closeTokens: a caret before a closed token keeps its place", () => {
+  assert.deepEqual(closeTokens("files:README.md retry", 0, false), { text: "retry", caret: 0, closed: ["files:README.md"] });
+});
