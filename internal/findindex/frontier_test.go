@@ -306,3 +306,22 @@ func TestBookmarkWithoutAStampIsNeverAnOwnedItem(t *testing.T) {
 		t.Fatalf("pass with an unstamped mark: %+v err %v, want the one message only", pass.Items, err)
 	}
 }
+
+// TestBookmarkIsOwnedOnlyByTheChatWithItsUID: two logs hold a turn at the same
+// address. A bookmark that names one UID is owned by that chat, never by the
+// other chat that happens to hold the same (segment, record).
+func TestBookmarkIsOwnedOnlyByTheChatWithItsUID(t *testing.T) {
+	a := writeLog(t, metaEv("poller-timeout", uidA), seamEv(), turnEv("user", at1, "Ada: in chat A"))
+	b := writeLog(t, metaEv("poller-copy", uidB), seamEv(), turnEv("user", at1, "Ben: in chat B"))
+	items := mustProject(t, Input{
+		Chats: []ChatSource{
+			{Path: a, Node: "poller-timeout", Title: "poller timeout", Created: at0},
+			{Path: b, Node: "poller-copy", Title: "poller copy", Created: at0},
+		},
+		Bookmarks: []Bookmark{{T: at2, Text: "Ben: in chat B", UID: uidB, Segment: 1, Record: 2}},
+	})
+	bms := ofKind(items, KindBookmark)
+	if len(bms) != 1 || bms[0].Chat.UID != uidB || bms[0].Chat.Node != "poller-copy" {
+		t.Fatalf("bookmark owner = %+v, want chat B", bms)
+	}
+}
