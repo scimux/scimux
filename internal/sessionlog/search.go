@@ -162,13 +162,9 @@ func ScanLogCtx(ctx context.Context, path, query string, opt ScanOptions) ScanRe
 			}
 			pendingAssetHits = nil
 		}
-		if ev.T == "meta" && ev.Meta != nil {
-			if res.UID == "" {
-				res.UID = ev.Meta.UID
-			}
-			if ev.Meta.Agent != "" {
-				agent = ev.Meta.Agent
-			}
+		res.UID = NoteHeaderUID(res.UID, ev)
+		if ev.T == "meta" && ev.Meta != nil && ev.Meta.Agent != "" {
+			agent = ev.Meta.Agent
 		}
 		if ev.T == "source" {
 			seg++
@@ -222,66 +218,46 @@ func ReadTurnWindow(path string, segment, record, before, after int) (window []t
 	dropped := 0                                 // turns evicted from the ring front → beforeTrunc
 	var afterTurns []transcript.Turn
 
-	rec, seg, turnCount, lastInSeg := 0, 0, 0, -1
+	rec, seg := 0, 0
 	var agent string
-	pendingNext := false // owner is the next turn in this segment
-	resolved := false    // the (segment, record) ordinal has been located
-	anchorOrd := -1      // absolute turn index of the owning turn, once known
-	collecting := false  // past the anchor: filling afterTurns
+	var rule OwnerRule
+	var anchorOwner Owner
+	anchored := false   // the target's owning turn is known
+	collecting := false // the anchor turn is in the ring: fill afterTurns
 
 	forEachRecord(f, func(line []byte, _ int64) bool {
 		var ev Event
 		if json.Unmarshal(line, &ev) != nil {
 			return true // malformed/torn/oversized: skipped, no ordinal shift
 		}
-		isTurn := (ev.T == "user" || ev.T == "assistant") && strings.TrimSpace(ev.Text) != ""
-
-		if !pendingNext && !resolved && seg == segment && rec == record {
-			resolved = true
-			switch {
-			case isTurn:
-				anchorOrd = turnCount // this record is the owning turn itself
-			case lastInSeg >= 0:
-				anchorOrd = lastInSeg // owner is the nearest preceding turn — already the ring's newest
-				collecting = true
-			default:
-				pendingNext = true // owner is the next turn in this segment
-			}
-		}
-
 		if ev.T == "meta" && ev.Meta != nil && ev.Meta.Agent != "" {
 			agent = ev.Meta.Agent
 		}
-		if isTurn {
-			if pendingNext {
-				anchorOrd = turnCount
-				pendingNext = false
-			}
+		resolved, _ := rule.Step(ev, seg == segment && rec == record, 0)
+		for _, r := range resolved {
+			anchorOwner, anchored = r.Owner, true
+		}
+		if isTurn := (ev.T == "user" || ev.T == "assistant") && strings.TrimSpace(ev.Text) != ""; isTurn {
 			turn := chatTurn(ev, "", agent, 0, 0)
-			switch {
-			case collecting:
+			if collecting {
 				if len(afterTurns) < after {
 					afterTurns = append(afterTurns, turn)
 				} else {
 					afterTrunc = true
 				}
-			default:
+			} else {
 				ring = append(ring, turn)
 				if len(ring) > before+1 {
 					ring = ring[1:]
 					dropped++
 				}
-				if anchorOrd == turnCount { // this turn is the anchor (own-record or next-turn owner)
-					collecting = true
-				}
 			}
-			lastInSeg = turnCount
-			turnCount++
 		}
+		// The anchor's turn is in the ring once it has been appended, so the
+		// window collects after it.
+		collecting = anchored && anchorOwner.Turn < rule.turns
 		if ev.T == "source" {
 			seg++
-			lastInSeg = -1
-			pendingNext = false // a seam terminates the owner search — never cross it
 		}
 		rec++
 		// The window is complete once the ring, a full after-window and one
@@ -289,7 +265,7 @@ func ReadTurnWindow(path string, segment, record, before, after int) (window []t
 		return !(collecting && afterTrunc)
 	})
 
-	if anchorOrd < 0 {
+	if !anchored {
 		return nil, 0, false, false, false
 	}
 	window = append(ring, afterTurns...)
@@ -443,9 +419,18 @@ type Owner struct {
 	Text string
 }
 
-// OwnerRule applies the owner rule ReadTurnWindow uses, one parsed record at
-// a time in log order. (G3 red stub: no behaviour yet.)
-type OwnerRule struct{}
+// OwnerRule is the owner rule of ReadTurnWindow as a state machine, fed one
+// parsed record at a time in log order. A record owned by a turn is one that
+// follows a visible turn in its segment (the nearest preceding turn), or, when
+// none precedes it, the next visible turn of that segment. A seam ends every
+// wait it interrupts: the waiting record is unowned. The zero value is the
+// state at the start of a log.
+type OwnerRule struct {
+	turns    int   // visible turns seen so far
+	last     Owner // newest visible turn of the current segment, when haveLast
+	haveLast bool
+	waiting  []int // keys waiting for the segment's next visible turn
+}
 
 // Resolved reports that the target identified by Key is owned by Owner.
 type Resolved struct {
@@ -453,18 +438,60 @@ type Resolved struct {
 	Owner Owner
 }
 
-// Step advances the rule past one parsed record. (G3 red stub.)
+// Step advances the rule past one parsed record. When target is true the record
+// is a target identified by key. Step returns the targets this record resolves
+// (the record itself, or the waiting targets a visible turn now owns), and the
+// keys a seam dropped unresolved.
 func (r *OwnerRule) Step(ev Event, target bool, key int) (resolved []Resolved, dropped []int) {
-	return nil, nil
+	turn := (ev.T == "user" || ev.T == "assistant") && strings.TrimSpace(ev.Text) != ""
+	if target {
+		if r.haveLast && !turn {
+			resolved = append(resolved, Resolved{Key: key, Owner: r.last})
+		} else {
+			r.waiting = append(r.waiting, key) // a turn owns itself, below
+		}
+	}
+	if turn {
+		owner := Owner{Turn: r.turns, Text: ev.Text}
+		for _, k := range r.waiting {
+			resolved = append(resolved, Resolved{Key: k, Owner: owner})
+		}
+		r.waiting = nil
+		r.turns++
+		r.last, r.haveLast = owner, true
+	}
+	if ev.T == "source" {
+		dropped = r.waiting
+		r.waiting = nil
+		r.last, r.haveLast = Owner{}, false
+	}
+	return resolved, dropped
 }
 
-// ReadEventsFrom replays the complete parseable records of r, whose first byte
-// is at offset off. (G3 red stub.)
+// ReadEventsFrom replays the complete parseable records of r, the log from its
+// byte offset off onward, the way ReadEvents does: a malformed, blank or
+// over-cap line is skipped and a torn final line is never yielded. fn receives
+// each parsed event with the absolute offset just past its newline; returning
+// false stops the read. The result is the absolute offset just past the last
+// complete line read, so a caller resumes there and a torn tail is re-read once
+// it is complete.
 func ReadEventsFrom(r io.Reader, off int64, fn func(ev Event, end int64) bool) (int64, error) {
-	return 0, nil
+	consumed, err := forEachRecord(r, func(rec []byte, end int64) bool {
+		var ev Event
+		if json.Unmarshal(rec, &ev) != nil {
+			return true
+		}
+		ev.Prov = copyRaw(ev.Prov)
+		return fn(ev, off+end)
+	})
+	return off + consumed, err
 }
 
-// NoteHeaderUID folds one record into the log identity ScanLog reports. (G3 red stub.)
+// NoteHeaderUID folds one record into the log identity ScanLog reports: the UID
+// of the first meta record that carries one. Later headers do not change it.
 func NoteHeaderUID(uid string, ev Event) string {
+	if uid == "" && ev.T == "meta" && ev.Meta != nil {
+		return ev.Meta.UID
+	}
 	return uid
 }

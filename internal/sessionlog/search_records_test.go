@@ -54,6 +54,11 @@ func describeEvents(evs []Event) string {
 	return "[" + strings.Join(parts, " ") + "]"
 }
 
+// sameEvents is DeepEqual for event slices, where nil and empty are the same.
+func sameEvents(a, b []Event) bool {
+	return len(a) == len(b) && (len(a) == 0 || reflect.DeepEqual(a, b))
+}
+
 // readFrom runs ReadEventsFrom over data[off:] and returns the events and
 // their end offsets, in order.
 func readFrom(t *testing.T, data []byte, off int64) ([]Event, []int64, int64) {
@@ -109,10 +114,10 @@ func TestReadEventsFromResumesAtEveryReturnedOffset(t *testing.T) {
 	}
 	for i, end := range ends {
 		got, gotEnds, got2 := readFrom(t, data, end)
-		if !reflect.DeepEqual(got, all[i+1:]) {
+		if !sameEvents(got, all[i+1:]) {
 			t.Fatalf("resuming after record %d (offset %d): got %s, want %s", i, end, describeEvents(got), describeEvents(all[i+1:]))
 		}
-		if !reflect.DeepEqual(gotEnds, ends[i+1:]) {
+		if len(gotEnds) != len(ends[i+1:]) || (len(gotEnds) > 0 && !reflect.DeepEqual(gotEnds, ends[i+1:])) {
 			t.Errorf("resuming after record %d: ends %v, want %v", i, gotEnds, ends[i+1:])
 		}
 		if got2 != consumed {
