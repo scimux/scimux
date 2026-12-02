@@ -490,7 +490,7 @@ function createFeature(overrides = {}){
     activeElement: () => document.activeElement,
     contains: n => document.contains(n),
     esc,
-    now: () => overrides.now ?? 1000,
+    now: overrides.now || (() => 1000),
     nodeById: overrides.nodeById || (() => null),
     laneColor: overrides.laneColor || (() => "#00f"),
     agentLogo: overrides.agentLogo || (() => "LOGO"),
@@ -1162,6 +1162,7 @@ function findFlow(overrides = {}){
   const h = createFeature({
     storage,
     fetch: fetchFn,
+    now: overrides.now,
     extraDeps: {
       origin: overrides.origin || (() => ({ uid: "aaaaaaaaaaaaaaaa", node: "poller-timeout" })),
       wide: () => overrides.wide ?? true,
@@ -2791,4 +2792,36 @@ test("G10F-F3 a scroll near the end while a page is already on its way asks noth
   feed.dispatch("scroll", { target: feed });
   await settle();
   assert.equal(h.calls.filter((c) => c.url.includes("cursor=")).length, 1, "one page at a time");
+});
+
+test("G10F-F4 one clock snapshot per visit: a later keystroke in the same visit sends the same now", async () => {
+  let t = Date.parse("2026-12-02T19:44:48Z");
+  const h = findFlow({ now: () => t });
+  const nowOf = (u) => decodeURIComponent(u.match(/[?&]now=([^&]+)/)[1]);
+  await typeQuery(h, "from:10 seconds ago");
+  t += 4000;
+  await typeQuery(h, "from:10 seconds ago poller");
+  assert.equal(nowOf(h.requests[0]), "2026-12-02T19:44:48.000Z");
+  assert.equal(nowOf(h.requests[1]), "2026-12-02T19:44:48.000Z", "the visit keeps the snapshot it started with");
+  key(h, "Escape");
+  t += 10000;
+  h.feature.open();
+  await typeQuery(h, "from:10 seconds ago");
+  assert.equal(nowOf(h.requests[2]), "2026-12-02T19:45:02.000Z", "a new visit takes a new snapshot");
+});
+
+test("G10F-F4 a visit left by a jump and reopened keeps its clock snapshot", async () => {
+  let t = Date.parse("2026-12-02T19:44:48Z");
+  const h = findFlow({ now: () => t });
+  const nowOf = (u) => decodeURIComponent(u.match(/[?&]now=([^&]+)/)[1]);
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  key(h, "Enter");
+  await settle();
+  assert.equal(h.roots.searchoverlay.hidden, true, "the jump left Find");
+  t += 30000;
+  h.feature.open();
+  await settle();
+  const last = h.requests[h.requests.length - 1];
+  assert.equal(nowOf(last), "2026-12-02T19:44:48.000Z", "the reopened visit is the same visit: its snapshot stands");
 });
