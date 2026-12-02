@@ -413,7 +413,7 @@ export function findChooserHTML(ch, opts = {}) {
    A window that failed says so and offers no Open. */
 function windowHTML(win, match, e) {
   if (win.error) return `<p class="findpreviewturn findpreviewerror" role="status">${e(win.error)}</p>`;
-  const turns = win.turns || [];
+  const turns = win.turns;
   const a = win.anchor | 0;
   let out = "";
   for (let i = Math.max(0, a - 1); i <= Math.min(turns.length - 1, a + 1); i++) {
@@ -871,7 +871,7 @@ export function createSearchFeature(deps){
     pvWin = null;
     pvSeq++;
     if (pvAbort){ pvAbort.abort(); pvAbort = null; }
-    if (!key || !fetchFn || !AbortCtrl) return;
+    if (!key) return;
     const seq = pvSeq;
     const ctl = new AbortCtrl();
     pvAbort = ctl;
@@ -896,7 +896,7 @@ export function createSearchFeature(deps){
     const row = fnav.zone === nav.ZONE_PREVIEW ? flat[fnav.selected] : null;
     el.hidden = !row;
     if (row) loadPreview(row);
-    el.innerHTML = row ? findPreviewHTML(row, { esc, win: pvKey && pvKey === row.id ? pvWin : null }) : "";
+    el.innerHTML = row ? findPreviewHTML(row, { esc, win: pvKey === row.id ? pvWin : null }) : "";
   }
 
   /* renderAll paints the state: the zone on the panel, the token strip, the chooser,
@@ -1176,7 +1176,7 @@ export function createSearchFeature(deps){
     if (searchAbort){ try { searchAbort.abort(); } catch {} searchAbort = null; }
     searchReturnFocus = null;
     pvSeq++;
-    if (pvAbort){ try { pvAbort.abort(); } catch {} pvAbort = null; }
+    if (pvAbort){ pvAbort.abort(); pvAbort = null; }
   }
 
   return {
