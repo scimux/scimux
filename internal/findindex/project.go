@@ -229,3 +229,21 @@ func bookmarkOwner(bm Bookmark, chats []chat) ChatRef {
 	}
 	return ChatRef{}
 }
+
+// Frontier is the resume point of one log's projection. (G3 red stub: only
+// the offset exists yet.)
+type Frontier struct {
+	Offset int64
+}
+
+// Pass is the result of projecting one log from a frontier. (G3 red stub.)
+type Pass struct {
+	Items     []Item   // items to upsert by ID, in log order
+	Next      Frontier // resume point for the next append
+	BytesRead int64    // bytes read from the log by this pass
+}
+
+// ProjectFrom projects one log from a frontier. (G3 red stub.)
+func ProjectFrom(src ChatSource, from Frontier, marks []Bookmark) (Pass, error) {
+	return Pass{}, nil
+}
