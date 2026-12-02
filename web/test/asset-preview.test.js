@@ -144,3 +144,22 @@ test("preview default no-op revoker safely handles an owned URL", () => {
   preview.close();
   preview.destroy();
 });
+
+/* ---------- G7: the inline file preview of the Find pane (no overlay) ---------- */
+
+import * as ap from "../js/asset-preview.js";
+
+test("assetInlineHTML: an image shows its bytes; any other file shows its name and no image", () => {
+  const img = ap.assetInlineHTML({ name: "shot.png", src: "/api/nodes/poller-timeout/assets/a_2", availability: "present" });
+  assert.match(img, /<img class="findthumb" src="\/api\/nodes\/poller-timeout\/assets\/a_2" alt="shot\.png"/);
+  const doc = ap.assetInlineHTML({ name: "plan.md", src: "/api/nodes/poller-timeout/assets/a_1", availability: "present" });
+  assert.doesNotMatch(doc, /<img/);
+  assert.match(doc, /plan\.md/);
+});
+
+test("assetInlineHTML: unavailable bytes say so, show no image and no source; names are escaped", () => {
+  const gone = ap.assetInlineHTML({ name: "<b>x</b>.png", src: "/api/nodes/n/assets/a", availability: "archived" });
+  assert.doesNotMatch(gone, /<img/);
+  assert.match(gone, /not available/);
+  assert.match(gone, /&lt;b&gt;x&lt;\/b&gt;/);
+});

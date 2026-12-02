@@ -27,6 +27,7 @@ import {
   createSearchFeature,
 } from "../js/search.js";
 import { esc } from "../js/format.js";
+import * as find from "../js/search.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const searchSrc = readFileSync(join(__dirname, "../js/search.js"), "utf8");
@@ -389,6 +390,9 @@ function makeRoots(){
   const searchclose = el("button", { id: "searchclose" });
   const searchfeed = el("div", { id: "searchfeed" });
   const searchbtn = el("button", { id: "searchbtn" });
+  const searchtokens = el("div", { id: "searchtokens" });
+  const searchchooser = el("div", { id: "searchchooser" });
+  const searchpreview = el("div", { id: "searchpreview" });
   searchoverlay.appendChild(searchscrim);
   searchoverlay.appendChild(searchpanel);
   searchoverlay.appendChild(searchinput);
@@ -412,7 +416,8 @@ function makeRoots(){
   };
 
   return {
-    roots: { searchoverlay, searchscrim, searchpanel, searchinput, searchclose, searchfeed, searchbtn },
+    roots: { searchoverlay, searchscrim, searchpanel, searchinput, searchclose, searchfeed, searchbtn,
+      searchtokens, searchchooser, searchpreview },
     document: documentRef,
   };
 }
@@ -925,4 +930,445 @@ test("golden find answer renders through searchFeedHTML: groups and hits as the 
   assert.ok(wantHits > 0);
   assert.equal((html.match(/class="searchgroup"/g) || []).length, golden.groups.length);
   assert.equal((html.match(/class="searchhit"/g) || []).length, wantHits);
+});
+
+/* ---------- Find answers (G7): the grouped answer, rows, tokens, preview ---------- */
+
+const FA_ICONS = JSON.parse(readFileSync(join(__dirname, "testdata/find-icons.json"), "utf8"));
+
+/* A synthetic find answer: people Ada and Ben, chats "poller timeout" and
+   "harbor sync", fixed ids, UTC stamps. */
+function findAnswerFixture(extra = {}){
+  return {
+    status: "ok", generation: 4, zone: "UTC", zone_invalid: false,
+    tokens: [], corrections: [], total: 3, partial: false, next: "",
+    sections: [
+      { name: "this_chat", total: 2, more: 1, next: "4.this_chat.3.abc", rows: [
+        { kind: "message", id: "message|aaaa|0|2", field: "text", time: "2026-11-01T08:00:00Z",
+          excerpt: { before: "Ada: retry the ", match: "poller", after: " now" },
+          chat: { kind: "live", node: "poller-timeout", uid: "aaaaaaaaaaaaaaaa", title: "poller timeout", archived: false },
+          address: { segment: 0, record: 2 }, bookmarked: false },
+        { kind: "file", id: "file|aaaa|0|4", field: "filename", time: "2026-11-01T08:05:00Z",
+          excerpt: { before: "", match: "plan.md", after: "" },
+          chat: { kind: "live", node: "poller-timeout", uid: "aaaaaaaaaaaaaaaa", title: "poller timeout", archived: false },
+          address: { segment: 0, record: 4 }, file: { asset_id: "a_1", version: 1, availability: "present" }, bookmarked: false },
+      ] },
+      { name: "other_chats", total: 1, more: 0, next: "", rows: [
+        { kind: "bookmark", id: "bookmark|x", field: "text", time: "2026-10-30T09:00:00Z",
+          excerpt: { before: "Ben: ", match: "poller", after: " stall" },
+          chat: { kind: "archived", title: "harbor sync", archived: true },
+          address: { segment: 0, record: 3, source_uid: "bbbbbbbbbbbbbbbb" }, bookmarked: true },
+      ] },
+    ],
+    rows: [],
+    ...extra,
+  };
+}
+
+test("findIconSVG: each category's Font Awesome Free glyph, verbatim, hidden from assistive tech", () => {
+  for (const [cat, name] of [["files", "file"], ["chats", "rectangle-list"], ["messages", "comments"],
+    ["bookmarks", "bookmark"], ["notes", "file-lines"]]) {
+    const svg = find.findIconSVG(cat);
+    const g = FA_ICONS[name === "bookmark" ? "solid_bookmark" : "regular_" + name];
+    assert.match(svg, /^<svg /);
+    assert.match(svg, /aria-hidden="true"/);
+    assert.match(svg, new RegExp(`data-icon="${name}"`));
+    assert.ok(svg.includes(`viewBox="${g[0]}"`), `${cat} viewBox`);
+    assert.ok(svg.includes(`d="${g[1]}"`), `${cat} path data is the FA Free path verbatim`);
+  }
+  assert.equal(find.findIconSVG("unknown"), "");
+  assert.equal(find.findIconSVG(""), "");
+});
+
+test("findRowHTML: evidence label, escaped excerpt, owning chat, archived and bookmarked marks", () => {
+  const [msg, file] = findAnswerFixture().sections[0].rows;
+  const html = find.findRowHTML(msg, { index: 0, selected: true });
+  assert.match(html, /role="option"/);
+  assert.match(html, /aria-selected="true"/);
+  assert.match(html, /data-row="0"/);
+  assert.match(html, /Message/, "the evidence label names the field");
+  assert.match(html, /<mark>poller<\/mark>/);
+  assert.match(html, /poller timeout/);
+  const hostile = { ...msg, excerpt: { before: "<img src=x onerror=alert(1)>", match: "poller", after: "" } };
+  const safe = find.findRowHTML(hostile, { index: 1 });
+  assert.doesNotMatch(safe, /<img src=x/, "history text is escaped, never markup");
+  assert.match(safe, /&lt;img src=x/);
+  const fileHTML = find.findRowHTML(file, { index: 2 });
+  assert.match(fileHTML, /File name/);
+  assert.match(fileHTML, /class="findrowdl"/, "a present file carries its own download control");
+  const bm = find.findRowHTML(findAnswerFixture().sections[1].rows[0], { index: 3 });
+  assert.match(bm, /Archived/);
+  assert.match(bm, /Bookmarked/);
+  assert.match(bm, /harbor sync/);
+});
+
+test("findRowHTML: an unavailable file says so and offers no download", () => {
+  const row = { kind: "file", id: "file|z", field: "filename", time: "2026-11-01T08:05:00Z",
+    excerpt: { before: "", match: "old.md", after: "" },
+    chat: { kind: "archived", title: "harbor sync", archived: true },
+    address: { segment: 0, record: 9 }, file: { asset_id: "a_9", version: 1, availability: "archived" } };
+  const html = find.findRowHTML(row, { index: 0 });
+  assert.match(html, /Unavailable/);
+  assert.doesNotMatch(html, /findrowdl/);
+  const missing = find.findRowHTML({ ...row, file: { asset_id: "a_9", version: 1, availability: "missing" } }, { index: 0 });
+  assert.match(missing, /Missing/);
+});
+
+test("findRowHTML: compact layout gets an inline thumbnail for image names, same renderer", () => {
+  const img = { kind: "file", id: "file|i", field: "filename", time: "2026-11-01T08:05:00Z",
+    excerpt: { before: "", match: "shot.PNG", after: "" },
+    chat: { kind: "live", node: "poller-timeout", uid: "aaaaaaaaaaaaaaaa", title: "poller timeout", archived: false },
+    address: { segment: 0, record: 6 }, file: { asset_id: "a_2", version: 1, availability: "present" } };
+  const wide = find.findRowHTML(img, { index: 0 });
+  const compact = find.findRowHTML(img, { index: 0, compact: true });
+  assert.doesNotMatch(wide, /findthumb/);
+  assert.match(compact, /<img class="findthumb"/);
+  assert.match(compact, /src="\/api\/nodes\/poller-timeout\/assets\/a_2"/);
+});
+
+test("findSectionsHTML: This chat and Other chats with counts and more; browse shows no more", () => {
+  const ans = findAnswerFixture();
+  const html = find.findSectionsHTML(find.normalizeFindAnswer(ans), { index: 0 });
+  assert.match(html, /This chat/);
+  assert.match(html, /Other chats/);
+  assert.ok(html.indexOf("This chat") < html.indexOf("Other chats"));
+  assert.match(html, /\(2\)/);
+  assert.match(html, /class="findmore"[^>]*data-section="this_chat"/, "more is offered for typed text");
+  const browse = find.findSectionsHTML(find.normalizeFindAnswer(ans), { index: 0, browse: true });
+  assert.doesNotMatch(browse, /findmore/, "a bare list has no more control (U-4)");
+});
+
+test("findSectionsHTML: indexing, ambiguous, unknown and no-current-chat each say what is wrong", () => {
+  const indexing = find.findSectionsHTML(find.normalizeFindAnswer({ status: "indexing", rows: [], sections: [] }), {});
+  assert.match(indexing, /Indexing/);
+  const amb = find.normalizeFindAnswer({ status: "ambiguous_chat", candidates: [
+    { key: "aaaaaaaaaaaaaaaa", title: "poller timeout", time: "2026-11-01T08:00:00Z", archived: false },
+    { key: "bbbbbbbbbbbbbbbb", title: "poller timeout", time: "2026-10-01T08:00:00Z", archived: true },
+  ], rows: [], sections: [] });
+  const ambHTML = find.findSectionsHTML(amb, {});
+  assert.match(ambHTML, /More than one chat/);
+  assert.match(ambHTML, /class="findcand"[^>]*data-key="aaaaaaaaaaaaaaaa"/);
+  assert.match(ambHTML, /Archived/);
+  assert.match(find.findSectionsHTML(find.normalizeFindAnswer({ status: "unknown_chat", rows: [], sections: [] }), {}), /No chat matches/);
+  assert.match(find.findSectionsHTML(find.normalizeFindAnswer({ status: "no_current_chat", rows: [], sections: [] }), {}), /No current chat/);
+  assert.match(find.findSectionsHTML(find.normalizeFindAnswer({ status: "invalid", rows: [], sections: [] }), {}), /out of date/);
+  assert.match(find.findSectionsHTML(find.normalizeFindAnswer({ status: "ok", rows: [], sections: [] }), {}), /No matches/);
+});
+
+test("findSectionsHTML: partial says results are not all shown; the legacy groups stay a separate renderer", () => {
+  const partial = find.findSectionsHTML(find.normalizeFindAnswer({ ...findAnswerFixture(), partial: true }), {});
+  assert.match(partial, /not all shown/);
+  assert.equal(find.normalizeFindAnswer(null), null, "no find object means the legacy path");
+});
+
+test("findTokensHTML: each token is a removable chip; an invalid token carries its status", () => {
+  const toks = [
+    { key: "in", value: "here", start: 0, end: 7, status: "ok" },
+    { key: "from", value: "nope", start: 8, end: 17, status: "invalid", code: "invalid_date" },
+  ];
+  const html = find.findTokensHTML(toks, { zone: "UTC" });
+  assert.match(html, /data-start="0"/);
+  assert.match(html, /data-status="invalid"/);
+  assert.match(html, /aria-label="Remove in filter"/);
+  assert.match(html, /nope/);
+});
+
+test("findTokensHTML: a resolved interval is labelled from the server's instant", () => {
+  const toks = [{ key: "from", value: "2026-11-01", start: 0, end: 15, status: "ok",
+    resolved: { time: "2026-11-01T00:00:00Z", precision: "day" } }];
+  const html = find.findTokensHTML(toks, { zone: "UTC", locale: "en-GB" });
+  assert.match(html, /1 Nov 2026/);
+});
+
+test("findChooserHTML: options are a listbox; the chosen one is selected", () => {
+  const html = find.findChooserHTML({ key: "in", at: 3, index: 1, values: [
+    { value: "here", label: "This chat" }, { value: "poller timeout", label: "poller timeout" } ] });
+  assert.match(html, /role="listbox"/);
+  assert.match(html, /data-value="poller timeout"[^>]*aria-selected="true"/);
+  assert.match(html, /This chat/);
+});
+
+test("findPreviewHTML: a message shows its turn excerpt; a file offers Download as the primary action", () => {
+  const ans = findAnswerFixture();
+  const msg = find.findPreviewHTML(ans.sections[0].rows[0], {});
+  assert.match(msg, /<mark>poller<\/mark>/);
+  assert.match(msg, /poller timeout/);
+  const file = find.findPreviewHTML(ans.sections[0].rows[1], {});
+  assert.match(file, /class="findprimary"[^>]*data-action="download"/);
+  const gone = find.findPreviewHTML({ ...ans.sections[0].rows[1], file: { asset_id: "a_1", version: 1, availability: "missing" } }, {});
+  assert.doesNotMatch(gone, /data-action="download"/);
+  assert.match(gone, /not available/);
+  const chat = find.findPreviewHTML({ kind: "chat", id: "chat|x", field: "title", time: "2026-11-01T08:00:00Z",
+    excerpt: { before: "", match: "poller timeout", after: "" }, chat: { title: "poller timeout", archived: false },
+    address: {} }, {});
+  assert.match(chat, /Created/);
+});
+
+test("findTarget: what Enter opens, per kind", () => {
+  const ans = findAnswerFixture();
+  assert.deepEqual(find.findTarget(ans.sections[0].rows[0]),
+    { kind: "message", node: "poller-timeout", uid: "aaaaaaaaaaaaaaaa", segment: 0, record: 2, time: "2026-11-01T08:00:00Z", noteId: "", sectionId: "", assetId: "", availability: "" });
+  assert.equal(find.findTarget(ans.sections[1].rows[0]).kind, "bookmark");
+  assert.equal(find.findTarget(ans.sections[1].rows[0]).sourceUid, "bbbbbbbbbbbbbbbb");
+  assert.equal(find.findTarget(ans.sections[0].rows[1]).assetId, "a_1");
+});
+
+test("tokens and legacy groups: the answer's own statuses win over the local lexer (G6-2)", () => {
+  const local = [{ key: "from", value: "2026-03-29T02:30", start: 0, end: 20, status: "ok" }];
+  const merged = find.mergeFindTokens(local, [{ key: "from", value: "2026-03-29T02:30", start: 0, end: 20, status: "invalid", code: "ambiguous_precision" }]);
+  assert.equal(merged[0].status, "invalid");
+  assert.equal(merged[0].code, "ambiguous_precision");
+  assert.equal(find.mergeFindTokens(local, null), local, "no answer yet: the local statuses stand");
+});
+
+test("a server correction and a local correction are shown distinct from zero results", () => {
+  const html = find.findSectionsHTML(find.normalizeFindAnswer({ ...findAnswerFixture(), status: "ok", sections: [], rows: [],
+    corrections: [{ code: "reversed_range", start: 0, end: 9 }] }), {});
+  assert.match(html, /Check the filter/);
+  assert.doesNotMatch(html, /No matches/, "a correction is not a zero-result answer");
+});
+
+/* ---------- Find flow (G7): keys, zones, jump, download, tokens, storage ---------- */
+
+function findFlow(overrides = {}){
+  const jumps = [], downloads = [], origins = [];
+  const writes = [];
+  const storage = {
+    _map: new Map(),
+    getItem(k){ return this._map.has(k) ? this._map.get(k) : null; },
+    setItem(k, v){ writes.push(k); this._map.set(k, String(v)); },
+    removeItem(k){ this._map.delete(k); },
+  };
+  const requests = [];
+  const answers = overrides.answers || [findAnswerFixture()];
+  let turn = 0;
+  const fetchFn = async (url) => {
+    requests.push(url);
+    const body = answers[Math.min(turn++, answers.length - 1)];
+    return { ok: true, json: async () => body };
+  };
+  const h = createFeature({
+    storage,
+    fetch: fetchFn,
+    extraDeps: {
+      origin: overrides.origin || (() => ({ uid: "aaaaaaaaaaaaaaaa", node: "poller-timeout" })),
+      wide: () => overrides.wide ?? true,
+      zone: "UTC",
+      onJump: t => jumps.push(t),
+      download: t => downloads.push(t),
+      chats: () => [{ title: "poller timeout", uid: "aaaaaaaaaaaaaaaa", node: "poller-timeout" },
+        { title: "harbor sync", uid: "bbbbbbbbbbbbbbbb", node: "" }],
+    },
+  });
+  h.feature.bind();
+  h.feature.open();
+  return { ...h, jumps, downloads, origins, writes, requests, storage };
+}
+
+function key(h, k, extra = {}){
+  h.roots.searchoverlay.dispatch("keydown", { key: k, preventDefault(){}, stopPropagation(){}, ...extra });
+}
+
+async function typeQuery(h, q){
+  h.roots.searchinput.value = q;
+  h.roots.searchinput.dispatch("input", { target: h.roots.searchinput });
+  h.flush(SEARCH_DEBOUNCE_MS);
+  await settle();
+}
+
+test("the first find query carries the frozen origin: uid when headed, else the bare node id", async () => {
+  const h = findFlow();
+  await typeQuery(h, "widget");
+  assert.match(h.requests[0], /origin=aaaaaaaaaaaaaaaa/);
+  const bare = findFlow({ origin: () => ({ uid: "", node: "gamma" }) });
+  await typeQuery(bare, "widget");
+  assert.match(bare.requests[0], /origin=gamma/);
+  const none = findFlow({ origin: () => ({ uid: "", node: "" }) });
+  await typeQuery(none, "widget");
+  assert.doesNotMatch(none.requests[0], /origin=/);
+});
+
+test("a bare category key lists at once, without the idle wait", async () => {
+  const h = findFlow();
+  h.roots.searchinput.value = "chats:";
+  h.roots.searchinput.dispatch("input", { target: h.roots.searchinput });
+  await settle();
+  assert.equal(h.requests.length, 1, "no timer was flushed, yet the list is requested");
+  assert.match(h.requests[0], /q=chats%3A/);
+});
+
+test("typed text waits 180 ms, then renders This chat before Other chats with a listbox", async () => {
+  const h = findFlow();
+  h.roots.searchinput.value = "poller";
+  h.roots.searchinput.dispatch("input", { target: h.roots.searchinput });
+  await settle();
+  assert.equal(h.requests.length, 0, "no request before the debounce");
+  h.flush(SEARCH_DEBOUNCE_MS);
+  await settle();
+  const feed = h.roots.searchfeed.innerHTML;
+  assert.match(feed, /role="listbox"/);
+  assert.ok(feed.indexOf("This chat") < feed.indexOf("Other chats"));
+  assert.match(feed, /data-row="0"/);
+});
+
+test("↓ enters the list on the first row; ↑ on the first row returns to the field", async () => {
+  const h = findFlow();
+  await typeQuery(h, "poller");
+  assert.equal(h.roots.searchpanel.dataset.zone, "field");
+  key(h, "ArrowDown");
+  assert.equal(h.roots.searchpanel.dataset.zone, "list");
+  assert.match(h.roots.searchfeed.innerHTML, /data-row="0"[^>]*aria-selected="true"/);
+  key(h, "ArrowUp");
+  assert.equal(h.roots.searchpanel.dataset.zone, "field");
+});
+
+test("Enter on a result jumps to its target, closes Find and records the query", async () => {
+  const h = findFlow();
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  key(h, "Enter");
+  assert.equal(h.jumps.length, 1);
+  assert.equal(h.jumps[0].kind, "message");
+  assert.equal(h.jumps[0].node, "poller-timeout");
+  assert.equal(h.roots.searchoverlay.hidden, true);
+  assert.deepEqual(h.storage._map.get(RECENTS_KEY), JSON.stringify(["poller"]));
+});
+
+test("→ opens the preview on a wide layout and ← returns to the same row", async () => {
+  const h = findFlow();
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  key(h, "ArrowDown");
+  key(h, "ArrowRight");
+  assert.equal(h.roots.searchpanel.dataset.zone, "preview");
+  assert.match(h.roots.searchpreview.innerHTML, /<mark>poller<\/mark>/);
+  key(h, "ArrowLeft");
+  assert.equal(h.roots.searchpanel.dataset.zone, "list");
+  assert.match(h.roots.searchfeed.innerHTML, /data-row="1"[^>]*aria-selected="true"/);
+});
+
+test("on a compact layout → opens no preview pane", async () => {
+  const h = findFlow({ wide: false });
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  key(h, "ArrowRight");
+  assert.equal(h.roots.searchpanel.dataset.zone, "list");
+  assert.equal(h.roots.searchpreview.innerHTML, "");
+});
+
+test("in the preview, Enter on a file downloads it and Find stays open", async () => {
+  const h = findFlow();
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  key(h, "ArrowDown");
+  key(h, "ArrowRight");
+  key(h, "Enter");
+  assert.equal(h.downloads.length, 1);
+  assert.equal(h.downloads[0].assetId, "a_1");
+  assert.equal(h.roots.searchoverlay.hidden, false);
+  assert.equal(h.jumps.length, 0);
+});
+
+test("a file row's own Download control downloads without opening the preview", async () => {
+  const h = findFlow({ wide: false });
+  await typeQuery(h, "poller");
+  h.roots.searchfeed.dispatch("click", { target: { closest: sel => sel === "[data-download]" ? { dataset: { download: "1" } } : null } });
+  assert.equal(h.downloads.length, 1);
+  assert.equal(h.roots.searchoverlay.hidden, false);
+});
+
+test("typing from the list returns to the field and appends the character exactly once", async () => {
+  const h = findFlow();
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  key(h, "x", { key: "x" });
+  assert.equal(h.roots.searchpanel.dataset.zone, "field");
+  assert.equal(h.roots.searchinput.value, "pollerx");
+});
+
+test("Esc closes Find from the list and from the preview", async () => {
+  const h = findFlow();
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  key(h, "Escape");
+  assert.equal(h.roots.searchoverlay.hidden, true);
+  const g = findFlow();
+  await typeQuery(g, "poller");
+  key(g, "ArrowDown");
+  key(g, "ArrowRight");
+  key(g, "Escape");
+  assert.equal(g.roots.searchoverlay.hidden, true);
+});
+
+test("removing a token keeps the others and asks again", async () => {
+  const h = findFlow({ answers: [findAnswerFixture({ tokens: [
+    { key: "in", value: "here", start: 7, end: 14, status: "ok" },
+    { key: "from", value: "2026-11-01", start: 15, end: 30, status: "ok" }] })] });
+  await typeQuery(h, "widget in:here from:2026-11-01");
+  h.roots.searchtokens.dispatch("click", { target: { closest: sel => sel === "[data-remove]" ? { dataset: { remove: "in" } } : null } });
+  assert.equal(h.roots.searchinput.value, "widget from:2026-11-01");
+  assert.equal(h.requests.length, 2);
+});
+
+test("the chooser opens on in: and a tap commits the token in place", async () => {
+  const h = findFlow();
+  h.roots.searchinput.value = "poller in:";
+  h.roots.searchinput.dispatch("input", { target: h.roots.searchinput });
+  await settle();
+  assert.match(h.roots.searchchooser.innerHTML, /role="listbox"/);
+  h.roots.searchchooser.dispatch("click", { target: { closest: sel => sel === "[data-value]" ? { dataset: { value: "here" } } : null } });
+  assert.equal(h.roots.searchinput.value, "poller in:here");
+  assert.equal(h.roots.searchchooser.innerHTML, "");
+});
+
+test("the server's token statuses win once the answer arrives", async () => {
+  const h = findFlow({ answers: [findAnswerFixture({ tokens: [
+    { key: "from", value: "2026-03-29T02:30", start: 0, end: 20, status: "invalid", code: "ambiguous_precision" }] })] });
+  await typeQuery(h, "from:2026-03-29T02:30");
+  assert.match(h.roots.searchtokens.innerHTML, /data-status="invalid"/);
+});
+
+test("an indexing answer says so and still shows its cold rows", async () => {
+  const h = findFlow({ answers: [{ status: "indexing", rows: findAnswerFixture().sections[0].rows, sections: [], total: 2 }] });
+  await typeQuery(h, "poller");
+  assert.match(h.roots.searchfeed.innerHTML, /Indexing/);
+  assert.match(h.roots.searchfeed.innerHTML, /data-row="0"/);
+});
+
+test("an ambiguous chat offers its candidates; a tap opens the chosen chat", async () => {
+  const h = findFlow({ answers: [{ status: "ambiguous_chat", rows: [], sections: [], candidates: [
+    { key: "aaaaaaaaaaaaaaaa", title: "poller timeout", time: "2026-11-01T08:00:00Z", archived: false },
+    { key: "bbbbbbbbbbbbbbbb", title: "poller timeout", time: "2026-10-01T08:00:00Z", archived: true }] }] });
+  await typeQuery(h, "in:\"poller timeout\" retry");
+  assert.match(h.roots.searchfeed.innerHTML, /More than one chat/);
+  h.roots.searchfeed.dispatch("click", { target: { closest: sel => sel === "[data-key]" ? { dataset: { key: "bbbbbbbbbbbbbbbb" } } : null } });
+  assert.equal(h.jumps.length, 1);
+  assert.equal(h.jumps[0].kind, "chat");
+  assert.equal(h.jumps[0].uid, "bbbbbbbbbbbbbbbb");
+});
+
+test("results_changed restarts the same query at the top", async () => {
+  const h = findFlow({ answers: [{ status: "results_changed" }, findAnswerFixture()] });
+  await typeQuery(h, "poller");
+  assert.equal(h.requests.length, 2, "the same query is asked again");
+  assert.match(h.requests[1], /q=poller/);
+  assert.match(h.roots.searchfeed.innerHTML, /This chat/);
+});
+
+test("R-cache: over a whole session only the recents key is ever written to storage", async () => {
+  const h = findFlow();
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  key(h, "Enter");
+  const h2 = findFlow();
+  await typeQuery(h2, "widget");
+  assert.deepEqual([...new Set(h.writes)], [RECENTS_KEY]);
+});
+
+test("an answer without find (an older server) renders groups through the legacy renderer", async () => {
+  const h = findFlow({ answers: [{ query: "widget", groups: [{ kind: "live", id: "alpha", title: "Alpha", hits: [
+    { role: "user", segment: 0, record: 1, time: "2026-07-14T01:00:00Z", before: "", match: "widget", after: "" }] }], partial: false }] });
+  await typeQuery(h, "widget");
+  assert.match(h.roots.searchfeed.innerHTML, /searchgroup/);
+  assert.doesNotMatch(h.roots.searchfeed.innerHTML, /This chat/);
 });

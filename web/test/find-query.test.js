@@ -422,3 +422,32 @@ test("the lexer runs with storage and the network made to throw", () => {
     globalThis.fetch = saved.fetch;
   }
 });
+
+/* ---------- G7: the category icon key, the chooser replacement, correction text ---------- */
+
+import * as fq from "../js/find-query.js";
+
+test("categoryOf: the one kind filter a field shows an icon for (bare or with terms)", () => {
+  assert.equal(fq.categoryOf("files:"), "file");
+  assert.equal(fq.categoryOf("chats: retry"), "chat");
+  assert.equal(fq.categoryOf("type:note"), "note");
+  assert.equal(fq.categoryOf("bookmarks:"), "bookmark");
+  assert.equal(fq.categoryOf("messages: retry"), "message");
+  assert.equal(fq.categoryOf("retry"), "", "no kind filter: no category icon");
+  assert.equal(fq.categoryOf("type:file type:chat"), "", "two kinds: no single category");
+  assert.equal(fq.categoryOf(""), "");
+});
+
+test("chooserReplace: the partial key at the caret becomes the chosen token, the rest kept", () => {
+  assert.equal(fq.chooserReplace("poller in:", 11, "in", "here"), "poller in:here");
+  assert.equal(fq.chooserReplace("poller in:her tail", 11, "in", "here"), "poller in:here tail");
+  assert.equal(fq.chooserReplace("in:", 3, "in", "poller timeout"), 'in:"poller timeout"');
+  assert.equal(fq.chooserReplace("poller", 6, "in", "here"), "poller in:here", "no partial key: appended");
+});
+
+test("correctionText: each correction code has a plain sentence; an unknown code is still said", () => {
+  assert.match(fq.correctionText(fq.CODES.reversedRange), /ends before it starts/);
+  assert.match(fq.correctionText(fq.CODES.invalidDate), /not a date/);
+  assert.match(fq.correctionText(fq.CODES.duplicateBound), /already set/);
+  assert.match(fq.correctionText("something_new"), /Check the filter/);
+});

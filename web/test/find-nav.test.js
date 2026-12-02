@@ -516,3 +516,28 @@ test("the state machine runs with storage and the network made to throw", () => 
 test("the page size bound is a small, fixed number of rows", () => {
   assert.equal(PREFETCH, 5);
 });
+
+/* ---------- G7: the list rows follow the answer; a page reply settles ---------- */
+
+import * as fn from "../js/find-nav.js";
+
+test("reRows keeps the selection (clamped) and makes no effects", () => {
+  let s = fn.createNav({ wide: true });
+  s = { ...s, rows: [{ kind: "message" }, { kind: "chat" }, { kind: "note" }], selected: 2 };
+  const kept = fn.reRows(s, ["file", "chat"]);
+  assert.deepEqual(kept.state.rows, [{ kind: "file" }, { kind: "chat" }]);
+  assert.equal(kept.state.selected, 1, "the selection is clamped to the new list");
+  assert.deepEqual(kept.effects, []);
+  assert.equal(fn.reRows(s, []).state.selected, 0);
+});
+
+test("settle: a page reply clears the outstanding request; a superseded one is stale", () => {
+  const s = { ...fn.createNav(), pending: 7, paging: true };
+  const ok = fn.settle(s, 7);
+  assert.equal(ok.stale, false);
+  assert.equal(ok.state.pending, 0);
+  assert.equal(ok.state.paging, false);
+  const old = fn.settle(s, 6);
+  assert.equal(old.stale, true);
+  assert.equal(old.state.pending, 7, "a stale reply leaves the outstanding request alone");
+});
