@@ -398,6 +398,7 @@ function makeRoots(){
   const searchtokens = el("div", { id: "searchtokens" });
   const searchchooser = el("div", { id: "searchchooser" });
   const searchpreview = el("div", { id: "searchpreview" });
+  const searchghost = el("span", { id: "searchghost" });
   searchoverlay.appendChild(searchscrim);
   searchoverlay.appendChild(searchpanel);
   searchoverlay.appendChild(searchinput);
@@ -422,7 +423,7 @@ function makeRoots(){
 
   return {
     roots: { searchoverlay, searchscrim, searchpanel, searchinput, searchclose, searchfeed, searchbtn,
-      searchtokens, searchchooser, searchpreview },
+      searchtokens, searchchooser, searchpreview, searchghost },
     document: documentRef,
   };
 }
@@ -3433,4 +3434,103 @@ test("G10F3-U8 Enter on a note row asks for the note's section, and Enter in the
   await settle();
   key(g, "Enter");
   assert.equal(g.focusJumps.at(-1).plan, "composer", "the preview's jump is a keyboard jump too");
+});
+
+/* ---------- G10F3-U10: the ghost and its keys in Find ---------- */
+function ghostOf(h){
+  const m = /class="findghosttail">([^<]*)</.exec(h.roots.searchghost.innerHTML || "");
+  return m ? m[1] : "";
+}
+function typeRaw(h, text, caret){
+  h.roots.searchinput.value = text;
+  /* a real input puts its caret at the end of new text unless told otherwise */
+  h.roots.searchinput.selectionStart = caret === undefined ? text.length : caret;
+  h.roots.searchinput.dispatch("input", { target: h.roots.searchinput });
+}
+function keyWith(h, k){
+  let prevented = false;
+  key(h, k, { preventDefault(){ prevented = true; } });
+  return prevented;
+}
+
+test("G10F3-U10 the first letter at the start of the field shows its key as ghost text after the typed text", () => {
+  const h = findFlow();
+  typeRaw(h, "f");
+  assert.match(h.roots.searchghost.innerHTML, /class="findghosttyped">f</);
+  assert.equal(ghostOf(h), "iles:");
+  typeRaw(h, "f ");
+  assert.equal(ghostOf(h), "", "after a space there is no word left to complete");
+  typeRaw(h, "poller");
+  assert.equal(ghostOf(h), "", "a word no key starts is not completed");
+});
+
+test("G10F3-U10 Tab and → at the end accept the ghost: the key appears as typed, and its bare list runs", async () => {
+  const h = findFlow();
+  typeRaw(h, "f");
+  assert.equal(keyWith(h, "Tab"), true, "Tab is taken by the ghost");
+  assert.equal(h.roots.searchinput.value, "files:");
+  h.flush(0);
+  await settle();
+  assert.ok(h.requests.some((u) => /q=files%3A/.test(u)), "the bare key lists at once, as if typed");
+  typeRaw(h, "n");
+  assert.equal(keyWith(h, "ArrowRight"), true, "→ at the end takes the ghost");
+  assert.equal(h.roots.searchinput.value, "notes:");
+});
+
+test("G10F3-U10 → away from the end moves the caret and takes no ghost; Tab with no ghost keeps its normal role", () => {
+  const h = findFlow();
+  typeRaw(h, "f", 0);
+  assert.equal(ghostOf(h), "", "a caret away from the end shows no ghost");
+  assert.equal(keyWith(h, "ArrowRight"), false, "→ is left to the caret");
+  typeRaw(h, "poller");
+  assert.equal(keyWith(h, "Tab"), false, "no suggestion: Tab keeps its role");
+});
+
+test("G10F3-U10 Tab takes the chooser's highlighted option before the ghost", () => {
+  const h = findFlow();
+  typeRaw(h, "type:");
+  const opts = fq.chooserOptions("type", { filter: "", hasOrigin: true, chats: [] });
+  assert.equal(h.roots.searchchooser.innerHTML !== "", true, "the chooser is open");
+  assert.equal(keyWith(h, "Tab"), true);
+  assert.match(h.roots.searchtokens.innerHTML, new RegExp(opts[0].value), "the highlighted option becomes a chip (G7-2)");
+  assert.equal(h.roots.searchinput.value, "", "the typed key leaves the field with the chip");
+  assert.equal(h.roots.searchchooser.innerHTML, "", "and the chooser closes");
+});
+
+test("G10F3-U10 a tap on the ghost accepts it (touch)", () => {
+  const h = findFlow();
+  typeRaw(h, "c");
+  h.roots.searchghost.dispatch("click", { target: h.roots.searchghost });
+  assert.equal(h.roots.searchinput.value, "chats:");
+});
+
+test("G10F3-U10 no ghost during IME composition, and none when the text leaves the key", () => {
+  const h = findFlow();
+  h.roots.searchinput.dispatch("compositionstart", { data: "" });
+  typeRaw(h, "f");
+  assert.equal(ghostOf(h), "", "no ghost while composing");
+  h.roots.searchinput.dispatch("compositionend", { data: "f" });
+  typeRaw(h, "fi");
+  assert.equal(ghostOf(h), "les:", "each letter refines the ghost");
+});
+
+test("G10F3-U10 a page without a ghost element gets one in the field, hidden until a suggestion shows", () => {
+  const h = createFeature({});
+  delete h.roots.searchghost;
+  h.feature.bind();
+  const g = h.roots.searchghost;
+  assert.ok(g, "the ghost element is made");
+  assert.equal(g.id, "searchghost");
+  assert.equal(g.hidden, true, "hidden until there is a suggestion");
+  assert.equal(g.parentNode, h.roots.searchoverlay, "beside the input in the field");
+  h.feature.destroy();
+});
+
+test("G10F3-U10 a page whose field is missing gets no ghost element (nothing to attach it to)", () => {
+  const h = createFeature({});
+  delete h.roots.searchghost;
+  delete h.roots.searchinput;
+  h.feature.bind();
+  assert.equal(h.roots.searchghost, undefined, "no field, no ghost");
+  h.feature.destroy();
 });

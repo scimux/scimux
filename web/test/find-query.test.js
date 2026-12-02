@@ -506,3 +506,13 @@ test("G10F3-U10 never during IME composition", () => {
   assert.equal(fq.keyCompletion("f", { composing: true }), null);
   assert.deepEqual(fq.keyCompletion("f", { composing: false }), { key: "files:", ghost: "iles:" });
 });
+
+test("G10F3-U10 Tab takes the chooser's highlighted option first, then the ghost; → takes the ghost only at the end", () => {
+  assert.equal(fq.completionKeyAction("Tab", { ghost: "iles:", atEnd: true, chooserOpen: true }), "chooser");
+  assert.equal(fq.completionKeyAction("Tab", { ghost: "iles:", atEnd: false, chooserOpen: false }), "ghost");
+  assert.equal(fq.completionKeyAction("Tab", { ghost: "", atEnd: true, chooserOpen: false }), null, "nothing suggested: Tab keeps its role");
+  assert.equal(fq.completionKeyAction("ArrowRight", { ghost: "iles:", atEnd: true, chooserOpen: false }), "ghost");
+  assert.equal(fq.completionKeyAction("ArrowRight", { ghost: "iles:", atEnd: false, chooserOpen: false }), null, "→ mid-text moves the caret");
+  assert.equal(fq.completionKeyAction("ArrowRight", { ghost: "", atEnd: true, chooserOpen: false }), null);
+  assert.equal(fq.completionKeyAction("Enter", { ghost: "iles:", atEnd: true, chooserOpen: true }), null, "Enter is not completion");
+});

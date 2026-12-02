@@ -38,7 +38,7 @@
 import { esc as escDefault, fmtWhen } from "./format.js";
 import {
   lexFind, categoryOf, chooserOptions, chooserRequest, chooserReplace, correctionText, intervalLabel,
-  closeTokens, MAX_INPUT,
+  closeTokens, MAX_INPUT, keyCompletion, completionKeyAction,
 } from "./find-query.js";
 import * as nav from "./find-nav.js";
 import { assetInlineHTML, isImageName, isTextName, fileFormatLabel } from "./asset-preview.js";
@@ -1253,6 +1253,55 @@ export function createSearchFeature(deps){
     if (a) el.scrollTop = nav.anchorScrollTop({ top: a.offsetTop, height: a.offsetHeight, view: el.clientHeight, current: el.scrollTop });
   }
 
+  /* renderGhost shows the ghost text of the key being typed after the caret (U-10): the
+     field's own text, hidden, then the rest of the key, which a tap accepts. Nothing with the
+     caret away from the end, during composition, or outside the field. */
+  function renderGhost(){
+    const g = root("searchghost");
+    if (!g) return;
+    const input = root("searchinput");
+    const text = fieldText();
+    const comp = input && fnav.zone === nav.ZONE_FIELD && caretOf(input) === text.length
+      ? keyCompletion(text, { composing: fnav.composing }) : null;
+    g.innerHTML = comp ? `<span class="findghosttyped">${esc(text)}</span><span class="findghosttail">${esc(comp.ghost)}</span>` : "";
+    g.hidden = !comp;
+  }
+
+  /* acceptGhost completes the key being typed: the field now holds the whole key, as if it had
+     been typed, so a bare key lists at once (U-10). */
+  function acceptGhost(){
+    const input = root("searchinput");
+    const comp = keyCompletion(fieldText());
+    if (!input || !comp) return;
+    input.value = fieldText() + comp.ghost;
+    setCaretEnd(input);
+    pin = null;
+    fieldEdited(caretOf(input), true);
+  }
+
+  /* completionKey takes Tab or → for the suggestion in the field (U-10): Tab takes the chooser's
+     highlighted option while the chooser is open, else the ghost. True when it did. */
+  function completionKey(e){
+    if (fnav.zone !== nav.ZONE_FIELD) return false;
+    const input = root("searchinput");
+    if (!input) return false;
+    const text = fieldText();
+    const comp = keyCompletion(text, { composing: fnav.composing });
+    const act = completionKeyAction(e.key, { ghost: comp ? comp.ghost : "", atEnd: caretOf(input) === text.length,
+      chooserOpen: !!fnav.chooser });
+    if (act === "chooser"){
+      e.preventDefault();
+      commitChoice(fnav.chooser.key, fnav.chooser.values[fnav.chooser.index].value);
+      return true;
+    }
+    if (act === "ghost"){
+      e.preventDefault();
+      acceptGhost();
+      return true;
+    }
+    return false;
+  }
+
   /* renderAll paints the state: the zone on the panel, the token strip, the chooser,
      the result list with its selection and preview mark, and the preview pane. */
   function renderAll(){
@@ -1261,6 +1310,7 @@ export function createSearchFeature(deps){
     if (panel) panel.dataset.zone = fnav.zone;
     renderTokens();
     renderChooser();
+    renderGhost();
     const feed = root("searchfeed");
     if (feed && model){
       const previewed = fnav.zone === nav.ZONE_PREVIEW ? fnav.selected : -1;
@@ -1404,6 +1454,7 @@ export function createSearchFeature(deps){
   }
 
   function onOverlayKeydown(e){
+    if (completionKey(e)) return;
     if (e.key === "Tab"){
       const first = root("searchinput"), last = root("searchclose");
       const cur = activeEl();
@@ -1588,9 +1639,24 @@ export function createSearchFeature(deps){
     }
   }
 
+  /* ensureGhost makes the ghost text's element when the page has none: it sits in the field
+     beside the input, hidden until a suggestion shows (U-10). */
+  function ensureGhost(){
+    if (root("searchghost")) return;
+    const parent = root("searchinput") && root("searchinput").parentNode;
+    if (!parent || !doc || typeof doc.createElement !== "function") return;
+    const g = doc.createElement("span");
+    g.id = "searchghost";
+    g.hidden = true;
+    g.setAttribute("aria-hidden", "true");
+    parent.appendChild(g);
+    roots.searchghost = g;
+  }
+
   function bind(){
     if (bound) return;
     bound = true;
+    ensureGhost();
     on(root("searchbtn"), "click", open);
     on(root("searchclose"), "click", () => close(true));
     on(root("searchscrim"), "click", () => close(true));
@@ -1599,6 +1665,7 @@ export function createSearchFeature(deps){
     on(root("searchinput"), "input", onInput);
     on(root("searchinput"), "compositionstart", onComposition);
     on(root("searchinput"), "compositionend", onComposition);
+    on(root("searchghost"), "click", () => acceptGhost());
     on(root("searchfeed"), "click", onFeedClick);
     on(root("searchfeed"), "scroll", onFeedScroll);
     on(root("searchfeed"), "error", onFeedError, true);

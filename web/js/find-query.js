@@ -490,3 +490,46 @@ const CORRECTION_TEXT = Object.freeze({
 export function correctionText(code) {
   return has(CORRECTION_TEXT, code) ? CORRECTION_TEXT[code] : "Check the filter.";
 }
+
+/* The filter keys in the order their first letters are offered (U-10): where a prefix fits
+   more than one key, the earlier one is the completion (f → files:, but fr → from:). */
+export const COMPLETION_KEYS = Object.freeze(["files:", "from:", "chats:", "messages:", "notes:",
+  "bookmarks:", "type:", "kind:", "in:", "until:"]);
+
+/* keyCompletion is the ghost text of the word the field ends with (U-10): the first key that
+   starts with that word, case-insensitively, for a word at the start of the text or after
+   whitespace. Nothing while the word holds a colon or a quote, inside an open double quote,
+   or during IME composition. Returns { key, ghost } or null; the ghost is the key's rest. */
+export function keyCompletion(text, { composing = false } = {}) {
+  if (composing) return null;
+  const s = String(text ?? "");
+  const word = /\S*$/.exec(s)[0];
+  if (!word || /[:"“”]/.test(word)) return null;
+  if (insideDoubleQuote(s.slice(0, s.length - word.length))) return null;
+  const low = word.toLowerCase();
+  const key = COMPLETION_KEYS.find((k) => k.startsWith(low));
+  return key ? { key, ghost: key.slice(word.length) } : null;
+}
+
+/* insideDoubleQuote: whether the text ends inside a double quote (straight or curly). */
+function insideDoubleQuote(t) {
+  let open = false;
+  for (const ch of t) {
+    if (ch === '"') open = !open;
+    else if (ch === "“") open = true;
+    else if (ch === "”") open = false;
+  }
+  return open;
+}
+
+/* completionKeyAction says what a key does to a suggestion (U-10): Tab takes the chooser's
+   highlighted option when the chooser is open, else the ghost; → takes the ghost only at the end
+   of the text. Null leaves the key to its normal role (Tab moves focus; → moves the caret). */
+export function completionKeyAction(key, { ghost = "", atEnd = false, chooserOpen = false } = {}) {
+  if (key === "Tab") {
+    if (chooserOpen) return "chooser";
+    return ghost ? "ghost" : null;
+  }
+  if (key === "ArrowRight") return atEnd && ghost ? "ghost" : null;
+  return null;
+}
