@@ -197,6 +197,10 @@ const EVIDENCE = {
   "file|filename": "in file name", "file|source": "in its message", "file|text": "in file text",
 };
 const KIND_LABEL = { chat: "Chat", message: "Message", note: "Note", bookmark: "Bookmark", file: "File" };
+
+/* CLAMP_CHARS: a neighbour turn longer than this is clamped to three lines and offers
+   Show more (G9). The matched turn is never clamped. */
+export const CLAMP_CHARS = 200;
 const SECTION_LABEL = { this_chat: "This chat", other_chats: "Other chats" };
 
 /* normalizeFindAnswer reads a find object (GET /api/search `find`) into the shape
@@ -418,8 +422,10 @@ export function findChooserHTML(ch, opts = {}) {
 
 /* windowHTML is a message or bookmark preview's turn window (G8 f): the anchor
    turn in full with its match marked, and the turn before and after it dimmed.
-   A window that failed says so and offers no Open. */
-function windowHTML(win, match, e) {
+   A long neighbour is clamped to three lines until its Show more control expands
+   it (G9; expanded holds the turn indexes the reader opened). A window that failed
+   says so and offers no Open. */
+function windowHTML(win, match, e, expanded) {
   if (win.error) return `<p class="findpreviewturn findpreviewerror" role="status">${e(win.error)}</p>`;
   const turns = win.turns;
   const a = win.anchor | 0;
@@ -430,7 +436,10 @@ function windowHTML(win, match, e) {
     const at = match && text.length === text.toLowerCase().length ? text.toLowerCase().indexOf(match.toLowerCase()) : -1;
     if (cls === "anchor" && at >= 0)
       body = e(text.slice(0, at)) + `<mark>${e(text.slice(at, at + match.length))}</mark>` + e(text.slice(at + match.length));
-    out += `<p class="findpreviewturn ${cls}" data-role="${e(t.role || "")}">${body}</p>`;
+    const long = cls !== "anchor" && text.length > CLAMP_CHARS, open = expanded.has(i);
+    out += `<p class="findpreviewturn ${cls}${long && !open ? " clamp" : ""}" data-role="${e(t.role || "")}">${body}</p>`;
+    if (long)
+      out += `<button class="findturnmore" type="button" data-expand="${i}" aria-expanded="${open}">${open ? "Show less" : "Show more"}</button>`;
   }
   return out + `<button class="findprimary" type="button" data-action="jump">Open</button>`;
 }
@@ -457,7 +466,7 @@ export function findPreviewHTML(row, opts = {}) {
       (f && f.availability === "present"
         ? `<button class="findprimary" type="button" data-action="download">Download</button>` : "");
   } else if (opts.win && (opts.win.error || (opts.win.turns && opts.win.turns.length))) {
-    body = windowHTML(opts.win, ex.match || "", e);
+    body = windowHTML(opts.win, ex.match || "", e, opts.expanded || new Set());
   } else {
     body = `<p class="findpreviewturn">${e(ex.before || "")}<mark>${e(ex.match || "")}</mark>${e(ex.after || "")}</p>` +
       `<button class="findprimary" type="button" data-action="jump">Open</button>`;
@@ -526,6 +535,11 @@ export function createSearchFeature(deps){
   let pvWin = null;
   let pvSeq = 0;
   let pvAbort = null;
+  /* pvOpen: the neighbour turns the reader expanded; pvShown: the row the pane shows;
+     pvAnchored: the window whose matched turn has been brought into view (G9). */
+  let pvOpen = new Set();
+  let pvShown = "";
+  let pvAnchored = null;
 
   function root(name){
     if (roots[name]) return roots[name];
@@ -925,35 +939,49 @@ export function createSearchFeature(deps){
     if (el) el.innerHTML = findChooserHTML(fnav.chooser, { esc });
   }
 
-  /* loadPreview asks GET /api/preview for a message's or a bookmark's turn window
-     when that row is previewed (G8 f). A new row supersedes the request in flight:
-     its answer is ignored, whenever it arrives (E66). Nothing is stored (R-cache). */
+  /* loadPreview prepares the preview of the previewed row. A note or a bookmark first
+     asks the shell whether it is still there (G9); a message or a bookmark then gets
+     its turn window from GET /api/preview (G8 f). A new row supersedes the request in
+     flight: its answer is ignored, whenever it arrives (E66). Nothing is stored (R-cache). */
   function loadPreview(row){
     const t = findTarget(row);
     /* a bookmark's window is its source chat's, addressed by the source uid (as findJump) */
     const uid = row.kind === "bookmark" && t.sourceUid ? t.sourceUid : t.uid;
-    const key = (row.kind === "message" || row.kind === "bookmark") && uid ? row.id : "";
+    const windowed = (row.kind === "message" || row.kind === "bookmark") && !!uid;
+    const checked = row.kind === "note" || row.kind === "bookmark";
+    const key = windowed || checked ? row.id : "";
     if (key === pvKey) return;
     pvKey = key;
     pvWin = null;
+    pvOpen = new Set();
     pvSeq++;
     if (pvAbort){ pvAbort.abort(); pvAbort = null; }
     if (!key) return;
     const seq = pvSeq;
     const ctl = new AbortCtrl();
     pvAbort = ctl;
-    const url = previewURL(uid, t, true);
     const done = (win) => {
       if (seq !== pvSeq) return;
       pvWin = win;
       pvAbort = null;
       renderPreview();
     };
-    fetchFn(url, { signal: ctl.signal }).then(async (r) => {
-      if (r.status === 410) return done({ error: "This chat was deleted." });
-      if (!r.ok) return done({ error: "This chat could not be loaded." });
-      return done(await r.json());
-    }, () => done({ error: "This chat could not be loaded." }));
+    checkGone(t, gone => {
+      if (seq !== pvSeq) return;
+      if (gone) return done({ error: gone });
+      if (!windowed) return done({});
+      return fetchFn(previewURL(uid, t, true), { signal: ctl.signal }).then(async (r) => {
+        if (r.status === 410) return done({ error: "This chat was deleted." });
+        if (!r.ok) return done({ error: "This chat could not be loaded." });
+        return done(await r.json());
+      }, () => done({ error: "This chat could not be loaded." }));
+    });
+  }
+
+  /* toggleTurn expands or clamps one neighbour turn of the pane in place (G9). */
+  function toggleTurn(i){
+    if (pvOpen.has(i)) pvOpen.delete(i); else pvOpen.add(i);
+    renderPreview();
   }
 
   function renderPreview(){
@@ -962,7 +990,20 @@ export function createSearchFeature(deps){
     const row = fnav.zone === nav.ZONE_PREVIEW ? flat[fnav.selected] : null;
     el.hidden = !row;
     if (row) loadPreview(row);
-    el.innerHTML = row ? findPreviewHTML(row, { esc, win: pvKey === row.id ? pvWin : null }) : "";
+    el.innerHTML = row ? findPreviewHTML(row, { esc, win: pvKey === row.id ? pvWin : null, expanded: pvOpen }) : "";
+    followAnchor(el, row);
+  }
+
+  /* followAnchor sets where the pane shows: a row starts at its top, and a window that
+     arrives brings its matched turn into view (G9, G8-3). A re-render of the same
+     window keeps the reader's own scroll. */
+  function followAnchor(el, row){
+    const id = row ? row.id : "";
+    if (id !== pvShown){ pvShown = id; el.scrollTop = 0; }
+    if (!row || !pvWin || pvWin === pvAnchored) return;
+    pvAnchored = pvWin;
+    const a = el.querySelector ? el.querySelector(".findpreviewturn.anchor") : null;
+    if (a) el.scrollTop = nav.anchorScrollTop({ top: a.offsetTop, height: a.offsetHeight, view: el.clientHeight, current: el.scrollTop });
   }
 
   /* renderAll paints the state: the zone on the panel, the token strip, the chooser,
@@ -1009,7 +1050,27 @@ export function createSearchFeature(deps){
      since the answer), Find opens again as it was, with the same visit, and the shell
      says why (contract item 5). */
   function jumpTo(target){
+    if (target.kind !== "note" && target.kind !== "bookmark") return handOff(target);
+    return checkGone(target, gone => gone ? stepBack(gone) : handOff(target));
+  }
+
+  function handOff(target){
     if (typeof d.onJump === "function" && d.onJump(target) === false) open({ nopop: true });
+  }
+
+  /* stepBack: the target was removed since the answer. Find reopens as it was, and the
+     shell says what is gone (G9, G8-4). */
+  function stepBack(msg){
+    d.toast(msg);
+    open({ nopop: true });
+  }
+
+  /* checkGone asks the shell whether a note or a bookmark is still there and passes its
+     answer on: "" when it is, else the sentence to say. With no shell check the answer
+     is "" at once, so a jump stays synchronous. */
+  function checkGone(t, then){
+    if (typeof d.checkTarget !== "function") return then("");
+    return d.checkTarget(t).then(then);
   }
 
   /* dropVisit ends the visit when the chat is chosen some other way than a jump (U-7);
@@ -1101,6 +1162,8 @@ export function createSearchFeature(deps){
   }
 
   function onPreviewClick(e){
+    const x = closest(e.target, "[data-expand]");
+    if (x){ toggleTurn(Number(x.dataset.expand)); return; }
     const a = closest(e.target, "[data-action]");
     if (!a) return;
     if (a.dataset.action === "download") downloadRow(fnav.selected);

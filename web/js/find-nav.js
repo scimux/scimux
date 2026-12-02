@@ -252,3 +252,13 @@ export function settle(state, req) {
   if (req !== state.pending) return { state, stale: true };
   return { state: { ...state, pending: 0, paging: false }, stale: false };
 }
+
+/* anchorScrollTop is the preview pane's scroll position that shows the matched
+   turn (G9, G8-3). A turn already fully in view keeps the reader's position;
+   otherwise its middle goes to the middle of the pane, or its top when it is taller
+   than the pane. The position never goes above the top. */
+export function anchorScrollTop({ top, height, view, current }) {
+  if (top >= current && top + height <= current + view) return current;
+  const target = height >= view ? top : top + height / 2 - view / 2;
+  return Math.max(0, target);
+}

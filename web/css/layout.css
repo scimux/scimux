@@ -204,7 +204,7 @@
 .findasset { font-size: 13px; color: var(--ink); overflow-wrap: anywhere; }
 .findasset.unavailable .findstatus { display: block; padding: 4px 0 0; }
 #searchpreview { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 14px 16px;
-  overflow-y: auto; border-top: 1px solid var(--hairline); outline: 2px solid transparent; outline-offset: -4px; }
+  position: relative; overflow-y: auto; border-top: 1px solid var(--hairline); outline: 2px solid transparent; outline-offset: -4px; }
 #searchpanel[data-zone="preview"] #searchpreview { outline-color: var(--work); }
 #searchpreview[hidden] { display: none; }
 .findpreviewkind { margin: 0; font-size: 11px; color: var(--dim); text-transform: uppercase; letter-spacing: .04em; }
@@ -215,6 +215,10 @@
 /* G8 f: the matched turn in full; the turns either side dimmed */
 .findpreviewturn.anchor { border-left: 2px solid var(--work); padding-left: 8px; }
 .findpreviewturn.dim { opacity: .55; }
+/* G9: a long neighbour is clamped to three lines until its Show more control opens it */
+.findpreviewturn.clamp { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.findturnmore { align-self: flex-start; font: inherit; font-size: 13px; color: var(--work); background: none;
+  border: none; padding: 2px 0; min-height: 36px; cursor: pointer; }
 .findpreviewerror { color: var(--dim); font-style: normal; }
 .findprimary { align-self: flex-start; font: inherit; font-size: 14px; color: var(--work); background: none;
   border: 2px solid var(--work); border-radius: 8px; padding: 6px 14px; min-height: 36px; cursor: pointer; }
@@ -229,6 +233,11 @@
   #searchpanel[data-zone="preview"] #searchpreview { grid-area: preview; border-top: none;
     border-left: 1px solid var(--hairline); }
   .findrowdl, .findthumb { display: none; }
+  /* G9 (G8-3): the preview zone has a fixed panel height and the pane scrolls inside
+     itself, so the list column keeps its size whatever the matched turn's length */
+  #searchpanel[data-zone="preview"] { height: min(80dvh, 760px); grid-template-rows: auto auto minmax(0, 1fr); }
+  #searchpanel[data-zone="preview"] #searchfeed { max-height: none; }
+  #searchpanel[data-zone="preview"] #searchpreview { min-height: 0; }
 }
 @media (max-width: 899px) {
   #searchpreview { display: none; }

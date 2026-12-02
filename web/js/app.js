@@ -1213,6 +1213,8 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, document, win
     wide: () => matchMedia("(min-width: 900px)").matches,
     chats: () => nodes.map(n => ({ title: n.title || "", node: n.id, detail: n.agent || "" })),
     onJump: t => findJump(t),
+    /* G9 (G8-4): a note or bookmark removed since the answer is said so, not opened */
+    checkTarget: t => findTargetGone(t),
     download: t => findDownload(t),
   }));
   /* findJump opens a Find result: its chat, its turn (a pending jump), its note
@@ -1230,6 +1232,20 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, document, win
     if (t.uid) return void openPreview(t.uid, t.segment, t.record, t.time, RETURN_SEARCH);
     if (t.kind === "bookmark") return void setBookmarksOpen(true);
     toast("This chat is unavailable.");
+  }
+  /* findTargetGone answers "" while a note or a bookmark that Find lists is still
+     there, else the sentence to say (G9, G8-4). It never rejects: a check that cannot
+     tell says nothing and the open goes on as before. */
+  async function findTargetGone(t){
+    if (t.kind === "note"){
+      try { await api("/api/notes/" + encodeURIComponent(t.noteId)); return ""; }
+      catch (err) { return err && err.status === 404 ? "This note was removed." : ""; }
+    }
+    if (t.kind === "bookmark" && t.sourceUid){
+      const here = (getUI().bookmarks || []).some(b => b.uid === t.sourceUid && b.segment === t.segment && b.record === t.record);
+      return here ? "" : "This bookmark was removed.";
+    }
+    return "";
   }
   /* findDownload fetches a present file's bytes through the asset route, as a link. */
   function findDownload(t){
