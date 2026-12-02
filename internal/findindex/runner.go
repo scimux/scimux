@@ -12,10 +12,9 @@ import (
 	"github.com/scimux/scimux/internal/notestore"
 )
 
-// The schedule (plan D2, DECISIONS G0-1). A log is due on a tick when it is a
-// live node's log, when it changed within RecentFor, or when IdleEvery has
-// passed since it was last examined. Every VerifyEvery the whole state is
-// verified. A query-time top-up reads at most TopUpBytes of the origin log.
+// The schedule (plan D2, DECISIONS G0-1): on a tick a log is examined when it is
+// live, changed within RecentFor, never examined, or idle for IdleEvery. Every
+// VerifyEvery the whole state is verified. A top-up reads at most TopUpBytes.
 const (
 	TickEvery   = 500 * time.Millisecond
 	RecentFor   = time.Minute
@@ -27,9 +26,8 @@ const (
 // StatusIndexing answers a query made before the first generation is published.
 const StatusIndexing Status = "indexing"
 
-// Sources is what the runner reads. Live returns the running nodes' logs and
-// Archived the archived logs; ReadUI returns ui.json's bookmarks and is called
-// only when UI's size or time changed. A nil function reads as empty.
+// Sources is what the runner reads. ReadUI runs only when ui.json changed; a
+// nil function reads as empty.
 type Sources struct {
 	Notes    *notestore.Store
 	UI       string
@@ -38,8 +36,7 @@ type Sources struct {
 	Archived func() []ChatSource
 }
 
-// Runner keeps one Maintainer current on the schedule. Tick and TopUp are
-// serialised by mu; Search reads the published generation without it.
+// Runner keeps one Maintainer current on the schedule; mu serialises its passes.
 type Runner struct {
 	src       Sources
 	m         *Maintainer
@@ -47,55 +44,45 @@ type Runner struct {
 	clock     func() time.Time
 
 	mu       sync.Mutex
-	live     []ChatSource         // the live chats of the last catalogue
-	archived []ChatSource         // the archived chats, listed at archAt
-	archAt   time.Time            // when the archive was last listed
-	verified time.Time            // when the last verifying pass ran
-	seen     map[string]time.Time // when each log was last examined
-	changed  map[string]time.Time // when each log last changed
-	ui       fileStamp            // ui.json as the bookmarks were last read
-	uiKnown  bool                 // the bookmarks have been read once
-	bms      []Bookmark           // the bookmarks of the last read
-	allDue   bool                 // a bookmark changed: the next tick examines every log
+	live     []ChatSource
+	archived []ChatSource
+	archAt   time.Time
+	verified time.Time
+	seen     map[string]time.Time // last examination of each log
+	changed  map[string]time.Time // last change of each log
+	ui       fileStamp
+	uiKnown  bool
+	bms      []Bookmark
+	allDue   bool // a bookmark changed: the next tick examines every log
 
 	life    sync.Mutex
 	running bool
 	stop    func()
 }
 
-// fileStamp identifies one version of a file: its size and modification time.
-type fileStamp struct {
-	size, mtime int64
-}
+// fileStamp is a file's size and modification time.
+type fileStamp struct{ size, mtime int64 }
 
 // activeTickers counts the schedules running in this process.
 var activeTickers atomic.Int64
 
 // NewRunner returns a runner whose first pass publishes the first generation.
 func NewRunner(src Sources) *Runner {
-	return &Runner{src: src, m: NewMaintainer(), newTicker: newTickerDefault, clock: time.Now,
-		seen: map[string]time.Time{}, changed: map[string]time.Time{}}
+	return &Runner{src: src, m: NewMaintainer(), clock: time.Now, seen: map[string]time.Time{}, changed: map[string]time.Time{},
+		newTicker: func(d time.Duration) (<-chan time.Time, func()) { t := time.NewTicker(d); return t.C, t.Stop }}
 }
 
-func newTickerDefault(d time.Duration) (<-chan time.Time, func()) {
-	t := time.NewTicker(d)
-	return t.C, t.Stop
-}
-
-// Tick runs the passes that are due at now. The first tick examines every log
-// and every note; later ticks follow the schedule. A failed pass is recorded
-// as an attempt, so a failing log waits for its own schedule.
+// Tick runs the passes due at now; the first tick examines every log and note.
 func (r *Runner) Tick(now time.Time) (Report, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	verify := r.verified.IsZero() || now.Sub(r.verified) >= VerifyEvery
 	bms := r.bookmarks(verify)
 	chats, live := r.catalogue(now)
-	all := verify || r.allDue
-	due := r.dueSet(now, chats, live, all)
+	due := r.due(now, chats, live, verify || r.allDue)
 	rep, err := r.m.Sweep(Input{Chats: chats, Notes: r.src.Notes, Bookmarks: bms},
 		Sweep{Due: func(p string) bool { return due[p] }, Verify: verify})
-	r.record(now, rep, due)
+	r.note(now, rep, due)
 	r.allDue = false
 	if verify {
 		r.verified = now
@@ -103,9 +90,9 @@ func (r *Runner) Tick(now time.Time) (Report, error) {
 	return rep, err
 }
 
-// TopUp examines the origin log before a query: at most TopUpBytes of its new
-// bytes, and the notes and bookmarks as they are now. A larger growth is left
-// to the next tick and marks nothing partial.
+// TopUp examines the origin log before a query, reading at most TopUpBytes of
+// it, and the notes and bookmarks as they are now. Larger growth is left to the
+// next tick and marks nothing partial.
 func (r *Runner) TopUp(now time.Time, origin string) (Report, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -114,56 +101,49 @@ func (r *Runner) TopUp(now time.Time, origin string) (Report, error) {
 	due := map[string]bool{origin: true}
 	rep, err := r.m.Sweep(Input{Chats: chats, Notes: r.src.Notes, Bookmarks: bms},
 		Sweep{Due: func(p string) bool { return due[p] }, Bound: TopUpBytes})
-	r.record(now, rep, due)
+	r.note(now, rep, due)
 	return rep, err
 }
 
-// catalogue returns the chats the passes read: the live ones, then the
-// archived ones. The archive is listed every IdleEvery and at once when the
-// live set changes, so a chat that ends is found in its archive on that pass.
+// catalogue returns the live chats then the archived ones, and the live paths.
+// The archive is listed every IdleEvery and whenever the live set changes.
 func (r *Runner) catalogue(now time.Time) ([]ChatSource, map[string]bool) {
-	live := []ChatSource(nil)
+	var live []ChatSource
 	if r.src.Live != nil {
 		live = r.src.Live()
 	}
 	if r.archAt.IsZero() || now.Sub(r.archAt) >= IdleEvery || !reflect.DeepEqual(live, r.live) {
-		r.archived = nil
+		r.archived, r.archAt = nil, now
 		if r.src.Archived != nil {
 			r.archived = r.src.Archived()
 		}
-		r.archAt = now
 	}
 	r.live = live
 	set := make(map[string]bool, len(live))
-	chats := make([]ChatSource, 0, len(live)+len(r.archived))
+	chats := append([]ChatSource(nil), live...)
 	for _, c := range live {
 		set[c.Path] = true
-		chats = append(chats, c)
 	}
 	return append(chats, r.archived...), set
 }
 
-// dueSet names the logs a pass examines: all of them when all is set, else
-// the live logs, the logs that changed within RecentFor, the logs never
-// examined, and the logs whose IdleEvery has passed.
-func (r *Runner) dueSet(now time.Time, chats []ChatSource, live map[string]bool, all bool) map[string]bool {
-	due := make(map[string]bool, len(chats))
+// due names the logs a pass examines: every log when all is set, else the live
+// logs, the logs never examined, the logs changed within RecentFor and the logs
+// idle for IdleEvery.
+func (r *Runner) due(now time.Time, chats []ChatSource, live map[string]bool, all bool) map[string]bool {
+	due := map[string]bool{}
 	for _, c := range chats {
 		seen, examined := r.seen[c.Path]
 		ch, changed := r.changed[c.Path]
-		switch {
-		case all, !examined, live[c.Path]:
-			due[c.Path] = true
-		case changed && now.Sub(ch) < RecentFor, now.Sub(seen) >= IdleEvery:
+		if all || !examined || live[c.Path] || changed && now.Sub(ch) < RecentFor || now.Sub(seen) >= IdleEvery {
 			due[c.Path] = true
 		}
 	}
 	return due
 }
 
-// record notes what a pass did: the due logs were examined, the changed logs
-// changed.
-func (r *Runner) record(now time.Time, rep Report, due map[string]bool) {
+// note records a pass: the due logs were examined, the changed logs changed.
+func (r *Runner) note(now time.Time, rep Report, due map[string]bool) {
 	for p := range due {
 		r.seen[p] = now
 	}
@@ -172,21 +152,19 @@ func (r *Runner) record(now time.Time, rep Report, due map[string]bool) {
 	}
 }
 
-// bookmarks returns the bookmarks of ui.json, read again when the file's size
-// or time changed or when force is set. A changed bookmark set makes the next
-// tick examine every log, since a new bookmark can name any log.
+// bookmarks returns ui.json's bookmarks, read again when the file changed or
+// force is set. A new bookmark set makes the next tick examine every log, since
+// a bookmark can name any log.
 func (r *Runner) bookmarks(force bool) []Bookmark {
 	if r.src.ReadUI == nil {
 		return nil
 	}
 	var st fileStamp
 	if fi, err := os.Stat(r.src.UI); err == nil {
-		st = fileStamp{size: fi.Size(), mtime: fi.ModTime().UnixNano()}
+		st = fileStamp{fi.Size(), fi.ModTime().UnixNano()}
 	}
 	if force || !r.uiKnown || st != r.ui {
-		r.ui, r.uiKnown = st, true
-		r.bms = r.src.ReadUI()
-		r.allDue = true
+		r.ui, r.uiKnown, r.bms, r.allDue = st, true, r.src.ReadUI(), true
 	}
 	return r.bms
 }
@@ -196,8 +174,7 @@ func (r *Runner) Search(ctx context.Context, q findquery.Query, opt Options) (Re
 	return r.m.Search(ctx, q, opt)
 }
 
-// Status is StatusIndexing until the first generation is published, then
-// StatusOK.
+// Status is StatusIndexing until the first generation is published, then StatusOK.
 func (r *Runner) Status() Status {
 	if r.m.Current().ID == 0 {
 		return StatusIndexing
@@ -205,10 +182,9 @@ func (r *Runner) Status() Status {
 	return StatusOK
 }
 
-// Start runs the schedule on one ticker in the background and returns the
-// stop function. The first pass starts at once, after Start has returned. A
-// second Start on the same runner runs no second ticker and returns the same
-// stop function. Stop waits for the pass in progress, and is idempotent.
+// Start runs the schedule on one ticker in the background and returns its stop
+// function, which waits for a pass in progress and is idempotent. The first pass
+// starts at once. A second Start runs no second ticker.
 func (r *Runner) Start(ctx context.Context) (stop func()) {
 	r.life.Lock()
 	defer r.life.Unlock()
@@ -224,13 +200,13 @@ func (r *Runner) Start(ctx context.Context) (stop func()) {
 		defer close(done)
 		defer activeTickers.Add(-1)
 		defer halt()
-		_, _ = r.Tick(r.clock())
+		r.Tick(r.clock())
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case now := <-ticks:
-				_, _ = r.Tick(now)
+				r.Tick(now)
 			}
 		}
 	}()
