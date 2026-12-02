@@ -126,14 +126,7 @@ func (ix *Index) candidates(terms string) (list []int32, all bool) {
 
 // lowerString lowers each rune on its own, as the legacy scanner does, so a
 // byte-level substring test on the result matches rune for rune.
-func lowerString(s string) string {
-	var b strings.Builder
-	b.Grow(len(s))
-	for _, r := range s {
-		b.WriteRune(unicode.ToLower(r))
-	}
-	return b.String()
-}
+func lowerString(s string) string { return strings.Map(unicode.ToLower, s) }
 
 // formatOf is the file subset a name belongs to, by its extension.
 func formatOf(name string) findquery.Format {

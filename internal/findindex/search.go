@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"hash/fnv"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -203,7 +204,7 @@ func groupedPages(hits []hit, merged map[*entry]bool, terms string, opt Options,
 	key := opt.Origin.Key()
 	var this, other []hit
 	for _, h := range hits {
-		if h.e.owner == key || (h.e.item.Kind == KindNote && hasString(h.e.rel, key)) {
+		if h.e.owner == key || (h.e.item.Kind == KindNote && slices.Contains(h.e.rel, key)) {
 			this = append(this, h)
 		} else {
 			other = append(other, h)
@@ -413,13 +414,13 @@ func matches(ctx context.Context, segs []*Index, terms string, q findquery.Query
 
 // passes applies the kind, format, scope and time filters.
 func passes(e *entry, q findquery.Query, scope string) bool {
-	if len(q.Kinds) > 0 && !hasKind(q.Kinds, e.item.Kind) {
+	if len(q.Kinds) > 0 && !slices.Contains(q.Kinds, findquery.Kind(e.item.Kind)) {
 		return false
 	}
-	if len(q.Formats) > 0 && (e.item.Kind != KindFile || !hasFormat(q.Formats, e.format)) {
+	if len(q.Formats) > 0 && (e.item.Kind != KindFile || !slices.Contains(q.Formats, e.format)) {
 		return false
 	}
-	if scope != "" && e.owner != scope && !(e.item.Kind == KindNote && hasString(e.rel, scope)) {
+	if scope != "" && e.owner != scope && !(e.item.Kind == KindNote && slices.Contains(e.rel, scope)) {
 		return false
 	}
 	if q.From.Set && (!e.hasTS || e.ts.Before(q.From.Time)) {
@@ -506,33 +507,6 @@ func (e *entry) rawField(f int) string {
 		return it.Body
 	}
 	return it.Context
-}
-
-func hasKind(ks []findquery.Kind, k Kind) bool {
-	for _, x := range ks {
-		if string(x) == string(k) {
-			return true
-		}
-	}
-	return false
-}
-
-func hasFormat(fs []findquery.Format, f findquery.Format) bool {
-	for _, x := range fs {
-		if x == f {
-			return true
-		}
-	}
-	return false
-}
-
-func hasString(list []string, s string) bool {
-	for _, x := range list {
-		if x == s {
-			return true
-		}
-	}
-	return false
 }
 
 // addrKey is a message's or bookmark's source address: chat key and ordinals.

@@ -6,8 +6,10 @@ import (
 	"hash/fnv"
 	"io"
 	"io/fs"
+	"maps"
 	"math"
 	"os"
+	"slices"
 	"sort"
 
 	"github.com/scimux/scimux/internal/asset"
@@ -22,12 +24,6 @@ func (c ChatRef) Key() string {
 		return c.UID
 	}
 	return "node:" + c.Node
-}
-
-// chat pairs a source with the identity its log proves.
-type chat struct {
-	src ChatSource
-	ref ChatRef
 }
 
 // Frontier is the resume point of one log's projection: the bytes consumed, the
@@ -67,13 +63,9 @@ func metaOf(a sessionlog.AssetEvent) assetMeta {
 func (fr Frontier) clone() Frontier {
 	c := fr
 	c.assets = make(map[string]assetMeta, len(fr.assets))
-	for k, v := range fr.assets {
-		c.assets[k] = v
-	}
+	maps.Copy(c.assets, fr.assets)
 	c.waiting = make(map[int]pending, len(fr.waiting))
-	for k, v := range fr.waiting {
-		c.waiting[k] = v
-	}
+	maps.Copy(c.waiting, fr.waiting)
 	return c
 }
 
@@ -397,14 +389,6 @@ func refOf(src ChatSource, uid string) ChatRef {
 	return ref
 }
 
-// chatItem is the chat's title item.
-func chatItem(c chat) Item {
-	return Item{
-		Kind: KindChat, ID: "chat|" + c.ref.Key(), Chat: c.ref,
-		Time: c.src.Created, Title: c.src.Title, Archived: c.src.Archived,
-	}
-}
-
 // effectiveAsset is the record whose bytes a version names: its own, or for a
 // dedup reference with no bytes of its own, the backing record's.
 func effectiveAsset(a assetMeta, assets map[string]assetMeta) assetMeta {
@@ -460,7 +444,7 @@ func noteItems(notes []notestore.Note) []Item {
 			var rel []ChatRef
 			for _, r := range sec.References {
 				ref := ChatRef{Node: r.Source.Node, UID: r.Source.UID}
-				if ref != (ChatRef{}) && !containsRef(rel, ref) {
+				if ref != (ChatRef{}) && !slices.Contains(rel, ref) {
 					rel = append(rel, ref)
 				}
 			}
@@ -472,15 +456,6 @@ func noteItems(notes []notestore.Note) []Item {
 		}
 	}
 	return out
-}
-
-func containsRef(refs []ChatRef, ref ChatRef) bool {
-	for _, r := range refs {
-		if r == ref {
-			return true
-		}
-	}
-	return false
 }
 
 // bookmarkID is the identity of a bookmark: its stamp, stored source and address.
@@ -501,7 +476,7 @@ func bookmarkItem(bm Bookmark, owner ChatRef) Item {
 // stored UID takes the owner its log's pass resolved, or none when its source is
 // gone. A legacy bookmark with no stored address owns the live chat named by its
 // node. Duplicates are merged, the first wins.
-func bookmarkItems(bms []Bookmark, chats []chat, owners map[string]ChatRef) []Item {
+func bookmarkItems(bms []Bookmark, states []*logState, owners map[string]ChatRef) []Item {
 	var out []Item
 	seen := map[string]bool{}
 	for _, bm := range bms {
@@ -515,7 +490,7 @@ func bookmarkItems(bms []Bookmark, chats []chat, owners map[string]ChatRef) []It
 		seen[id] = true
 		owner := owners[id]
 		if bm.UID == "" && bm.Node != "" {
-			owner = nodeOwner(bm.Node, chats)
+			owner = nodeOwner(bm.Node, states)
 		}
 		out = append(out, bookmarkItem(bm, owner))
 	}
@@ -523,10 +498,10 @@ func bookmarkItems(bms []Bookmark, chats []chat, owners map[string]ChatRef) []It
 }
 
 // nodeOwner is the chat of the live node, or the zero ref.
-func nodeOwner(node string, chats []chat) ChatRef {
-	for _, c := range chats {
-		if c.src.Node == node {
-			return c.ref
+func nodeOwner(node string, states []*logState) ChatRef {
+	for _, st := range states {
+		if st.src.Node == node {
+			return st.ref()
 		}
 	}
 	return ChatRef{}
@@ -568,12 +543,8 @@ func (st *logState) clone() *logState {
 	c := &logState{src: st.src, fr: st.fr, chat: st.chat, segs: append([]*Index(nil), st.segs...),
 		items: append([]Item(nil), st.items...), pos: make(map[string]int, len(st.pos)),
 		owned: make(map[string]Item, len(st.owned)), cuts: append([]int(nil), st.cuts...), open: st.open}
-	for k, v := range st.pos {
-		c.pos[k] = v
-	}
-	for k, v := range st.owned {
-		c.owned[k] = v
-	}
+	maps.Copy(c.pos, st.pos)
+	maps.Copy(c.owned, st.owned)
 	return c
 }
 
@@ -648,9 +619,6 @@ func (st *logState) segments() []*Index {
 // ref is the chat the state names: its identity as far as the log proves it.
 func (st *logState) ref() ChatRef { return refOf(st.src, st.fr.uid) }
 
-// chatRef pairs the state with its chat reference.
-func (st *logState) chatRef() chat { return chat{src: st.src, ref: st.ref()} }
-
 // assemble is the whole answer's items: each log's chat item and its items,
 // then the notes and the bookmarks, which take their owner from the first
 // chat whose identity holds the bookmark's UID.
@@ -676,17 +644,19 @@ func storeNotes(s *notestore.Store) ([]notestore.Note, error) {
 }
 
 // chatItem is the state's chat title item.
-func (st *logState) chatItem() Item { return chatItem(st.chatRef()) }
+func (st *logState) chatItem() Item {
+	ref := st.ref()
+	return Item{Kind: KindChat, ID: "chat|" + ref.Key(), Chat: ref,
+		Time: st.src.Created, Title: st.src.Title, Archived: st.src.Archived}
+}
 
 // centralItems are the notes and bookmarks of the answer: every bookmark, owned
 // by the chat its first-identity log resolved it in.
 func centralItems(states []*logState, bms []Bookmark, notes []notestore.Note) []Item {
 	out := noteItems(notes)
-	chats := make([]chat, len(states))
 	owners := map[string]ChatRef{}
 	decided := map[string]bool{}
-	for i, st := range states {
-		chats[i] = st.chatRef()
+	for _, st := range states {
 		uid := st.fr.uid
 		if uid == "" || decided[uid] {
 			continue
@@ -696,5 +666,5 @@ func centralItems(states []*logState, bms []Bookmark, notes []notestore.Note) []
 			owners[id] = it.Chat
 		}
 	}
-	return append(out, bookmarkItems(bms, chats, owners)...)
+	return append(out, bookmarkItems(bms, states, owners)...)
 }
