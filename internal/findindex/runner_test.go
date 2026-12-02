@@ -574,6 +574,11 @@ func TestRunnerWithoutItsOptionalSourcesIndexesItsLogs(t *testing.T) {
 		t.Fatal("a runner without notes, bookmarks or an archive does not index its live log")
 	}
 	rnTopUp(t, r, rnT0.Add(time.Second), lab.livePath())
+	empty := NewRunner(Sources{})
+	rnTick(t, empty, rnT0)
+	if got := empty.Status(); got != StatusOK {
+		t.Fatalf("a runner with no sources: status %q, want %q", got, StatusOK)
+	}
 }
 
 func TestRunnerStartUsesARealTickerAndStops(t *testing.T) {
@@ -586,5 +591,26 @@ func TestRunnerStartUsesARealTickerAndStops(t *testing.T) {
 	stop()
 	if lab.r.Running() || ActiveTickers() != 0 {
 		t.Fatal("a stopped runner with the real ticker is still running")
+	}
+}
+
+func TestRunnerListsTheArchiveOnlyEveryIdleIntervalOrWhenTheLiveSetChanges(t *testing.T) {
+	lab := newRnLab(t)
+	listed := 0
+	lab.r.src.Archived = func() []ChatSource { listed++; return lab.archived }
+	rnTick(t, lab.r, rnT0)
+	rnTick(t, lab.r, rnT0.Add(TickEvery))
+	rnTick(t, lab.r, rnT0.Add(IdleEvery-TickEvery))
+	if listed != 1 {
+		t.Fatalf("the archive was listed %d times before its interval, want 1", listed)
+	}
+	rnTick(t, lab.r, rnT0.Add(IdleEvery))
+	if listed != 2 {
+		t.Fatalf("the archive was listed %d times after its interval, want 2", listed)
+	}
+	lab.live = nil
+	rnTick(t, lab.r, rnT0.Add(IdleEvery+TickEvery))
+	if listed != 3 {
+		t.Fatalf("the archive was listed %d times after the live set changed, want 3", listed)
 	}
 }
