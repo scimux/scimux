@@ -1125,3 +1125,97 @@ func TestFindCorpusProjectionParity(t *testing.T) {
 		t.Errorf("extra in projection: %s", id)
 	}
 }
+
+// findCorpusWorkCopy returns a scratch root whose data directory links every
+// entry of root/data. The small files the app may rewrite when it starts
+// (nodes.jsonl, ui.json, the storage lock) are copied, so opening the app never
+// writes into the corpus. Logs are read in place through the links.
+func findCorpusWorkCopy(t *testing.T, root string) string {
+	t.Helper()
+	work := t.TempDir()
+	dst := filepath.Join(work, "data")
+	if err := os.Mkdir(dst, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(filepath.Join(root, "data"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		src := filepath.Join(root, "data", e.Name())
+		switch e.Name() {
+		case "nodes.jsonl", "ui.json", ".storage.lock":
+			data, err := os.ReadFile(src)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dst, e.Name()), data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		default:
+			if err := os.Symlink(src, filepath.Join(dst, e.Name())); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	return work
+}
+
+// findBuildCorpusEnv names an existing corpus root (data, home, truth.jsonl)
+// for TestFindCorpusProjectionBuildCost. The test only reads it: the data tree
+// must be unchanged afterwards.
+const findBuildCorpusEnv = "SCIMUX_FIND_BUILD_CORPUS"
+
+// TestFindCorpusProjectionBuildCost projects an existing corpus from scratch and
+// reports what the build costs: wall time, the number of logs, the bytes read
+// against the sum of log sizes (each log is read once, by one ProjectFrom pass,
+// which is exactly what Project runs per log), and item counts by kind. It is a
+// measurement; the item set is checked by TestFindCorpusProjectionParity.
+func TestFindCorpusProjectionBuildCost(t *testing.T) {
+	root := os.Getenv(findBuildCorpusEnv)
+	if root == "" {
+		t.Skipf("set %s to an existing corpus root to measure the projection build", findBuildCorpusEnv)
+	}
+	root, err := filepath.Abs(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dataDir := filepath.Join(root, "data")
+	filesBefore, bytesBefore := findTreeSize(t, dataDir)
+	a := newFindCorpusApp(t, findCorpusWorkCopy(t, root))
+	in := findCorpusProjectionInput(a)
+
+	start := time.Now()
+	items, err := findindex.Project(in)
+	wall := time.Since(start)
+	if err != nil {
+		t.Fatalf("project: %v", err)
+	}
+	kinds := map[string]int{}
+	for _, it := range items {
+		kinds[string(it.Kind)]++
+	}
+
+	var logBytes, readBytes int64
+	for _, src := range in.Chats {
+		fi, err := os.Stat(src.Path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		logBytes += fi.Size()
+		pass, err := findindex.ProjectFrom(src, findindex.Frontier{}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		readBytes += pass.BytesRead
+	}
+	filesAfter, bytesAfter := findTreeSize(t, dataDir)
+	t.Logf("build: wall %s; logs %d; bytes read %d; sum of log sizes %d; items %d by kind %v",
+		wall.Round(time.Millisecond), len(in.Chats), readBytes, logBytes, len(items), kinds)
+	if readBytes != logBytes {
+		t.Errorf("bytes read %d, sum of log sizes %d: a log was read more or less than once", readBytes, logBytes)
+	}
+	if filesBefore != filesAfter || bytesBefore != bytesAfter {
+		t.Errorf("the corpus changed during the measurement: files %d->%d, bytes %d->%d", filesBefore, filesAfter, bytesBefore, bytesAfter)
+	}
+}
