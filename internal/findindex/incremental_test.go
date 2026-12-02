@@ -483,3 +483,24 @@ func TestIncrementalUpdatesAnswerLikeAFreshBuild(t *testing.T) {
 	}
 	requireSameAnswer(t, m, in, "final state")
 }
+
+// TestActivityKeepsTheNewestMessageAcrossAppends: a pass that appends an older
+// message to a log whose newest message is already applied must keep that
+// newest time as the chat's activity, as a fresh build does. (Found by
+// TestIncrementalUpdatesAnswerLikeAFreshBuild: the state copy dropped the
+// newest time, so the chat's rank moved on some appends.)
+func TestActivityKeepsTheNewestMessageAcrossAppends(t *testing.T) {
+	path := writeLog(t, metaEv("poller-timeout", uidA), seamEv(), turnEv("user", minuteAt(50), "Ada: poller retry"))
+	in := Input{Chats: []ChatSource{{Path: path, Node: "poller-timeout", Title: "poller timeout", Created: at0}}}
+	m := NewMaintainer()
+	mustUpdate(t, m, in)
+	appendLog(t, path, turnEv("user", minuteAt(10), "Ben: poller again"))
+	mustUpdate(t, m, in)
+
+	fresh := NewMaintainer()
+	mustUpdate(t, fresh, in)
+	got, want := m.Current().activity, fresh.Current().activity
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("incremental activity %v, fresh build %v: an older append moved the chat's newest message time", got, want)
+	}
+}
