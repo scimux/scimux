@@ -47,7 +47,27 @@ type Report struct {
 	// prefix fingerprint reads, which are not log growth.
 	BytesRead   int64
 	VerifyBytes int64
+	// Checked lists the logs this pass examined (stat or read), Changed the
+	// logs whose state changed, Deferred the due logs left for a later pass.
+	Checked  []string
+	Changed  []string
+	Deferred []string
 }
+
+// Sweep says which logs one pass examines. Due names the logs to examine; a
+// log outside it keeps its state and is not opened. Bound, when positive,
+// defers a due log that has more than Bound bytes to read. Verify re-reads the
+// fingerprint windows of every due log even at the same size, and every note
+// file, ignoring the stat gate.
+type Sweep struct {
+	Due    func(path string) bool
+	Bound  int64
+	Verify bool
+}
+
+// Sweep is Update restricted by sw. Until the schedule lands it examines every
+// log, as Update does.
+func (m *Maintainer) Sweep(in Input, _ Sweep) (Report, error) { return m.Update(in) }
 
 // Maintainer keeps the answer state current. Update is single-writer; Search
 // may run alongside it and reads one published generation. Each log keeps its
