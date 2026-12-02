@@ -290,8 +290,10 @@ function statusHTML(m, e) {
     case "ambiguous_chat":
       return `<div class="findstatus" role="status">More than one chat has that title. Pick the one you mean.</div>` +
         `<div class="findcands" role="group">` + m.candidates.map((c) =>
-          `<button class="findcand" type="button" data-key="${e(c.key)}">${e(c.title)} ` +
+          `<button class="findcand" type="button" data-key="${e(c.key)}" data-title="${e(c.title)}" ` +
+          `data-time="${e(c.time)}" data-activity="${e(c.last_activity || "")}">${e(c.title)} ` +
           `<span class="findcandtime" title="${e(c.time)}">${e(fmtWhen(c.time))}</span>` +
+          (c.last_activity ? ` <span class="findcandtime">active ${e(fmtWhen(c.last_activity))}</span>` : "") +
           (c.archived ? ` <span class="findtag findarchived">Archived</span>` : "") + `</button>`).join("") +
         `</div>`;
     case "unknown_chat":
@@ -385,13 +387,21 @@ function rowsHTML(rows, ctx) {
 /* findSectionsHTML is the result panel under the field: the status of the answer,
    its corrections (the server's and the field's own, never a zero result), the
    sections or the flat rows in one listbox, and the "more" controls. */
+/* boundHTML says which chat a scoped answer is bound to, and its times (G10F-2). */
+function boundHTML(b, e){
+  const created = b.time ? ` · created ${fmtWhen(b.time)}` : "";
+  const active = b.activity ? ` · last activity ${fmtWhen(b.activity)}` : "";
+  return `<div class="findstatus findbound" role="status">Only in <strong>${e(b.title)}</strong>` +
+    `${e(created)}${e(active)}</div>`;
+}
+
 export function findSectionsHTML(model, opts = {}) {
   const e = opts.esc || escDefault;
   const m = model;
   const ctx = { esc: e, n: 0, compact: !!opts.compact, selected: opts.selected ?? -1,
     previewed: opts.previewed ?? -1 };
   const corrections = [...m.corrections, ...(opts.localCorrections || [])];
-  let out = statusHTML(m, e);
+  let out = (opts.bound && m.status === "ok" ? boundHTML(opts.bound, e) : "") + statusHTML(m, e);
   out += corrections.map((c) => `<div class="findcorrection" role="status"><strong>Check the filter.</strong> ` +
     `${e(correctionText(c.code))}</div>`).join("");
   if (m.partial) out += `<div class="findstatus">Results are not all shown. Refine the search to narrow them.</div>`;
@@ -562,6 +572,9 @@ export function createSearchFeature(deps){
   /* the clock snapshot of the visit: taken when a new visit opens, kept by a left visit
      that comes back, sent with every request of the visit (G10F-F4) */
   let visitNow = 0;
+  /* the chat a candidate's click chose, and the query text it was chosen for (G10F-2):
+     the request carries the chat's key only while the query text is that one */
+  let pin = null;
   let sent = "";
   let bare = false;
   /* The preview window of the previewed row (G8 f): pvKey is the row it belongs to,
@@ -698,6 +711,7 @@ export function createSearchFeature(deps){
   /* clearField empties Find for its next visit: the field, its chips and the answer on
      screen. Nothing of an ended visit is asked again (U-7). */
   function clearField(){
+    pin = null;
     chips = [];
     localTokens = [];
     root("searchinput").value = "";
@@ -763,8 +777,10 @@ export function createSearchFeature(deps){
 
   function urlFor(q){
     const o = origin ? (origin.uid || origin.node) : "";
+    const chat = pin && pin.q === q ? pin.chat : "";
     return "/api/search?q=" + encodeURIComponent(q) +
       (o ? "&origin=" + encodeURIComponent(o) : "") +
+      (chat ? "&chat=" + encodeURIComponent(chat) : "") +
       "&tz=" + encodeURIComponent(zoneName) +
       "&now=" + encodeURIComponent(new Date(visitNow).toISOString());
   }
@@ -776,8 +792,13 @@ export function createSearchFeature(deps){
 
   /* runFind asks the query. A restored visit (visit) passes its selected row and scroll,
      which the first answer of this query applies; any other query clears them. */
+  /* queryKey is the query text as it is asked and as a pin records it */
+  function queryKey(raw){
+    return String(raw).trim().slice(0, MAX_INPUT);
+  }
+
   async function runFind(raw, isBare, visit = null){
-    const q = String(raw).trim().slice(0, MAX_INPUT);
+    const q = queryKey(raw);
     if (!isBare && normalizeSearchQuery(q).length < SEARCH_MIN){
       searchSeq++;
       if (searchAbort){ searchAbort.abort(); searchAbort = null; }
@@ -961,6 +982,7 @@ export function createSearchFeature(deps){
   /* commitChoice writes a chosen value over the partial key; the finished token
      becomes a chip, and the query is asked at once. */
   function commitChoice(key, value){
+    pin = null;
     const input = root("searchinput");
     input.value = chooserReplace(input.value, caretOf(input), key, value);
     fnav = { ...fnav, chooser: null };
@@ -971,6 +993,7 @@ export function createSearchFeature(deps){
   /* removeChip takes one chip out of the query, the rest kept, and asks again. */
   function removeChip(i){
     if (!(i >= 0 && i < chips.length)) return;
+    pin = null;
     chips.splice(i, 1);
     fieldEdited(caretOf(root("searchinput")), true);
   }
@@ -979,6 +1002,7 @@ export function createSearchFeature(deps){
      what the field holds, with the caret at the end of the restored text (G7-2). */
   function restoreChip(i){
     if (!(i >= 0 && i < chips.length)) return;
+    pin = null;
     const raw = chips.splice(i, 1)[0];
     const input = root("searchinput");
     input.value = input.value.trim() ? raw + " " + input.value : raw;
@@ -1086,7 +1110,7 @@ export function createSearchFeature(deps){
     const feed = root("searchfeed");
     if (feed && model){
       const previewed = fnav.zone === nav.ZONE_PREVIEW ? fnav.selected : -1;
-      feed.innerHTML = findSectionsHTML(model, { esc, browse: bare, compact: !fnav.wide,
+      feed.innerHTML = findSectionsHTML(model, { esc, bound: boundOf(), browse: bare, compact: !fnav.wide,
         selected: fnav.zone === nav.ZONE_LIST || fnav.zone === nav.ZONE_PREVIEW ? fnav.selected : -1,
         previewed, chooserOpen: !!fnav.chooser, localCorrections: lexFind(composed()).corrections });
     }
@@ -1212,6 +1236,7 @@ export function createSearchFeature(deps){
   }
 
   function onInput(e){
+    pin = null;
     const input = root("searchinput");
     fieldEdited(caretOf(input), false, { closeAll: isPaste(e) });
   }
@@ -1316,9 +1341,7 @@ export function createSearchFeature(deps){
     if (more){ pageSection(more.dataset.section); return; }
     const cand = closest(t, "[data-key]");
     if (cand){
-      recordRecent(sent, storage);
-      close();
-      jumpTo(chatTarget(cand.dataset.key));
+      chooseCandidate(cand.dataset);
       return;
     }
     const row = closest(t, "[data-row]");
@@ -1330,6 +1353,19 @@ export function createSearchFeature(deps){
     }
     const hit = closest(t, ".searchhit");
     if (hit) openHitPreview(hit);
+  }
+
+  /* chooseCandidate asks the query the field holds again, scoped to the chat the candidate
+     names (G10F-2). Find stays open and the token stays as typed; the binding lasts while
+     the query text is the one it was made for, and a dismissal or an edit ends it. */
+  function chooseCandidate(ds){
+    pin = { chat: ds.key, title: ds.title, time: ds.time, activity: ds.activity, q: queryKey(composed()) };
+    runFind(composed(), false);
+  }
+
+  /* boundOf is the pin the answer on screen is scoped by, else null. */
+  function boundOf(){
+    return pin && pin.q === sent ? pin : null;
   }
 
   /* pageSection asks for the next page of one section ("more"), through the list's

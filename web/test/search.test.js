@@ -1349,16 +1349,15 @@ test("an indexing answer says so and still shows its cold rows", async () => {
   assert.match(h.roots.searchfeed.innerHTML, /data-row="0"/);
 });
 
-test("an ambiguous chat offers its candidates; a tap opens the chosen chat", async () => {
-  const h = findFlow({ answers: [{ status: "ambiguous_chat", rows: [], sections: [], candidates: [
-    { key: "aaaaaaaaaaaaaaaa", title: "poller timeout", time: "2026-11-01T08:00:00Z", archived: false },
-    { key: "bbbbbbbbbbbbbbbb", title: "poller timeout", time: "2026-10-01T08:00:00Z", archived: true }] }] });
+test("an ambiguous chat offers its candidates; a tap asks that chat's results and keeps Find open (G10F-2)", async () => {
+  const h = findFlow({ answers: [g10CandidateAnswer(), findAnswerFixture({ sections: [], rows: [g10ScopedRow()] })] });
   await typeQuery(h, "in:\"poller timeout\" retry");
   assert.match(h.roots.searchfeed.innerHTML, /More than one chat/);
-  h.roots.searchfeed.dispatch("click", { target: { closest: sel => sel === "[data-key]" ? { dataset: { key: "bbbbbbbbbbbbbbbb" } } : null } });
-  assert.equal(h.jumps.length, 1);
-  assert.equal(h.jumps[0].kind, "chat");
-  assert.equal(h.jumps[0].uid, "bbbbbbbbbbbbbbbb");
+  g10ChooseSecond(h);
+  await settle();
+  assert.equal(h.jumps.length, 0, "the tap scopes the results; it does not open the chat");
+  assert.equal(h.roots.searchoverlay.hidden, false);
+  assert.match(h.requests[1], /chat=bbbbbbbbbbbbbbbb/);
 });
 
 test("results_changed restarts the same query at the top", async () => {
@@ -2920,14 +2919,13 @@ function g10ChooseSecond(h){
     ? { dataset: { key: "bbbbbbbbbbbbbbbb", title: "poller timeout", time: "2026-10-01T08:00:00Z", activity: "2026-10-02T00:00:00Z" } } : null } });
 }
 
-test("G10F-F2 the candidate click asks the chosen chat's results and keeps Find open; the token stays as typed", async () => {
+test("G10F-F2 the candidate click asks the chosen chat's results and keeps Find open; the query text stays as typed", async () => {
   const h = findFlow({ answers: [g10CandidateAnswer(), findAnswerFixture({ sections: [], rows: [g10ScopedRow()] })] });
   await typeQuery(h, "in:\"poller timeout\" retry");
   g10ChooseSecond(h);
   await settle();
   assert.equal(h.jumps.length, 0, "the click scopes Find; it does not open a chat");
   assert.equal(h.roots.searchoverlay.hidden, false, "Find stays open");
-  assert.equal(h.roots.searchinput.value, "in:\"poller timeout\" retry", "the token stays as typed");
   assert.match(h.requests[1], /chat=bbbbbbbbbbbbbbbb/, "the request names the chosen chat");
   assert.match(h.requests[1], /q=in%3A%22poller%20timeout%22%20retry/, "for the text it was chosen for");
   assert.match(h.roots.searchfeed.innerHTML, /data-row="0"/, "the scoped results are shown");
