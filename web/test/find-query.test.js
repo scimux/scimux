@@ -463,3 +463,46 @@ test("closeTokens: a caret before a closed token keeps its place", () => {
 test("closeTokens: a missing input is the empty field", () => {
   assert.deepEqual(closeTokens(null, 0), { text: "", caret: 0, closed: [] });
 });
+
+/* ---------- G10F3-U10: inline completion of the filter keys ---------- */
+test("G10F3-U10 the first letter of a key at the start of the field completes it, with the fixed preference", () => {
+  const cases = { f: "files:", fr: "from:", fi: "files:", c: "chats:", m: "messages:", n: "notes:",
+    b: "bookmarks:", t: "type:", k: "kind:", i: "in:", u: "until:" };
+  for (const [typed, key] of Object.entries(cases)) {
+    assert.deepEqual(fq.keyCompletion(typed), { key, ghost: key.slice(typed.length) }, typed);
+  }
+});
+
+test("G10F3-U10 completion is case-insensitive and refines with each letter", () => {
+  assert.deepEqual(fq.keyCompletion("F"), { key: "files:", ghost: "iles:" });
+  assert.deepEqual(fq.keyCompletion("MES"), { key: "messages:", ghost: "sages:" });
+  assert.deepEqual(fq.keyCompletion("bookmarks"), { key: "bookmarks:", ghost: ":" });
+});
+
+test("G10F3-U10 completion works after whitespace only, never inside a word or after a colon", () => {
+  assert.deepEqual(fq.keyCompletion("poller f"), { key: "files:", ghost: "iles:" });
+  assert.deepEqual(fq.keyCompletion("poller\tc"), { key: "chats:", ghost: "hats:" });
+  assert.equal(fq.keyCompletion("xf"), null, "the letter is inside a word");
+  assert.equal(fq.keyCompletion("files:"), null, "a key with its colon is complete");
+  assert.equal(fq.keyCompletion("type:im"), null, "a value is not a key");
+});
+
+test("G10F3-U10 no suggestion for a prefix no key has, an empty field, or a space", () => {
+  assert.equal(fq.keyCompletion("x"), null);
+  assert.equal(fq.keyCompletion("p"), null);
+  assert.equal(fq.keyCompletion(""), null);
+  assert.equal(fq.keyCompletion("poller "), null, "after a space there is no word yet");
+});
+
+test("G10F3-U10 never inside quotes: a straight or curly double quote that is still open suppresses it", () => {
+  assert.equal(fq.keyCompletion('"quoted f'), null);
+  assert.equal(fq.keyCompletion("“quoted f"), null);
+  assert.deepEqual(fq.keyCompletion('"quoted" f'), { key: "files:", ghost: "iles:" }, "a closed quote does not");
+  assert.deepEqual(fq.keyCompletion("“quoted” f"), { key: "files:", ghost: "iles:" });
+  assert.equal(fq.keyCompletion('"f'), null, "the word itself is inside the quote");
+});
+
+test("G10F3-U10 never during IME composition", () => {
+  assert.equal(fq.keyCompletion("f", { composing: true }), null);
+  assert.deepEqual(fq.keyCompletion("f", { composing: false }), { key: "files:", ghost: "iles:" });
+});
