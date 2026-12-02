@@ -2174,3 +2174,80 @@ test("G8(2): a deleted chat's window says it was deleted, with no content and no
   assert.match(h.roots.searchpreview.innerHTML, /This chat was deleted\./);
   assert.doesNotMatch(h.roots.searchpreview.innerHTML, /data-action="jump"/);
 });
+
+/* ---------- G8: branch coverage of the preview window and its loader ---------- */
+
+test("G8 coverage: a window's turn without text or role, an absent or empty match, a match that changes length when lowered", () => {
+  const row = { kind: "message", id: "message|x", field: "text", chat: {}, excerpt: { match: "poller" } };
+  const dimBare = find.findPreviewHTML(row, { esc, win: { turns: [{}, { role: "assistant", text: "Ada: poller here" }], anchor: 1 } });
+  assert.match(dimBare, /<p class="findpreviewturn dim" data-role=""><\/p>/, "a turn with no text or role renders empty");
+  assert.match(dimBare, /<p class="findpreviewturn anchor" data-role="assistant">Ada: <mark>poller<\/mark> here<\/p>/);
+  const noHit = find.findPreviewHTML(row, { esc, win: { turns: [{ role: "user", text: "no hit" }], anchor: 0 } });
+  assert.match(noHit, /<p class="findpreviewturn anchor" data-role="user">no hit<\/p>/, "a match absent from the anchor is not marked");
+  const noMatch = find.findPreviewHTML({ kind: "message", id: "m", chat: {} }, { esc, win: { turns: [{ role: "user", text: "poller" }], anchor: 0 } });
+  assert.doesNotMatch(noMatch, /<mark>/, "no match names nothing to mark");
+  const grows = find.findPreviewHTML(row, { esc, win: { turns: [{ role: "user", text: "İ poller" }] } });
+  assert.match(grows, /İ poller<\/p>/, "lowering changes the length, so the text is left unmarked");
+  assert.doesNotMatch(grows, /<mark>/);
+});
+
+test("G8 coverage: a failing feed listener ignores an event with no target and any element that is not a thumbnail", () => {
+  const h = createFeature({});
+  h.feature.bind();
+  let touched = false;
+  const notImg = { tagName: "DIV", classList: { contains: () => false }, set outerHTML(v){ touched = true; } };
+  assert.doesNotThrow(() => h.roots.searchfeed.dispatch("error", {}));
+  h.roots.searchfeed.dispatch("error", { target: notImg });
+  assert.equal(touched, false, "a non-image is never replaced");
+});
+
+test("G8 coverage: a window that fails with a server error, or never arrives, says it could not be loaded", async () => {
+  const h = findFlow({ previewFn: () => ({ ok: false, status: 500, json: async () => ({}) }) });
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  key(h, "ArrowRight");
+  await settle();
+  assert.match(h.roots.searchpreview.innerHTML, /This chat could not be loaded\./);
+  assert.doesNotMatch(h.roots.searchpreview.innerHTML, /data-action="jump"/);
+
+  const rejected = findFlow({ previewFn: () => Promise.reject(new Error("offline")) });
+  await typeQuery(rejected, "poller");
+  key(rejected, "ArrowDown");
+  key(rejected, "ArrowRight");
+  await settle();
+  assert.match(rejected.roots.searchpreview.innerHTML, /This chat could not be loaded\./);
+});
+
+test("G8 coverage: a message without an address or time asks with zeros and no time; a message or bookmark without a uid asks nothing", async () => {
+  const answer = findAnswerFixture();
+  answer.sections[0].more = 0;
+  answer.sections[0].next = "";
+  answer.sections[0].rows[0] = { kind: "message", id: "message|z", field: "text", excerpt: { match: "poller" },
+    chat: { kind: "live", node: "poller-timeout", uid: "aaaaaaaaaaaaaaaa", title: "poller timeout" } };
+  answer.sections[1].rows[0] = { ...answer.sections[1].rows[0], address: { segment: 0, record: 3 } };
+  const h = findFlow({ answers: [answer] });
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  key(h, "ArrowRight");
+  await settle();
+  assert.ok(h.calls.some(c => c.url === "/api/preview?uid=aaaaaaaaaaaaaaaa&seg=0&rec=0&at="), "zeros and an empty time");
+  key(h, "ArrowLeft");
+  key(h, "ArrowDown");
+  key(h, "ArrowDown");
+  key(h, "ArrowRight");
+  await settle();
+  assert.equal(h.calls.filter(c => c.url.startsWith("/api/preview")).length, 1,
+    "a bookmark without a source uid asks nothing");
+});
+
+test("G8 coverage: a request in flight is aborted when the feature is destroyed", async () => {
+  const h = findFlow({ previewFn: () => new Promise(() => {}) });
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  key(h, "ArrowRight");
+  await settle();
+  const pv = h.calls.find(c => c.url.startsWith("/api/preview"));
+  assert.equal(pv.opts.signal.aborted, false);
+  h.feature.destroy();
+  assert.equal(pv.opts.signal.aborted, true, "leaving Find abandons the window request");
+});
