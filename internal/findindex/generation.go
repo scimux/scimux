@@ -123,12 +123,9 @@ func (m *Maintainer) Update(in Input) (Report, error) {
 		rep.Gen = m.cur.ID
 		return rep, nil
 	}
-	segs := make([]*Index, 0, len(states)+1)
+	var segs []*Index
 	for _, st := range states {
-		if st.seg == nil {
-			st.seg = Build(append([]Item{st.chatItem()}, st.items...))
-		}
-		segs = append(segs, st.seg)
+		segs = append(segs, st.segments()...)
 	}
 	segs = append(segs, Build(central))
 	m.next++
@@ -181,6 +178,12 @@ func syncLog(src ChatSource, old *logState, marks []Bookmark, named map[string]b
 	case old == nil || info.rebuilt:
 		st = newLogState(src, pass.Next)
 		st.apply(pass.Items, true)
+	case len(pass.Items) == 0:
+		// Nothing to fold in: the state's items, maps and segments are shared
+		// with the old state, which nothing changes, so no copy is made.
+		shared := *old
+		st = &shared
+		st.src, st.fr = src, pass.Next
 	default:
 		st = old.clone()
 		st.src, st.fr = src, pass.Next
@@ -189,9 +192,8 @@ func syncLog(src ChatSource, old *logState, marks []Bookmark, named map[string]b
 	st.chat = st.chatItem()
 	info.changed = old == nil || info.rebuilt || pass.Missing || len(pass.Items) > 0 ||
 		old.fr.uid != st.fr.uid || !reflect.DeepEqual(st.chat, old.chat)
-	st.seg = nil
-	if old != nil && !info.changed {
-		st.seg = old.seg
+	if old != nil && !reflect.DeepEqual(st.chat, old.chat) {
+		st.stale(0) // the chat item sits in the first segment
 	}
 	return st, info, nil
 }

@@ -551,8 +551,12 @@ type logState struct {
 	items []Item
 	pos   map[string]int
 	owned map[string]Item
-	seg   *Index // the segment built from chat and items; nil until built
+	segs  []*Index // one per chunkItems items, the first with the chat item; nil = stale
 }
+
+// chunkItems is how many of a log's items share one segment. An append rebuilds
+// only the segment of the last chunk, so a log's size does not set the cost.
+const chunkItems = 256
 
 // newLogState starts a log's state at fr.
 func newLogState(src ChatSource, fr Frontier) *logState {
@@ -561,7 +565,7 @@ func newLogState(src ChatSource, fr Frontier) *logState {
 
 // clone copies a state's slices and maps.
 func (st *logState) clone() *logState {
-	c := &logState{src: st.src, fr: st.fr, chat: st.chat, seg: st.seg,
+	c := &logState{src: st.src, fr: st.fr, chat: st.chat, segs: append([]*Index(nil), st.segs...),
 		items: append([]Item(nil), st.items...), pos: make(map[string]int, len(st.pos)),
 		owned: make(map[string]Item, len(st.owned))}
 	for k, v := range st.pos {
@@ -574,10 +578,11 @@ func (st *logState) clone() *logState {
 }
 
 // apply folds a pass's items into the state. Bookmarks are kept apart; a
-// replacing pass starts the state again.
+// replacing pass starts the state again. Each item that changes stales the
+// segment of its chunk.
 func (st *logState) apply(items []Item, replace bool) {
 	if replace {
-		st.items, st.pos, st.owned = nil, map[string]int{}, map[string]Item{}
+		st.items, st.pos, st.owned, st.segs = nil, map[string]int{}, map[string]Item{}, nil
 	}
 	for _, it := range items {
 		if it.Kind == KindBookmark {
@@ -586,11 +591,43 @@ func (st *logState) apply(items []Item, replace bool) {
 		}
 		if i, ok := st.pos[it.ID]; ok {
 			st.items[i] = it
+			st.stale(i)
 			continue
 		}
 		st.pos[it.ID] = len(st.items)
 		st.items = append(st.items, it)
+		st.stale(len(st.items) - 1)
 	}
+}
+
+// stale marks the segment that holds item i for rebuilding.
+func (st *logState) stale(i int) {
+	k := i / chunkItems
+	for len(st.segs) <= k {
+		st.segs = append(st.segs, nil)
+	}
+	st.segs[k] = nil
+}
+
+// segments returns the state's segments, building the stale ones. The first
+// segment carries the chat item.
+func (st *logState) segments() []*Index {
+	n := max(1, (len(st.items)+chunkItems-1)/chunkItems)
+	for len(st.segs) < n {
+		st.segs = append(st.segs, nil)
+	}
+	for k := 0; k < n; k++ {
+		if st.segs[k] != nil {
+			continue
+		}
+		lo, hi := min(k*chunkItems, len(st.items)), min((k+1)*chunkItems, len(st.items))
+		var items []Item
+		if k == 0 {
+			items = append(items, st.chatItem())
+		}
+		st.segs[k] = Build(append(items, st.items[lo:hi]...))
+	}
+	return st.segs[:n]
 }
 
 // ref is the chat the state names: its identity as far as the log proves it.

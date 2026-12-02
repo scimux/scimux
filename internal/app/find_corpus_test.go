@@ -1251,6 +1251,22 @@ func findCorpusWorkCopy(t *testing.T, root string) string {
 			if err := os.WriteFile(filepath.Join(dst, e.Name()), data, 0o600); err != nil {
 				t.Fatal(err)
 			}
+		case "sessions":
+			// A directory of its own, with a link per log: a log can then be
+			// replaced inside the scratch copy without touching the corpus.
+			linked := filepath.Join(dst, e.Name())
+			if err := os.Mkdir(linked, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			logs, err := os.ReadDir(src)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, l := range logs {
+				if err := os.Symlink(filepath.Join(src, l.Name()), filepath.Join(linked, l.Name())); err != nil {
+					t.Fatal(err)
+				}
+			}
 		default:
 			if err := os.Symlink(src, filepath.Join(dst, e.Name())); err != nil {
 				t.Fatal(err)
@@ -1763,28 +1779,39 @@ func TestFindCorpusIndexParity(t *testing.T) {
 	}
 }
 
-// findIndexAllRows is the union of every page of one answer (DECISIONS G1-1):
-// the flat rows, or every section's rows with its continuation followed.
+// findIndexAllRows is the union of every page of one answer from an Index
+// (DECISIONS G1-1).
 func findIndexAllRows(t *testing.T, ix *findindex.Index, q findquery.Query, opt findindex.Options) []findindex.Row {
 	t.Helper()
-	page := func(cursor string) findindex.Result {
+	return findAllRows(t, func(cursor string) findindex.Result {
 		o := opt
 		o.Cursor = cursor
 		res, err := ix.SearchCtx(context.Background(), q, o)
 		if err != nil {
 			t.Fatalf("page %q: %v", cursor, err)
 		}
-		if res.Status == findindex.StatusBadCursor {
-			t.Fatalf("page %q refused as a bad cursor", cursor)
+		return res
+	})
+}
+
+// findAllRows walks every page of one answer. page answers the request for a
+// cursor ("" is the first page). The flat rows are followed by their cursor; a
+// grouped answer's every section is followed by its own cursor.
+func findAllRows(t *testing.T, page func(cursor string) findindex.Result) []findindex.Row {
+	t.Helper()
+	checked := func(cursor string) findindex.Result {
+		res := page(cursor)
+		if res.Status == findindex.StatusBadCursor || res.Status == findindex.StatusRestart {
+			t.Fatalf("page %q refused: %s", cursor, res.Status)
 		}
 		return res
 	}
-	res := page("")
+	res := checked("")
 	var rows []findindex.Row
 	if len(res.Sections) == 0 {
 		rows = append(rows, res.Rows...)
 		for next := res.Next; next != ""; {
-			r := page(next)
+			r := checked(next)
 			rows = append(rows, r.Rows...)
 			next = r.Next
 		}
@@ -1793,7 +1820,7 @@ func findIndexAllRows(t *testing.T, ix *findindex.Index, q findquery.Query, opt 
 	for _, sec := range res.Sections {
 		rows = append(rows, sec.Rows...)
 		for next := sec.Next; next != ""; {
-			r := page(next)
+			r := checked(next)
 			rows = append(rows, r.Sections[0].Rows...)
 			next = r.Sections[0].Next
 		}
