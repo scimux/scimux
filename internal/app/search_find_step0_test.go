@@ -13,22 +13,24 @@ import (
 	"github.com/scimux/scimux/internal/sessionlog"
 )
 
-// The warm answer names an archived chat from the published index. The archive
-// file is gone from disk when the query arrives, so a title that came from a
-// per-request catalogue read would be empty.
+// An Activities-archived chat is a live node. Once the index holds it, its row
+// names it and flags it archived, from the index, even when its log is gone
+// from disk when the query arrives (U-5).
 func TestFindWarmAnswerNamesArchivedChatsFromTheIndex(t *testing.T) {
 	a := findFixture(t, false)
-	appendLog(t, a, "archive/old.jsonl",
-		sessionlog.NewMeta("Old chat", "claude", "", "", a.home),
+	liveNode(a, &Node{ID: "old", Title: "Old chat", Agent: "claude", Dir: a.home, CreatedAt: "2026-06-01T00:00:00Z"})
+	appendLog(t, a, "old.jsonl",
+		sessionlog.NewMeta("old", "claude", "", "", a.home),
 		sessionlog.Event{T: "user", Text: "the widget was archived", Time: "2026-06-01T01:00:00Z"},
 	)
+	writeUIState(t, a, `{"archived":["old"]}`)
 	publishFindIndex(t, a)
-	if err := os.Remove(filepath.Join(a.sessionsDir, "archive", "old.jsonl")); err != nil {
+	if err := os.Remove(filepath.Join(a.sessionsDir, "old.jsonl")); err != nil {
 		t.Fatal(err)
 	}
 	found := false
 	for _, r := range findGet(t, a, "/api/search?q=archived").Find.Rows {
-		if r.Chat.Archived && r.Chat.Title == "Old chat" {
+		if r.Chat.Archived && r.Chat.Node == "old" && r.Chat.Title == "Old chat" {
 			found = true
 		}
 	}

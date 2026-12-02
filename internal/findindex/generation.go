@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"sort"
 	"sync"
+	"time"
 
 	"github.com/scimux/scimux/internal/findquery"
 	"github.com/scimux/scimux/internal/notestore"
@@ -24,10 +25,24 @@ const (
 // Generation is one immutable answer state: its segments and whether a source
 // was skipped when it was published. Queries read it and never change it.
 type Generation struct {
-	ID      uint64
-	Partial bool
-	segs    []*Index
-	chats   []ChatInfo
+	ID       uint64
+	Partial  bool
+	segs     []*Index
+	chats    []ChatInfo
+	activity map[string]time.Time // chat key -> newest message time (U-4 ranks chats by it)
+}
+
+// chatActivity maps each chat that has a message to its newest message time. It
+// sits beside the segments, not in them, so an append never rebuilds a chat's
+// first segment just to move its rank.
+func chatActivity(states []*logState) map[string]time.Time {
+	out := map[string]time.Time{}
+	for _, st := range states {
+		if !st.last.IsZero() {
+			out[st.ref().Key()] = st.last
+		}
+	}
+	return out
 }
 
 // ChatInfo is one chat of a published generation: its log, its identity, its
@@ -58,7 +73,7 @@ func chatInfos(states []*logState) []ChatInfo {
 
 // Search answers q from this generation. A cursor must name this generation.
 func (g *Generation) Search(ctx context.Context, q findquery.Query, opt Options) (Result, error) {
-	return searchSegments(ctx, g.ID, g.Partial, g.segs, q, opt)
+	return searchSegments(ctx, g.ID, g.Partial, g.segs, g.activity, q, opt)
 }
 
 // Report says what one Update did: whether it published a generation, the
@@ -203,7 +218,7 @@ func (m *Maintainer) Sweep(in Input, sw Sweep) (Report, error) {
 	}
 	segs = append(segs, Build(central))
 	m.next++
-	g := &Generation{ID: m.next, Partial: partial, segs: segs, chats: chatInfos(states)}
+	g := &Generation{ID: m.next, Partial: partial, segs: segs, chats: chatInfos(states), activity: chatActivity(states)}
 	m.mu.Lock()
 	if m.cur != nil {
 		m.held = append([]*Generation{m.cur}, m.held...)

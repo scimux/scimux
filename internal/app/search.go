@@ -64,7 +64,8 @@ type searchGroupJSON struct {
 	Forkable bool            `json:"forkable"`
 	Hits     []searchHitJSON `json:"hits"`
 
-	newest time.Time // ordering key, not serialized
+	newest   time.Time // ordering key, not serialized
+	archived bool      // live: the Activities Archived tab holds the chat; not serialized
 }
 
 type searchResponseJSON struct {
@@ -89,14 +90,44 @@ type searchSource struct {
 	forkable  bool
 	created   string // creation stamp: the node's CreatedAt, or the archived meta's Created
 	uid       string // archived: the chat's identity, the meta UID or "legacy:<name>"
+	archived  bool   // live: the Activities Archived tab holds the chat (U-5)
 }
 
 // searchCatalog enumerates every log the corpus can match this request: the live
-// nodes held in memory and the archived logs on disk. Bookmarks (ui.json) are folded
-// in later, in handleSearch. It does not touch nodes.jsonl — dead nodes live as
-// their archived log file, self-described by its meta header.
+// nodes held in memory, each flagged when the Activities Archived tab holds it.
+// A deleted chat's log (sessions/archive) is never catalogued (U-5). Bookmarks
+// (ui.json) are folded in later, in handleSearch.
 func (a *app) searchCatalog() []searchSource {
-	return append(a.liveCatalog(), a.archivedCatalog()...)
+	cat := a.liveCatalog()
+	arch := a.activityArchived()
+	for i := range cat {
+		cat[i].archived = arch[cat[i].id]
+	}
+	return cat
+}
+
+// activityArchived is the set of live node ids in ui.json's "archived" list: the
+// Activities Archived tab. Such a chat is still a live node (U-5); only its row
+// flag says it is archived. Any read or parse failure yields the empty set.
+func (a *app) activityArchived() map[string]bool {
+	out := map[string]bool{}
+	if a.uiPath == "" {
+		return out
+	}
+	b, err := os.ReadFile(a.uiPath)
+	if err != nil {
+		return out
+	}
+	var doc struct {
+		Archived []string `json:"archived"`
+	}
+	if json.Unmarshal(b, &doc) != nil {
+		return out
+	}
+	for _, id := range doc.Archived {
+		out[id] = true
+	}
+	return out
 }
 
 // liveCatalog lists the live nodes held in memory: no disk access.
@@ -119,51 +150,16 @@ func (a *app) liveCatalog() []searchSource {
 	return out
 }
 
-// archivedCatalog lists the archived logs on disk, each named by its meta header.
-func (a *app) archivedCatalog() []searchSource {
-	if a.sessionsDir == "" {
-		return nil
-	}
-	archiveDir := filepath.Join(a.sessionsDir, "archive")
-	entries, err := os.ReadDir(archiveDir)
-	if err != nil {
-		return nil
-	}
-	var out []searchSource
-	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".jsonl") {
-			continue
-		}
-		path := filepath.Join(archiveDir, e.Name())
-		meta := readLogMeta(path)
-		src := searchSource{kind: "archived", path: path, legacyRef: e.Name(), uid: "legacy:" + e.Name()}
-		if meta != nil {
-			src.created = meta.Created
-		}
-		if meta != nil && meta.UID != "" {
-			src.uid, src.title = meta.UID, meta.Node
-			src.agent = meta.Agent
-			src.forkable = meta.Agent != "" && meta.Dir != "" && dirExists(meta.Dir)
-		}
-		if src.title == "" {
-			src.title = strings.TrimSuffix(e.Name(), ".jsonl")
-		}
-		out = append(out, src)
-	}
-	return out
-}
-
-// findSources is the catalogue the index maintainer reads. The live and archived
-// readers are the ones /api/search scans, so the index and the legacy scan name
-// the same logs; the live list is in memory, the archived list is read from disk.
+// findSources is the catalogue the index maintainer reads. The live readers are
+// the ones /api/search scans, so the index and the legacy scan name the same logs.
+// There is no archived reader: a deleted chat's log is never indexed (U-5).
 func (a *app) findSources() findindex.Sources {
 	return findindex.Sources{
-		DataDir:  filepath.Dir(a.uiPath), // the data directory holds ui.json
-		Notes:    a.notes,
-		UI:       a.uiPath,
-		ReadUI:   a.searchBookmarks,
-		Live:     func() []findindex.ChatSource { return a.findChats(a.liveCatalog()) },
-		Archived: func() []findindex.ChatSource { return a.findChats(a.archivedCatalog()) },
+		DataDir: filepath.Dir(a.uiPath), // the data directory holds ui.json
+		Notes:   a.notes,
+		UI:      a.uiPath,
+		ReadUI:  a.searchBookmarks,
+		Live:    func() []findindex.ChatSource { return a.findChats(a.liveCatalog()) },
 	}
 }
 
@@ -244,6 +240,9 @@ func (a *app) handleSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	chats := run.Chats()
+	if vis.opt.HasOrigin {
+		vis.opt.Origin = resolveOrigin(vis.opt.Origin, chats)
+	}
 	if p := originLog(vis.opt.Origin, chats); vis.opt.HasOrigin && p != "" {
 		_, _ = run.TopUp(vis.env.Now, p) // the origin's newest turn, before the query
 	}
@@ -251,7 +250,8 @@ func (a *app) handleSearch(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return // cancelled: nothing is published
 	}
-	heads := chatHeads(a.warmCatalog(run.Chats()))
+	heads := chatHeads(a.searchCatalog())
+	markArchivedCandidates(res.Candidates, chats, heads)
 	page := res.Rows
 	for _, sec := range res.Sections {
 		page = append(page, sec.Rows...)
@@ -352,7 +352,7 @@ func (a *app) searchScan(ctx context.Context, q string) searchResponseJSON {
 		g := &searchGroupJSON{
 			Kind: src.kind, ID: src.id, UID: uid,
 			Title: src.title, LaneID: src.laneID, Agent: src.agent,
-			Forkable: forkable,
+			Forkable: forkable, archived: src.archived,
 		}
 		for _, h := range res.Hits {
 			g.Hits = append(g.Hits, searchHitJSON{
@@ -422,6 +422,33 @@ func (a *app) searchScan(ctx context.Context, q string) searchResponseJSON {
 	return resp
 }
 
+// resolveOrigin names the frozen origin among a generation's chats (G6-5). A
+// "node:<id>" origin is that live node, headed or not. A bare origin is the chat's
+// uid when a chat has it; otherwise it is the id of a header-less live node.
+func resolveOrigin(ref findindex.ChatRef, chats []findindex.ChatInfo) findindex.ChatRef {
+	for _, c := range chats {
+		if ref.UID != "" && c.Ref.UID == ref.UID || ref.Node != "" && c.Ref.Node == ref.Node {
+			return c.Ref
+		}
+	}
+	if ref.UID != "" {
+		return findindex.ChatRef{Node: ref.UID}
+	}
+	return ref
+}
+
+// markArchivedCandidates flags each candidate of an ambiguous title whose live
+// node is in the Activities Archived tab, the same flag the rows carry.
+func markArchivedCandidates(cands []findindex.Candidate, chats []findindex.ChatInfo, heads map[string]searchSource) {
+	for i := range cands {
+		for _, c := range chats {
+			if c.Ref.Key() == cands[i].Key && heads[chatRefKey(c.Ref)].archived {
+				cands[i].Archived = true
+			}
+		}
+	}
+}
+
 // chatHeads indexes the catalogue by chatRefKey: the chat header of a find row
 // or a legacy group.
 func chatHeads(cat []searchSource) map[string]searchSource {
@@ -434,20 +461,6 @@ func chatHeads(cat []searchSource) map[string]searchSource {
 		}
 	}
 	return heads
-}
-
-// warmCatalog is the catalogue a warm answer names its chats from: the live nodes
-// in memory and the archived chats as the index's generation holds them, so a
-// warm request reads no log header from disk.
-func (a *app) warmCatalog(chats []findindex.ChatInfo) []searchSource {
-	out := a.liveCatalog()
-	for _, c := range chats {
-		if c.Ref.Archived {
-			out = append(out, searchSource{kind: "archived", path: c.Path, uid: c.Ref.UID, title: c.Title,
-				agent: c.Agent, forkable: c.Forkable})
-		}
-	}
-	return out
 }
 
 // searchBookmarks reads ui.json through the narrow defensive reader. Any failure —

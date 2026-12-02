@@ -12,20 +12,17 @@ import (
 	"github.com/scimux/scimux/internal/sessionlog"
 )
 
-// An archived chat is a group of its own in the legacy shape and a chat head
-// of the find rows, named by its meta uid.
-func TestFindArchivedChatIsAGroupAndAChatHead(t *testing.T) {
+// A deleted chat (its log in sessions/archive) is neither a legacy group nor a
+// find row, whatever the query (U-5).
+func TestFindDeletedChatIsNeitherGroupNorRow(t *testing.T) {
 	a := findFixture(t, false)
 	appendLog(t, a, "archive/old.jsonl",
 		sessionlog.NewMeta("old", "claude", "", "", a.home),
 		sessionlog.Event{T: "assistant", Text: "widget archive turn", Time: "2026-06-01T00:00:00Z"})
 	publishFindIndex(t, a)
 	out := findGet(t, a, "/api/search?q=archive")
-	if len(out.Groups) != 1 || out.Groups[0].Kind != "archived" || out.Groups[0].UID == "" {
-		t.Fatalf("legacy groups = %+v, want one archived group with its uid", out.Groups)
-	}
-	if len(out.Find.Rows) != 1 || out.Find.Rows[0].Chat.Kind != "archived" || out.Find.Rows[0].Chat.Title != "old" {
-		t.Errorf("find rows = %+v, want one archived row titled old", out.Find.Rows)
+	if len(out.Groups) != 0 || len(out.Find.Rows) != 0 {
+		t.Fatalf("groups %+v rows %+v, want a deleted chat presented nowhere", out.Groups, out.Find.Rows)
 	}
 }
 

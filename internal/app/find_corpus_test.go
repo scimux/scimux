@@ -1099,12 +1099,12 @@ func TestFindCorpusNoteWriterMatchesSave(t *testing.T) {
 }
 
 // findCorpusProjectionInput builds the projection's sources from the app the
-// way the search handler does: live nodes from memory, archived logs from
-// disk, notes from the store, bookmarks from ui.json. Each chat's creation
-// stamp comes from its node record or its archived meta header.
+// way the search handler does: live nodes from memory, notes from the store,
+// bookmarks from ui.json. Deleted chats (sessions/archive) are not sources (U-5).
+// Each chat's creation stamp comes from its node record.
 func findCorpusProjectionInput(a *app) findindex.Input {
 	src := a.findSources()
-	return findindex.Input{Notes: src.Notes, Bookmarks: src.ReadUI(), Chats: append(src.Live(), src.Archived()...)}
+	return findindex.Input{Notes: src.Notes, Bookmarks: src.ReadUI(), Chats: src.Live()}
 }
 
 // findIndexTruthID maps a projected item identity onto the truth identity of
@@ -1406,7 +1406,9 @@ func loadFindQueryOracle(t *testing.T, root string) *findQueryOracle {
 	t.Helper()
 	data := filepath.Join(root, "data")
 	o := &findQueryOracle{}
-	archived := archiveTitles(t, filepath.Join(data, "sessions", "archive"))
+	// Deleted chats (sessions/archive) are never presented nor indexed (U-5): their
+	// records are not oracle items, so no answer can name them.
+	deleted := archiveTitles(t, filepath.Join(data, "sessions", "archive"))
 	turnsByChat := map[string][]findTruth{}
 	var files []findTruth
 	f, err := os.Open(filepath.Join(root, "truth.jsonl"))
@@ -1421,6 +1423,9 @@ func loadFindQueryOracle(t *testing.T, root string) *findQueryOracle {
 		if err := json.Unmarshal(sc.Bytes(), &tr); err != nil {
 			t.Fatal(err)
 		}
+		if _, gone := deleted[tr.Chat]; gone {
+			continue
+		}
 		switch tr.Kind {
 		case "message":
 			turnsByChat[tr.Chat] = append(turnsByChat[tr.Chat], tr)
@@ -1429,13 +1434,7 @@ func loadFindQueryOracle(t *testing.T, root string) *findQueryOracle {
 		case "file":
 			files = append(files, tr)
 		case "chat":
-			// An archived chat's title is what the search catalogue shows: its
-			// meta node, not the generator's title, which no log records.
-			title := tr.Text
-			if a, ok := archived[tr.Chat]; ok {
-				title = a
-			}
-			it := findOracleItem{id: tr.identity(), kind: "chat", chat: tr.Chat, fields: []string{title}, time: tr.Time}
+			it := findOracleItem{id: tr.identity(), kind: "chat", chat: tr.Chat, fields: []string{tr.Text}, time: tr.Time}
 			o.items = append(o.items, it)
 			o.chats = append(o.chats, it)
 		}

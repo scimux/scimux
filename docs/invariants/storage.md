@@ -239,6 +239,11 @@ Claude lifecycle changes also require `docs/invariants/claude-hooks.md`.
   text does not outlive the pass. Before anything is served, every restored log
   is verified against its file (size and head and tail fingerprints). An
   unreadable log is dropped, and a changed log is caught up or rebuilt.
+  Deleted chats are outside the index: a log in `sessions/archive/` is never
+  indexed, never snapshotted and never presented by Find (a deleted chat's
+  bookmark keeps its own text and the source-gone fallback). An Activities
+  Archived chat is a live node and is indexed like any other; the flag is read
+  from `ui.json` at each answer, not stored in the index.
 
 - **Reference media is immutable global storage.** A new bookmark containing
   managed raster-image markers first publishes content-addressed blobs and a

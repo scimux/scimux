@@ -156,10 +156,10 @@ func TestOriginAcceptsTheChatUIDAndABareNodeID(t *testing.T) {
 		origin, status string
 		thisNode       string
 	}{
-		"uid of a headed chat":      {uid, "ok", "alpha"},
-		"bare node id, headerless":  {"gamma", "ok", "gamma"},
-		"node: prefix, headerless":  {"node:gamma", "ok", "gamma"},
-		"unknown origin is unknown": {"zzzzzzzz", "unknown_chat", ""},
+		"uid of a headed chat":           {uid, "ok", "alpha"},
+		"bare node id, headerless":       {"gamma", "ok", "gamma"},
+		"node: prefix, headerless":       {"node:gamma", "ok", "gamma"},
+		"unknown origin is no This chat": {"zzzzzzzz", "ok", ""},
 	}
 	for name, c := range cases {
 		out := findGet(t, a, "/api/search?q=widget&origin="+c.origin)

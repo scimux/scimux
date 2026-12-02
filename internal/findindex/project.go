@@ -11,6 +11,7 @@ import (
 	"os"
 	"slices"
 	"sort"
+	"time"
 
 	"github.com/scimux/scimux/internal/asset"
 	"github.com/scimux/scimux/internal/notestore"
@@ -516,9 +517,10 @@ type logState struct {
 	items []Item
 	pos   map[string]int
 	owned map[string]Item
-	segs  []*Index // one per chunk, the first with the chat item; nil = stale
-	cuts  []int    // the first item of each chunk; cuts[0] is 0
-	open  int      // the text weight of the last chunk
+	segs  []*Index  // one per chunk, the first with the chat item; nil = stale
+	cuts  []int     // the first item of each chunk; cuts[0] is 0
+	open  int       // the text weight of the last chunk
+	last  time.Time // the newest message's time: the chat's last activity (U-4)
 }
 
 // Chunks close at chunkItems items or at chunkWeight of text, whichever comes
@@ -552,11 +554,15 @@ func (st *logState) clone() *logState {
 func (st *logState) apply(items []Item, replace bool) {
 	if replace {
 		st.items, st.pos, st.owned, st.segs, st.cuts, st.open = nil, map[string]int{}, map[string]Item{}, nil, []int{0}, 0
+		st.last = time.Time{}
 	}
 	for _, it := range items {
 		if it.Kind == KindBookmark {
 			st.owned[it.ID] = it
 			continue
+		}
+		if t, err := time.Parse(time.RFC3339Nano, it.Time); err == nil && it.Kind == KindMessage && t.After(st.last) {
+			st.last = t // the chat's last activity; the generation ranks chats by it
 		}
 		if i, ok := st.pos[it.ID]; ok {
 			st.items[i] = it

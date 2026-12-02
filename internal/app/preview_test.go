@@ -99,13 +99,9 @@ func TestPreviewWindowsAroundHit(t *testing.T) {
 	}
 	appendLog(t, a, filepath.Join("archive", "dead.jsonl"), evs...)
 
-	// Find the uid + the hit's turn time via the search path (the real caller).
-	out := doSearch(t, a, "needle")
-	if len(out.Groups) != 1 || len(out.Groups[0].Hits) != 1 {
-		t.Fatalf("search setup: groups=%+v", out.Groups)
-	}
-	uid := out.Groups[0].UID
-	at := out.Groups[0].Hits[0].Time
+	// The uid and the hit's turn time, from the scanner the search used.
+	hit, uid := deadChatHit(t, a, "dead.jsonl", "needle")
+	at := hit.Time
 	if uid == "" {
 		t.Fatal("archived group carried no uid")
 	}
@@ -162,12 +158,7 @@ func TestPreviewAnchorsBySegRec(t *testing.T) {
 	}
 	appendLog(t, a, filepath.Join("archive", "dead.jsonl"), evs...)
 
-	out := doSearch(t, a, "needle")
-	if len(out.Groups) != 1 || len(out.Groups[0].Hits) != 1 {
-		t.Fatalf("search setup: groups=%+v", out.Groups)
-	}
-	hit := out.Groups[0].Hits[0]
-	uid := out.Groups[0].UID
+	hit, uid := deadChatHit(t, a, "dead.jsonl", "needle")
 
 	// Anchor by ordinal — must land on the needle (the 4th turn, index 3), even
 	// though four other turns share its timestamp.
@@ -196,7 +187,7 @@ func TestPreviewNoAnchor(t *testing.T) {
 		sessionlog.Event{T: "user", Text: "first needle", Time: "2026-07-10T00:00:00Z"},
 		sessionlog.Event{T: "assistant", Text: "second line", Time: "2026-07-10T01:00:00Z"},
 	)
-	uid := doSearch(t, a, "needle").Groups[0].UID
+	_, uid := deadChatHit(t, a, "dead.jsonl", "needle")
 	code, ar := doPreview(t, a, uid, "")
 	if code != 200 {
 		t.Fatalf("code = %d", code)
@@ -353,7 +344,7 @@ func TestPreviewOffersNoFork(t *testing.T) {
 		sessionlog.NewMeta("dead", "codex", "sonnet", "high", a.home),
 		sessionlog.Event{T: "user", Text: "hello needle", Time: "2026-07-10T00:00:00Z"},
 	)
-	uid := doSearch(t, a, "needle").Groups[0].UID
+	_, uid := deadChatHit(t, a, "dead.jsonl", "needle")
 
 	code, _, body := doPreviewRaw(t, a, "/api/preview?uid="+uid)
 	if code != 200 {
@@ -379,4 +370,19 @@ func TestPreviewNotFound(t *testing.T) {
 	if code, _ := doPreview(t, a, "", ""); code != 400 {
 		t.Errorf("missing uid code = %d, want 400", code)
 	}
+}
+
+// deadChatHit is the first hit of q in a deleted chat's log, read with the same
+// scanner the legacy search used, and that log's uid. Find never presents a
+// deleted chat (U-5), but /api/preview still opens such a log by its uid, so
+// these tests address the log directly.
+func deadChatHit(t *testing.T, a *app, file, q string) (sessionlog.Hit, string) {
+	t.Helper()
+	path := filepath.Join(a.sessionsDir, "archive", file)
+	res := sessionlog.ScanLog(path, q, sessionlog.ScanOptions{Before: searchCtxBefore, After: searchCtxAfter,
+		MaxHits: searchHitsPerFile, MaxBytes: searchBytesCap})
+	if len(res.Hits) == 0 {
+		t.Fatalf("no hit of %q in %s", q, file)
+	}
+	return res.Hits[0], res.UID
 }

@@ -399,8 +399,11 @@ Parameters (all optional):
   searched as its literal text. Find accepts the whole input; only the legacy
   `groups` clamp it to 128 runes.
 - `origin`: the frozen origin chat of the visit. A live node is `node:<id>`; a
-  chat that has a log header is named by its `uid` (a row's `chat.uid`). Without
-  an origin, `in:here` is a `no_current_chat` correction.
+  chat that has a log header is named by its `uid` (a row's `chat.uid`). A bare
+  value is the chat's `uid` when a chat has it; otherwise it is the id of a
+  header-less live node. A value that names no chat is an origin with no
+  This chat section. Without an origin, `in:here` is a `no_current_chat`
+  correction.
 - `cursor`: opaque; it names the generation, the section and the position, and
   must come from the same query and origin. A cursor of another query is
   `status: "invalid"`.
@@ -421,6 +424,18 @@ Parameters (all optional):
 - `sections`: with a frozen origin and no explicit scope, `this_chat` (its three
   strongest rows, `more` counts the rest, `next` pages on) then `other_chats`.
   Empty sections are omitted. Otherwise the answer is the flat `rows`.
+- Deleted chats are never returned. A deleted chat's log stays in
+  `sessions/archive/` and is neither indexed nor scanned; its title, its
+  messages and its files find nothing. A bookmark of a deleted chat still
+  answers with its own text and no chat (the source-gone fallback). A chat in the
+  Activities Archived tab is a live node: it is returned like any other, and its
+  `chat.archived` (and a candidate's `archived`) is true.
+- Bare categories. A category key with nothing else typed lists at once:
+  `chats:` by last activity (the newest message, else the creation stamp), flat;
+  `messages:` and `files:` as This chat (all rows) then Other chats, each newest
+  first; `bookmarks:` by stored time, flat; `notes:` one row per note by edit
+  time, flat. `type:<kind>` alone is the same query as its shortcut. Typed text
+  keeps the grouping and ranking above.
 - Each row: `kind` (`chat | message | note | bookmark | file`), a stable `id`, the
   evidence `field` (`title`, `filename`, `text`, `source`), an `excerpt`
   (`before`, `match`, `after` as raw text, never HTML), the owning `chat` (`kind`,
@@ -444,7 +459,8 @@ their own ids. A client that goes away during a query gets no find answer
 Legacy `groups` (temporary, U-1). Once the index is ready, `groups` is regrouped
 from the same first-page rows, with the pre-find kinds (`live | archived |
 bookmarks`), roles and caps (20 hits per group, 50 groups). Chat-title and note
-rows are left out of `groups`, which an old page cannot render. The new page
+rows are left out of `groups`, which an old page cannot render. Deleted chats are
+left out too. The new page
 never reads `groups`. This field is removed in a follow-up (see `FINAL.md`) once
 open pages have reloaded or one release has passed.
 

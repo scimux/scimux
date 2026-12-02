@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -130,7 +131,7 @@ func (ix *Index) Search(q findquery.Query, opt Options) Result {
 // SearchCtx answers q from this one segment. A cancelled context stops the
 // matching and returns its error with no rows.
 func (ix *Index) SearchCtx(ctx context.Context, q findquery.Query, opt Options) (Result, error) {
-	return searchSegments(ctx, 0, false, []*Index{ix}, q, opt)
+	return searchSegments(ctx, 0, false, []*Index{ix}, nil, q, opt)
 }
 
 // pageSize bounds a page: a missing or non-positive size is the default.
@@ -146,10 +147,10 @@ func pageSize(limit int) int {
 
 // searchSegments answers q from the segments of one generation. It reads only
 // those segments, so a publish that happens meanwhile does not change it.
-func searchSegments(ctx context.Context, gen uint64, partial bool, segs []*Index, q findquery.Query, opt Options) (Result, error) {
+func searchSegments(ctx context.Context, gen uint64, partial bool, segs []*Index, act map[string]time.Time, q findquery.Query, opt Options) (Result, error) {
 	res := Result{Gen: gen, Partial: partial}
 	qh := queryHash(q, opt)
-	grouped := opt.HasOrigin && q.Scope.Kind == findquery.ScopeNone
+	grouped := opt.HasOrigin && q.Scope.Kind == findquery.ScopeNone && !flatBrowse(q)
 	var c cursor
 	if opt.Cursor != "" {
 		var ok bool
@@ -166,13 +167,16 @@ func searchSegments(ctx context.Context, gen uint64, partial bool, segs []*Index
 	if terms == "" && scope == "" && !filtered(q) {
 		return Result{Status: StatusEmpty, Gen: gen, Partial: partial}, nil
 	}
-	hits, err := matches(ctx, segs, terms, q, scope)
+	hits, err := matches(ctx, segs, terms, q, scope, act)
 	if err != nil {
 		return Result{}, err
 	}
 	var merged map[*entry]bool
 	if q.Scope.Kind == findquery.ScopeNone {
 		hits, merged = mergeBookmarks(hits)
+	}
+	if terms == "" && onlyKinds(q, findquery.KindNote) {
+		hits = onePerNote(hits)
 	}
 	res.Status, res.Total = StatusOK, len(hits)
 	if grouped {
@@ -185,6 +189,47 @@ func searchSegments(ctx context.Context, gen uint64, partial bool, segs []*Index
 		res.Next = encodeCursor(gen, "", end, qh)
 	}
 	return res, nil
+}
+
+// flatBrowse reports a bare chats:, bookmarks: or notes: list (U-4): no terms,
+// and only kinds that list flat. Bare messages: and files: stay grouped.
+func flatBrowse(q findquery.Query) bool {
+	if q.Terms != "" || len(q.Kinds) == 0 {
+		return false
+	}
+	for _, k := range q.Kinds {
+		if k != findquery.KindChat && k != findquery.KindBookmark && k != findquery.KindNote {
+			return false
+		}
+	}
+	return true
+}
+
+// onlyKinds reports whether q names kinds and nothing but kind k.
+func onlyKinds(q findquery.Query, k findquery.Kind) bool {
+	if len(q.Kinds) == 0 {
+		return false
+	}
+	for _, x := range q.Kinds {
+		if x != k {
+			return false
+		}
+	}
+	return true
+}
+
+// onePerNote keeps the first (newest) section of each note, so a bare notes:
+// list has one row per note (U-4). hits arrive in rank order.
+func onePerNote(hits []hit) []hit {
+	seen := map[string]bool{}
+	out := hits[:0]
+	for _, h := range hits {
+		if id := h.e.item.Address.NoteID; !seen[id] {
+			seen[id] = true
+			out = append(out, h)
+		}
+	}
+	return out
 }
 
 // window returns the half-open range of a page of size rows from off.
@@ -352,20 +397,33 @@ type hit struct {
 
 // newer reports whether a sorts before b in recency: stamped items first,
 // newest first, then by ID, so equal stamps keep a stable order.
-func newer(a, b *entry) bool {
-	if a.hasTS != b.hasTS {
-		return a.hasTS
+func newer(a, b *entry, act map[string]time.Time) bool {
+	at, aok := rank(a, act)
+	bt, bok := rank(b, act)
+	if aok != bok {
+		return aok
 	}
-	if a.hasTS && !a.ts.Equal(b.ts) {
-		return b.ts.Before(a.ts)
+	if aok && !at.Equal(bt) {
+		return bt.Before(at)
 	}
 	return a.item.ID < b.item.ID
+}
+
+// rank is the recency stamp of an entry: a chat's last activity when the
+// generation knows one (U-4), else the item's own time.
+func rank(e *entry, act map[string]time.Time) (time.Time, bool) {
+	if e.item.Kind == KindChat {
+		if t, ok := act[e.owner]; ok {
+			return t, true
+		}
+	}
+	return e.ts, e.hasTS
 }
 
 // matches returns the items of every segment that pass the filters and contain
 // the lowered terms (every item when terms is empty), in rank order: tier, then
 // recency. It checks ctx before the first entry and every cancelEvery entries.
-func matches(ctx context.Context, segs []*Index, terms string, q findquery.Query, scope string) ([]hit, error) {
+func matches(ctx context.Context, segs []*Index, terms string, q findquery.Query, scope string, act map[string]time.Time) ([]hit, error) {
 	var hits []hit
 	n := 0
 	visit := func(e *entry) error {
@@ -410,7 +468,7 @@ func matches(ctx context.Context, segs []*Index, terms string, q findquery.Query
 		if ha.tier != hb.tier {
 			return ha.tier < hb.tier
 		}
-		return newer(ha.e, hb.e)
+		return newer(ha.e, hb.e, act)
 	})
 	return hits, nil
 }

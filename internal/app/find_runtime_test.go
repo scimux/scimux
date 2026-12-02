@@ -136,29 +136,21 @@ func TestFindSourcesReadTheSameLogsAsSearch(t *testing.T) {
 	live := a.sessionLogPath("poller-timeout")
 	writeFindChatLog(t, live, sessionlog.MetaEvent{Node: "poller-timeout", UID: "aaaaaaaaaaaaaaaa", Agent: "claude", Created: "2026-11-01T08:00:00Z"})
 	a.nodes = append(a.nodes, &Node{ID: "poller-timeout", Title: "poller timeout", CreatedAt: "2026-11-01T08:00:00Z", Agent: "claude"})
-	archived := filepath.Join(a.sessionsDir, "archive", "old-chat.jsonl")
-	writeFindChatLog(t, archived, sessionlog.MetaEvent{Node: "old chat", UID: "bbbbbbbbbbbbbbbb", Agent: "claude", Created: "2026-10-01T08:00:00Z"})
-	// Entries that are not archived logs are not chats.
-	if err := os.MkdirAll(filepath.Join(a.sessionsDir, "archive", "subdir.jsonl"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	// A deleted chat's log stays in sessions/archive: it is never a find source (U-5).
+	deleted := filepath.Join(a.sessionsDir, "archive", "old-chat.jsonl")
+	writeFindChatLog(t, deleted, sessionlog.MetaEvent{Node: "old chat", UID: "bbbbbbbbbbbbbbbb", Agent: "claude", Created: "2026-10-01T08:00:00Z"})
 	if err := os.WriteFile(filepath.Join(a.sessionsDir, "archive", "notes.txt"), []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
 	src := a.findSources()
-	if src.Live == nil || src.Archived == nil {
-		t.Fatal("the find sources name no live or archived chats")
+	if src.Live == nil {
+		t.Fatal("the find sources name no live chats")
 	}
 	wantLive := []findindex.ChatSource{{Path: live, Node: "poller-timeout", Title: "poller timeout",
 		Created: "2026-11-01T08:00:00Z", AssetsRoot: a.assetsDir}}
 	if got := src.Live(); !reflect.DeepEqual(got, wantLive) {
 		t.Fatalf("live chats = %+v, want %+v", got, wantLive)
-	}
-	wantArchived := []findindex.ChatSource{{Path: archived, Title: "old chat", Archived: true,
-		LegacyRef: "old-chat.jsonl", Created: "2026-10-01T08:00:00Z", Agent: "claude"}}
-	if got := src.Archived(); !reflect.DeepEqual(got, wantArchived) {
-		t.Fatalf("archived chats = %+v, want %+v", got, wantArchived)
 	}
 	if src.Notes == nil || src.Notes.Dir != a.notes.Dir || src.UI != a.uiPath {
 		t.Fatalf("notes or ui.json are not the app's: notes %+v ui %q", src.Notes, src.UI)
@@ -167,8 +159,8 @@ func TestFindSourcesReadTheSameLogsAsSearch(t *testing.T) {
 	for _, s := range a.searchCatalog() {
 		catalogue[s.path] = true
 	}
-	if len(catalogue) != 2 || !catalogue[live] || !catalogue[archived] {
-		t.Fatalf("search reads %v, want the live and archived logs", catalogue)
+	if len(catalogue) != 1 || !catalogue[live] || catalogue[deleted] {
+		t.Fatalf("search reads %v, want only the live log", catalogue)
 	}
 }
 
@@ -179,14 +171,5 @@ func TestFindRuntimeStopsNothingWhenNoIndexWasStarted(t *testing.T) {
 	}
 	if err := (&splitRuntime{}).Close(); err != nil {
 		t.Fatal(err)
-	}
-}
-
-// Without a sessions directory there are no archived chats to read.
-func TestArchivedCatalogWithoutASessionsDirectoryIsEmpty(t *testing.T) {
-	a := newTestApp(t, &fakeTmux{})
-	a.sessionsDir = ""
-	if got := a.archivedCatalog(); got != nil {
-		t.Fatalf("archived catalogue without a sessions directory = %+v, want none", got)
 	}
 }

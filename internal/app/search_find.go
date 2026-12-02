@@ -198,7 +198,8 @@ func findChatOf(c findindex.ChatRef, heads map[string]searchSource) findChatJSON
 	if c.Archived {
 		kind = "archived"
 	}
-	return findChatJSON{Kind: kind, Node: c.Node, UID: c.UID, Title: heads[chatRefKey(c)].title, Archived: c.Archived}
+	h := heads[chatRefKey(c)]
+	return findChatJSON{Kind: kind, Node: c.Node, UID: c.UID, Title: h.title, Archived: c.Archived || h.archived}
 }
 
 // chatRefKey is the key a chat's catalogue entry is found under.
@@ -214,7 +215,7 @@ func chatRefKey(c findindex.ChatRef) string {
 func coldRows(groups []searchGroupJSON) []findRowJSON {
 	out := []findRowJSON{}
 	for _, g := range groups {
-		chat := findChatJSON{Kind: g.Kind, Node: g.ID, UID: g.UID, Title: g.Title, Archived: g.Kind == "archived"}
+		chat := findChatJSON{Kind: g.Kind, Node: g.ID, UID: g.UID, Title: g.Title, Archived: g.Kind == "archived" || g.archived}
 		for _, h := range g.Hits {
 			row := findRowJSON{Kind: "message", Field: "text", Time: h.Time, Chat: chat,
 				Excerpt: findindex.Excerpt{Before: h.Before, Match: h.Match, After: h.After},
