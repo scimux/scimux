@@ -106,7 +106,10 @@ func (r *Runner) Tick(now time.Time) (Report, error) {
 	if err == nil {
 		r.strict = false
 	}
-	job := r.capture(now, rep, false)
+	var job *snapshotJob
+	if err == nil { // a failed pass left the states it started from, which are already persisted
+		job = r.capture(now, rep, false)
+	}
 	r.mu.Unlock()
 	r.flush(job)
 	return rep, err
@@ -128,7 +131,10 @@ func (r *Runner) TopUp(now time.Time, origin string) (Report, error) {
 	rep, err := r.m.Sweep(Input{Chats: chats, Notes: r.src.Notes, Bookmarks: bms},
 		Sweep{Due: func(p string) bool { return due[p] }, Bound: TopUpBytes})
 	r.note(now, rep, due)
-	job := r.capture(now, rep, false)
+	var job *snapshotJob
+	if err == nil { // a failed pass left the states it started from, which are already persisted
+		job = r.capture(now, rep, false)
+	}
 	r.mu.Unlock()
 	r.flush(job)
 	return rep, err

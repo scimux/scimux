@@ -280,7 +280,9 @@ type snapshotJob struct {
 // capture decides under the lock whether a snapshot is due: at once after a pass
 // that removed text, at shutdown, or else at most every FlushEvery while dirty.
 func (r *Runner) capture(now time.Time, rep Report, shutdown bool) *snapshotJob {
-	r.dirty = r.dirty || rep.Published
+	// A pass that changed no log leaves the persisted state as it was, so the
+	// first publish after a restart does not rewrite an unchanged snapshot.
+	r.dirty = r.dirty || len(rep.Changed) > 0 || rep.Purged
 	if !r.dirty || r.src.DataDir == "" || !(shutdown || rep.Purged || now.Sub(r.flushed) >= FlushEvery) {
 		return nil
 	}

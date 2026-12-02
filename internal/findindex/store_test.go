@@ -798,3 +798,19 @@ func TestAWaitingFileIsPersistedAndAnswersAfterARestart(t *testing.T) {
 		t.Fatalf("file rows after the restart %+v, scratch %+v", got, want)
 	}
 }
+
+// TestRestartWithoutChangesDoesNotRewriteTheSnapshot: a restart that finds every
+// log as the snapshot holds it publishes, and writes nothing.
+func TestRestartWithoutChangesDoesNotRewriteTheSnapshot(t *testing.T) {
+	lab := newRnLab(t)
+	rnClose(t, lab.runner(lab.dir))
+	before := readSnapshotRaw(t, lab.dir)
+	again := lab.runner(lab.dir)
+	rep := rnTick(t, again, rnT0)
+	if !rep.Published {
+		t.Fatal("the restarted runner did not publish")
+	}
+	if !bytes.Equal(readSnapshotRaw(t, lab.dir), before) {
+		t.Fatal("an unchanged restart rewrote the snapshot")
+	}
+}
