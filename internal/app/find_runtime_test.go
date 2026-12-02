@@ -156,7 +156,7 @@ func TestFindSourcesReadTheSameLogsAsSearch(t *testing.T) {
 		t.Fatalf("live chats = %+v, want %+v", got, wantLive)
 	}
 	wantArchived := []findindex.ChatSource{{Path: archived, Title: "old chat", Archived: true,
-		LegacyRef: "old-chat.jsonl", Created: "2026-10-01T08:00:00Z"}}
+		LegacyRef: "old-chat.jsonl", Created: "2026-10-01T08:00:00Z", Agent: "claude"}}
 	if got := src.Archived(); !reflect.DeepEqual(got, wantArchived) {
 		t.Fatalf("archived chats = %+v, want %+v", got, wantArchived)
 	}

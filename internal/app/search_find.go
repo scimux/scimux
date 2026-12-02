@@ -21,7 +21,7 @@ type findAnswerJSON struct {
 	Generation  uint64                 `json:"generation"`
 	Zone        string                 `json:"zone"`
 	ZoneInvalid bool                   `json:"zone_invalid"`
-	Tokens      []findquery.Token      `json:"tokens"`
+	Tokens      []findTokenJSON        `json:"tokens"`
 	Corrections []findquery.Correction `json:"corrections"`
 	Total       int                    `json:"total"`
 	Candidates  []findindex.Candidate  `json:"candidates,omitempty"`
@@ -133,12 +133,45 @@ func findColdAnswer(q findquery.Query, vis findVisit, groups []searchGroupJSON, 
 		Tokens: tokensOf(q), Corrections: correctionsOf(q), Partial: partial, Rows: coldRows(groups)}
 }
 
-// tokensOf and correctionsOf keep the JSON arrays empty rather than null.
-func tokensOf(q findquery.Query) []findquery.Token {
-	if q.Tokens == nil {
-		return []findquery.Token{}
+// findTokenJSON is one token of the answer. An applied from: or until: token also
+// carries the instant the index evaluates (UTC) and the precision it was written
+// at, so the browser labels the interval from the server's resolution.
+type findTokenJSON struct {
+	findquery.Token
+	Resolved *findBoundJSON `json:"resolved,omitempty"`
+}
+
+// findBoundJSON is one resolved bound: From inclusive, Until exclusive.
+type findBoundJSON struct {
+	Time      string `json:"time"`
+	Precision string `json:"precision"`
+}
+
+// tokensOf keeps the JSON array empty rather than null, and resolves each applied
+// from: and until: token to its bound.
+func tokensOf(q findquery.Query) []findTokenJSON {
+	out := make([]findTokenJSON, 0, len(q.Tokens))
+	for _, t := range q.Tokens {
+		tj := findTokenJSON{Token: t}
+		if t.Status == findquery.StatusOK {
+			switch strings.ToLower(t.Key) {
+			case "from":
+				tj.Resolved = boundOf(q.From)
+			case "until":
+				tj.Resolved = boundOf(q.Until)
+			}
+		}
+		out = append(out, tj)
 	}
-	return q.Tokens
+	return out
+}
+
+// boundOf is the resolved form of a set bound, nil when it is not set.
+func boundOf(b findquery.Bound) *findBoundJSON {
+	if !b.Set {
+		return nil
+	}
+	return &findBoundJSON{Time: b.Time.UTC().Format(time.RFC3339), Precision: string(b.Precision)}
 }
 
 func correctionsOf(q findquery.Query) []findquery.Correction {
@@ -202,22 +235,14 @@ func coldRows(groups []searchGroupJSON) []findRowJSON {
 	return out
 }
 
-// originPath is the log of the frozen origin chat, "" when this server holds no
-// such chat. The query-time top-up reads that log before the query runs.
-func originPath(ref findindex.ChatRef, cat []searchSource) string {
-	for _, s := range cat {
-		switch {
-		case ref.Node != "":
-			if s.kind == "live" && s.id == ref.Node {
-				return s.path
-			}
-		case s.kind == "archived" && s.uid == ref.UID:
-			return s.path
-		case s.kind == "live":
-			// A live chat is named by its log's header UID when it has one.
-			if m := readLogMeta(s.path); m != nil && m.UID == ref.UID {
-				return s.path
-			}
+// originLog is the log of the frozen origin chat, "" when the generation holds no
+// such chat. A node origin names a live chat; a uid origin names the chat whose
+// identity is that uid (a live chat's header uid, an archived chat's uid). The
+// query-time top-up reads that log before the query runs.
+func originLog(ref findindex.ChatRef, chats []findindex.ChatInfo) string {
+	for _, c := range chats {
+		if ref.Node != "" && c.Ref.Node == ref.Node || ref.Node == "" && ref.UID != "" && c.Ref.UID == ref.UID {
+			return c.Path
 		}
 	}
 	return ""

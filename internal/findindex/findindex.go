@@ -37,8 +37,9 @@ type ChatRef struct {
 	Archived bool
 }
 
-// ChatSource is one log to project. The caller supplies the title and the
-// creation stamp from the same places /api/search takes them today.
+// ChatSource is one log to project. The caller supplies the title, the
+// creation stamp and the archived chat's header facts (agent, fork eligibility)
+// from the same places /api/search takes them today.
 type ChatSource struct {
 	Path       string // session log file
 	Node       string // live node id; "" when archived
@@ -47,6 +48,8 @@ type ChatSource struct {
 	Archived   bool
 	LegacyRef  string // archived file name, the identity of a header-less archived log
 	AssetsRoot string // assets root for blob checks; live chats only
+	Agent      string // archived chats: the agent named by the header
+	Forkable   bool   // archived chats: whether the header's directory still exists
 }
 
 // Bookmark is the narrow projection of a ui.json bookmark the index reads. The

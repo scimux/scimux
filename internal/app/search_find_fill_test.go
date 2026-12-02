@@ -115,15 +115,15 @@ func TestFindChatNamesOnlyAChatThatExists(t *testing.T) {
 	}
 }
 
-// originPath finds the log of a live chat by node, or by the uid of its log's
-// header, and of an archived chat by its uid; anything else has no log.
+// originLog finds the log of a live chat by node, or by the uid of its chat
+// (a live chat's header uid), and of an archived chat by its uid; anything else
+// has no log. It reads the generation's chat table, not the disk.
 func TestOriginPathFindsTheLogOfEachKindOfOrigin(t *testing.T) {
 	live := filepath.Join(t.TempDir(), "live.jsonl")
-	writeFindChatLog(t, live, sessionlog.MetaEvent{UID: "uid-live", Node: "live1", Created: "2026-07-01T00:00:00Z"})
-	cat := []searchSource{
-		{kind: "live", id: "alpha", path: "/p/alpha"},
-		{kind: "live", id: "live1", path: live},
-		{kind: "archived", uid: "uid-old", path: "/p/old"},
+	chats := []findindex.ChatInfo{
+		{Path: "/p/alpha", Ref: findindex.ChatRef{Node: "alpha"}},
+		{Path: live, Ref: findindex.ChatRef{Node: "live1", UID: "uid-live"}},
+		{Path: "/p/old", Ref: findindex.ChatRef{UID: "uid-old", Archived: true}},
 	}
 	cases := []struct {
 		ref  findindex.ChatRef
@@ -134,10 +134,11 @@ func TestOriginPathFindsTheLogOfEachKindOfOrigin(t *testing.T) {
 		{findindex.ChatRef{UID: "uid-old", Archived: true}, "/p/old"},
 		{findindex.ChatRef{UID: "uid-live"}, live},
 		{findindex.ChatRef{UID: "nope"}, ""},
+		{findindex.ChatRef{}, ""},
 	}
 	for _, c := range cases {
-		if got := originPath(c.ref, cat); got != c.want {
-			t.Errorf("originPath(%+v) = %q, want %q", c.ref, got, c.want)
+		if got := originLog(c.ref, chats); got != c.want {
+			t.Errorf("originLog(%+v) = %q, want %q", c.ref, got, c.want)
 		}
 	}
 }

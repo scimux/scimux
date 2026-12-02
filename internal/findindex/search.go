@@ -239,8 +239,8 @@ func sectionPage(name string, hits []hit, merged map[*entry]bool, terms string, 
 		return Section{}, false
 	}
 	size := pageSize(opt.Limit)
-	if name == SectionThisChat && off == 0 {
-		size = thisChatShown
+	if name == SectionThisChat && off == 0 && terms != "" {
+		size = thisChatShown // a browse (no terms) lists every row, paged
 	}
 	start, end := window(len(hits), off, size)
 	sec := Section{Name: name, Total: len(hits), Rows: rowsOf(hits[start:end], merged, terms, opt)}

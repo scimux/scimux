@@ -7,7 +7,9 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
+	"github.com/scimux/scimux/internal/findquery"
 	"github.com/scimux/scimux/internal/sessionlog"
 )
 
@@ -73,5 +75,44 @@ func TestFindTokensCarryTheResolvedInterval(t *testing.T) {
 	}
 	if seen != 2 {
 		t.Errorf("saw %d bounded tokens in %s, want from and until", seen, rec.Body.String())
+	}
+}
+
+// An invalid from: token carries no resolution: only an applied bound does, and
+// a bound that is not set has no resolved form.
+func TestFindInvalidBoundTokensCarryNoResolution(t *testing.T) {
+	a := findFixture(t, true)
+	rec := httptest.NewRecorder()
+	a.handleSearch(rec, httptest.NewRequest("GET", "/api/search?q="+url.QueryEscape("from:soon until:2026-11-12"), nil))
+	var out struct {
+		Find struct {
+			Tokens []struct {
+				Key      string `json:"key"`
+				Status   string `json:"status"`
+				Resolved *struct {
+					Time string `json:"time"`
+				} `json:"resolved"`
+			} `json:"tokens"`
+		} `json:"find"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || len(out.Find.Tokens) != 2 {
+		t.Fatalf("tokens: %v (%s)", err, rec.Body.String())
+	}
+	if from := out.Find.Tokens[0]; from.Status != "invalid" || from.Resolved != nil {
+		t.Errorf("invalid from: %+v, want invalid and unresolved", from)
+	}
+	if until := out.Find.Tokens[1]; until.Status != "ok" || until.Resolved == nil || until.Resolved.Time != "2026-11-13T00:00:00Z" {
+		t.Errorf("until: %+v, want the named day's exclusive end", until)
+	}
+}
+
+// boundOf has a resolved form only for a set bound.
+func TestBoundOfIsNilUnlessTheBoundIsSet(t *testing.T) {
+	if got := boundOf(findquery.Bound{}); got != nil {
+		t.Errorf("unset bound resolved to %+v, want nil", got)
+	}
+	got := boundOf(findquery.Bound{Set: true, Time: time.Date(2026, 11, 1, 10, 0, 0, 0, time.FixedZone("", 3600)), Precision: findquery.PrecisionMinute})
+	if got == nil || got.Time != "2026-11-01T09:00:00Z" || got.Precision != "minute" {
+		t.Errorf("set bound resolved to %+v, want the UTC instant and its precision", got)
 	}
 }

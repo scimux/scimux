@@ -31,9 +31,14 @@ func TestFindCorpusHandlerLatency(t *testing.T) {
 
 	// Classes flagged with an origin (the G4a rule) send the first live chat as
 	// the frozen origin, so the here-scope class reads the origin as a client does.
+	// The origin is the uid a row names its chat by: a headed log is keyed by its
+	// uid, so node:<id> would match nothing. The first live chat with a header.
 	origin := ""
-	if live := a.liveCatalog(); len(live) > 0 {
-		origin = "&origin=" + url.QueryEscape("node:"+live[0].id)
+	for _, live := range a.liveCatalog() {
+		if m := readLogMeta(live.path); m != nil && m.UID != "" {
+			origin = "&origin=" + url.QueryEscape(m.UID)
+			break
+		}
 	}
 	var urls []string
 	for _, c := range findIndexClasses {

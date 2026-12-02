@@ -27,6 +27,31 @@ type Generation struct {
 	ID      uint64
 	Partial bool
 	segs    []*Index
+	chats   []ChatInfo
+}
+
+// ChatInfo is one chat of a published generation: its log, its identity, its
+// title and the archived header facts the caller supplied. An answer names its
+// chats from this table, so no query reads a log header or the catalogue.
+type ChatInfo struct {
+	Path     string
+	Ref      ChatRef
+	Title    string
+	Agent    string
+	Forkable bool
+}
+
+// Chats returns the chats of this generation, in input order.
+func (g *Generation) Chats() []ChatInfo { return g.chats }
+
+// chatInfos is the chat table of the given log states.
+func chatInfos(states []*logState) []ChatInfo {
+	out := make([]ChatInfo, 0, len(states))
+	for _, st := range states {
+		out = append(out, ChatInfo{Path: st.src.Path, Ref: st.chat.Chat, Title: st.chat.Title,
+			Agent: st.src.Agent, Forkable: st.src.Forkable})
+	}
+	return out
 }
 
 // Search answers q from this generation. A cursor must name this generation.
@@ -176,7 +201,7 @@ func (m *Maintainer) Sweep(in Input, sw Sweep) (Report, error) {
 	}
 	segs = append(segs, Build(central))
 	m.next++
-	g := &Generation{ID: m.next, Partial: partial, segs: segs}
+	g := &Generation{ID: m.next, Partial: partial, segs: segs, chats: chatInfos(states)}
 	m.mu.Lock()
 	if m.cur != nil {
 		m.held = append([]*Generation{m.cur}, m.held...)

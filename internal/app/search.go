@@ -175,6 +175,8 @@ func (a *app) findChats(srcs []searchSource) []findindex.ChatSource {
 			LegacyRef: s.legacyRef, Archived: s.kind == "archived"}
 		if s.kind == "live" {
 			cs.Node, cs.AssetsRoot = s.id, a.assetsDir
+		} else {
+			cs.Agent, cs.Forkable = s.agent, s.forkable
 		}
 		out = append(out, cs)
 	}
@@ -241,15 +243,15 @@ func (a *app) handleSearch(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, resp)
 		return
 	}
-	cat := a.searchCatalog()
-	if p := originPath(vis.opt.Origin, cat); vis.opt.HasOrigin && p != "" {
+	chats := run.Chats()
+	if p := originLog(vis.opt.Origin, chats); vis.opt.HasOrigin && p != "" {
 		_, _ = run.TopUp(vis.env.Now, p) // the origin's newest turn, before the query
 	}
 	res, err := run.Search(ctx, query, vis.opt)
 	if err != nil {
 		return // cancelled: nothing is published
 	}
-	heads := chatHeads(cat)
+	heads := chatHeads(a.warmCatalog(run.Chats()))
 	page := res.Rows
 	for _, sec := range res.Sections {
 		page = append(page, sec.Rows...)
@@ -432,6 +434,20 @@ func chatHeads(cat []searchSource) map[string]searchSource {
 		}
 	}
 	return heads
+}
+
+// warmCatalog is the catalogue a warm answer names its chats from: the live nodes
+// in memory and the archived chats as the index's generation holds them, so a
+// warm request reads no log header from disk.
+func (a *app) warmCatalog(chats []findindex.ChatInfo) []searchSource {
+	out := a.liveCatalog()
+	for _, c := range chats {
+		if c.Ref.Archived {
+			out = append(out, searchSource{kind: "archived", path: c.Path, uid: c.Ref.UID, title: c.Title,
+				agent: c.Agent, forkable: c.Forkable})
+		}
+	}
+	return out
 }
 
 // searchBookmarks reads ui.json through the narrow defensive reader. Any failure —
