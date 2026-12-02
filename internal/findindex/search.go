@@ -156,7 +156,7 @@ func pageSize(limit int) int {
 func searchSegments(ctx context.Context, gen uint64, partial bool, segs []*Index, act map[string]time.Time, q findquery.Query, opt Options) (Result, error) {
 	res := Result{Gen: gen, Partial: partial}
 	qh := queryHash(q, opt)
-	grouped := opt.HasOrigin && q.Scope.Kind == findquery.ScopeNone && !flatBrowse(q)
+	grouped := opt.HasOrigin && q.Scope.Kind == findquery.ScopeNone && opt.Chat == "" && !flatBrowse(q)
 	var c cursor
 	if opt.Cursor != "" {
 		var ok bool
@@ -165,7 +165,7 @@ func searchSegments(ctx context.Context, gen uint64, partial bool, segs []*Index
 			return Result{Status: StatusBadCursor, Gen: gen, Partial: partial}, nil
 		}
 	}
-	scope, status, cands := resolveScope(segs, q.Scope, opt)
+	scope, status, cands := resolveScope(segs, q.Scope, opt, act)
 	if status != StatusOK {
 		return Result{Status: status, Candidates: cands, Gen: gen, Partial: partial}, nil
 	}
@@ -346,7 +346,7 @@ func decodeCursor(s string) (cursor, bool) {
 // page a different answer.
 func queryHash(q findquery.Query, opt Options) string {
 	h := fnv.New32a()
-	h.Write([]byte(q.Canonical() + "\x00" + opt.Origin.Key() + strconv.FormatBool(opt.HasOrigin)))
+	h.Write([]byte(q.Canonical() + "\x00" + opt.Origin.Key() + strconv.FormatBool(opt.HasOrigin) + "\x00" + opt.Chat))
 	return fmt.Sprintf("%08x", h.Sum32())
 }
 
@@ -357,7 +357,16 @@ func filtered(q findquery.Query) bool {
 
 // resolveScope returns the chat key a scope names (empty when there is none),
 // or the status that stops the answer, with the candidates of an ambiguous title.
-func resolveScope(segs []*Index, sc findquery.Scope, opt Options) (string, Status, []Candidate) {
+// A chat key in opt overrides the query's scope (G10F-2).
+func resolveScope(segs []*Index, sc findquery.Scope, opt Options, act map[string]time.Time) (string, Status, []Candidate) {
+	if opt.Chat != "" {
+		for _, ix := range segs {
+			if ix.chatKeys[opt.Chat] {
+				return opt.Chat, StatusOK, nil
+			}
+		}
+		return "", StatusUnknownChat, nil
+	}
 	switch sc.Kind {
 	case findquery.ScopeHere:
 		if !opt.HasOrigin {
@@ -378,7 +387,7 @@ func resolveScope(segs []*Index, sc findquery.Scope, opt Options) (string, Statu
 				e := &ix.entries[i]
 				if e.item.Kind == KindChat && e.fields[0] == want {
 					cands = append(cands, Candidate{Key: e.owner, Title: e.item.Title,
-						Time: e.item.Time})
+						Time: e.item.Time, LastActivity: activityText(act, e.owner)})
 				}
 			}
 		}
@@ -639,4 +648,14 @@ func browseHead(e *entry, opt Options) string {
 		rs = rs[:n]
 	}
 	return sessionlog.CollapseWS(rs)
+}
+
+// activityText is a chat's last activity in RFC 3339 (UTC), "" when the table has
+// no message for the chat (G10F-2; the same form as the find rows' activity).
+func activityText(act map[string]time.Time, key string) string {
+	t, ok := act[key]
+	if !ok {
+		return ""
+	}
+	return t.UTC().Format(time.RFC3339)
 }

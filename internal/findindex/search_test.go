@@ -355,8 +355,11 @@ func TestSearchChatKeyScopesToThatChatOnly(t *testing.T) {
 	if byKey.Status != StatusOK {
 		t.Fatalf("chat key: status %q, want ok", byKey.Status)
 	}
-	if !reflect.DeepEqual(sortedIDs(byKey.Rows), sortedIDs(byHere.Rows)) {
-		t.Errorf("chat key rows %v, want the in:here rows %v", sortedIDs(byKey.Rows), sortedIDs(byHere.Rows))
+	// An unscoped query merges a bookmark into its message (the merge rule); in:here does
+	// not merge (its scope skips the rule, as before). The rows of the chat are compared
+	// without bookmark rows.
+	if !reflect.DeepEqual(sortedIDsNotBookmarks(byKey.Rows), sortedIDsNotBookmarks(byHere.Rows)) {
+		t.Errorf("chat key rows %v, want the in:here rows %v", sortedIDsNotBookmarks(byKey.Rows), sortedIDsNotBookmarks(byHere.Rows))
 	}
 	if len(byKey.Sections) != 0 {
 		t.Errorf("a scoped answer is flat: got %d sections", len(byKey.Sections))
@@ -407,4 +410,15 @@ func TestSearchCursorNamesTheChatScope(t *testing.T) {
 	if same.Status != StatusOK {
 		t.Errorf("the same scope follows its own cursor: status %q, want ok", same.Status)
 	}
+}
+
+// sortedIDsNotBookmarks is sortedIDs without the bookmark rows.
+func sortedIDsNotBookmarks(rows []Row) []string {
+	var keep []Row
+	for _, r := range rows {
+		if r.Kind != KindBookmark {
+			keep = append(keep, r)
+		}
+	}
+	return sortedIDs(keep)
 }
