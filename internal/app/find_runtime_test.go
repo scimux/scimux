@@ -174,3 +174,12 @@ func TestFindRuntimeStopsNothingWhenNoIndexWasStarted(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// Without a sessions directory there are no archived chats to read.
+func TestArchivedCatalogWithoutASessionsDirectoryIsEmpty(t *testing.T) {
+	a := newTestApp(t, &fakeTmux{})
+	a.sessionsDir = ""
+	if got := a.archivedCatalog(); got != nil {
+		t.Fatalf("archived catalogue without a sessions directory = %+v, want none", got)
+	}
+}
