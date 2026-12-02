@@ -329,3 +329,45 @@ func hasFindMatch(rows []findRowResp, match string) bool {
 	}
 	return false
 }
+
+// G10F-2: a candidate's key, sent as chat=, scopes the answer to that chat; each
+// candidate says its last activity; a key no chat has is unknown_chat.
+func TestFindChatKeyScopesToTheCandidate(t *testing.T) {
+	a := findFixture(t, true)
+	liveNode(a, &Node{ID: "gamma", Title: "Alpha", Agent: "claude", Dir: a.home, CreatedAt: "2026-07-14T00:00:00Z"})
+	appendLog(t, a, "gamma.jsonl", sessionlog.NewMeta("gamma", "claude", "", "", a.home))
+	publishFindIndex(t, a)
+	q := url.QueryEscape(`in:"Alpha" widget`)
+	amb := findGet(t, a, "/api/search?q="+q)
+	if amb.Find.Status != "ambiguous_chat" || len(amb.Find.Candidates) != 2 {
+		t.Fatalf("status %q candidates %d, want ambiguous_chat with 2", amb.Find.Status, len(amb.Find.Candidates))
+	}
+	var alphaKey, gammaKey string
+	for _, c := range amb.Find.Candidates {
+		if c["last_activity"] != "" {
+			alphaKey = c["key"].(string)
+		} else {
+			gammaKey = c["key"].(string)
+		}
+	}
+	if alphaKey == "" || gammaKey == "" {
+		t.Fatalf("candidates %+v: want one with a last activity (Alpha has turns) and one without (gamma has none)", amb.Find.Candidates)
+	}
+	scoped := findGet(t, a, "/api/search?q="+q+"&chat="+url.QueryEscape(alphaKey))
+	if scoped.Find.Status != "ok" || len(scoped.Find.Rows) == 0 {
+		t.Fatalf("chat=alpha: status %q rows %d, want ok with rows", scoped.Find.Status, len(scoped.Find.Rows))
+	}
+	for _, r := range scoped.Find.Rows {
+		if r.Chat.Node != "alpha" {
+			t.Errorf("chat=alpha row from %q, want alpha only", r.Chat.Node)
+		}
+	}
+	other := findGet(t, a, "/api/search?q="+q+"&chat="+url.QueryEscape(gammaKey))
+	if other.Find.Status != "ok" || len(other.Find.Rows) != 0 {
+		t.Errorf("chat=gamma: status %q rows %d, want ok with none (gamma has no turns)", other.Find.Status, len(other.Find.Rows))
+	}
+	gone := findGet(t, a, "/api/search?q="+q+"&chat=dddddddddddddddd")
+	if gone.Find.Status != "unknown_chat" {
+		t.Errorf("chat key no chat has: status %q, want unknown_chat", gone.Find.Status)
+	}
+}
