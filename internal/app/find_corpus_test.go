@@ -80,6 +80,15 @@ type findProfile struct {
 	blobs     int   // how many of those are blob-stored (the rest are inline)
 	notes     int
 	bookmarks int
+	// The bulk profile (G3-12, corpus-v2) only. turnBytes is the average prose
+	// of an ordinary turn (0 keeps the sentence writer); toolBytes pads each
+	// ordinary log with non-visible tool records to this size; deep48 is where
+	// the deep log's second token sits and deepEnd where its filler stops (both
+	// 0 for the other profiles).
+	turnBytes int
+	toolBytes int64
+	deep48    int64
+	deepEnd   int64
 }
 
 var findProfiles = map[string]findProfile{
@@ -87,7 +96,15 @@ var findProfiles = map[string]findProfile{
 		deepBytes: 8<<20 + 512<<10, assets: 2200, blobs: 750, notes: 14, bookmarks: 60},
 	"small": {name: "small", chats: 24, live: 8, legacy: 1, turns: 40,
 		deepBytes: 8<<20 + 256<<10, assets: 60, blobs: 6, notes: 6, bookmarks: 12},
+	"bulk": {name: "bulk", chats: 170, live: 45, legacy: 5, turns: 96,
+		deepBytes: 8<<20 + 512<<10, assets: 2300, blobs: 750, notes: 14, bookmarks: 60,
+		turnBytes: 420, toolBytes: 1<<20 + 64<<10, deep48: 48 << 20, deepEnd: 64<<20 + 512<<10},
 }
+
+// findToolRecordBytes is the size of one filler tool record in the bulk profile.
+// Tool records are never visible, so the filler carries no searchable text
+// beyond a never-match token.
+const findToolRecordBytes = 32 << 10
 
 // findLexicon is the body vocabulary. It holds no rare, deep, absent or
 // never-match token; "retry" appears twice, so it is the common term.
@@ -113,10 +130,11 @@ var (
 
 // Synthetic markers. Each has one known placement.
 const (
-	findDeepToken   = "marzipanvault" // only in the deep log, after 8 MiB
-	findRareTerm    = "quillfish"     // a few user turns in a few chats
-	findTitleTerm   = "harbor"        // chat titles and one turn
-	findFileTerm    = "figwhistle"    // one asset name in three chats
+	findDeepToken   = "marzipanvault"  // only in the deep log, after 8 MiB
+	findDeep48Token = "saffronlantern" // bulk profile only: the deep log, after 48 MiB
+	findRareTerm    = "quillfish"      // a few user turns in a few chats
+	findTitleTerm   = "harbor"         // chat titles and one turn
+	findFileTerm    = "figwhistle"     // one asset name in three chats
 	findAbsentTerm  = "zzqxnonexistent"
 	findNeverToken1 = "tokenvelvet"   // tool record title only
 	findNeverToken2 = "tokenquarry"   // error record only
@@ -187,6 +205,7 @@ type findCorpusStats struct {
 	Logs, Turns, Assets, Blobs, Inline int
 	Notes, Bookmarks, Items, Files     int
 	Bytes                              int64
+	LogBytes, LargestLog, VisibleBytes int64
 	TruthSHA                           string
 }
 
@@ -272,6 +291,25 @@ func (g *findGen) findBody(n int) string {
 		b.WriteByte(' ')
 	}
 	return b.String()
+}
+
+// proseFor is the prose of an ordinary turn: one sentence of sentenceWords
+// words, or in the bulk profile about turnBytes of prose.
+func (g *findGen) proseFor(sentenceWords int) string {
+	if g.p.turnBytes > 0 {
+		return g.findBody(g.p.turnBytes*3/4 + g.rng.Intn(g.p.turnBytes/2))
+	}
+	return g.findSentence(sentenceWords)
+}
+
+// padTools appends non-visible tool records, stamped ts, until the log holds
+// at least size bytes. Each record names the never-match token and filler.
+func (g *findGen) padTools(l *findLog, ts time.Time, size int64) {
+	for l.size() < size {
+		l.add(sessionlog.Event{T: "tool", Time: findTime(ts), Tool: &sessionlog.ToolEvent{
+			ID: fmt.Sprintf("tool-%s-%d", l.c.slug, l.rec), Title: findNeverToken1 + " " + g.findBody(findToolRecordBytes),
+			Kind: "execute", Status: "completed"}})
+	}
 }
 
 // turn appends a visible user or assistant record, and its truth item when
@@ -370,10 +408,10 @@ func (g *findGen) ordinaryChat(c *findChat, quota int) {
 		}
 		speaker := findSpeakers[(c.index+j)%len(findSpeakers)]
 		if j%2 == 1 {
-			g.turn(l, "assistant", "Agent: "+g.findSentence(9+g.rng.Intn(6)), ts)
+			g.turn(l, "assistant", "Agent: "+g.proseFor(9+g.rng.Intn(6)), ts)
 			continue
 		}
-		text := speaker + ": " + g.findSentence(7+g.rng.Intn(8))
+		text := speaker + ": " + g.proseFor(7+g.rng.Intn(8))
 		if c.index%19 == 4 && j == 8 {
 			text = speaker + ": " + findRareTerm + " handoff " + g.findSentence(5)
 		}
@@ -405,6 +443,9 @@ func (g *findGen) ordinaryChat(c *findChat, quota int) {
 		l.add(sessionlog.Event{T: "usage", Time: findTime(ts), Usage: &sessionlog.UsageEvent{
 			Used: 100, Size: 200, Model: "fixture-model"}})
 	}
+	if g.p.toolBytes > 0 {
+		g.padTools(l, ts, g.p.toolBytes)
+	}
 	g.chatItem(c)
 }
 
@@ -427,6 +468,15 @@ func (g *findGen) deepChat(c *findChat) {
 	g.turn(l, "user", "Ben: "+findDeepToken+" checkpoint moved to the lane.", ts)
 	ts = ts.Add(c.gap)
 	g.turn(l, "assistant", "Agent: "+g.findSentence(9), ts)
+	if g.p.deep48 > 0 {
+		// Bulk: non-visible filler to 48 MiB, the second token, filler to 64 MiB.
+		g.padTools(l, ts, g.p.deep48)
+		ts = ts.Add(c.gap)
+		g.turn(l, "user", "Chen: "+findDeep48Token+" checkpoint kept in the ledger.", ts)
+		g.padTools(l, ts, g.p.deepEnd)
+		ts = ts.Add(c.gap)
+		g.turn(l, "assistant", "Agent: "+g.findSentence(9), ts)
+	}
 	g.chatItem(c)
 }
 
@@ -658,6 +708,7 @@ func findCorpusGenerate(t *testing.T, root string, p findProfile) findCorpusStat
 		switch it.Kind {
 		case "message":
 			st.Turns++
+			st.VisibleBytes += int64(len(it.Text))
 		case "file":
 			st.Assets++
 		case "note":
@@ -682,32 +733,42 @@ func findCorpusGenerate(t *testing.T, root string, p findProfile) findCorpusStat
 	}
 	st.Items = len(g.truth)
 	st.TruthSHA = fmt.Sprintf("%x", sha256.Sum256(truth.Bytes()))
-	st.Logs, st.Blobs, st.Inline = findCountLogs(t, data), g.nBlob, g.nInline
+	st.Logs, st.LogBytes, st.LargestLog = findLogSizes(t, data)
+	st.Blobs, st.Inline = g.nBlob, g.nInline
 	st.Files, st.Bytes = findTreeSize(t, data)
 	findWriteStats(t, root, st)
-	if p.name == "acceptance" {
+	switch p.name {
+	case "acceptance":
 		findCheckAcceptance(t, st)
+	case "bulk":
+		findCheckBulk(t, st)
 	}
 	return st
 }
 
-// findCountLogs counts session logs (live and archived).
-func findCountLogs(t *testing.T, data string) int {
+// findLogSizes counts session logs (live and archived), and sums and maxes
+// their sizes.
+func findLogSizes(t *testing.T, data string) (n int, total, largest int64) {
 	t.Helper()
-	n := 0
 	err := filepath.WalkDir(filepath.Join(data, "sessions"), func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 		if !d.IsDir() && strings.HasSuffix(path, ".jsonl") {
+			info, err := d.Info()
+			if err != nil {
+				return err
+			}
 			n++
+			total += info.Size()
+			largest = max(largest, info.Size())
 		}
 		return nil
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return n
+	return n, total, largest
 }
 
 // findTreeSize returns the file count and total bytes of the data directory.
@@ -739,9 +800,11 @@ func findTreeSize(t *testing.T, data string) (int, int64) {
 func findWriteStats(t *testing.T, root string, st findCorpusStats) {
 	t.Helper()
 	text := fmt.Sprintf("profile %s\nseed %d\nlogs %d\nbytes %d\nfiles %d\nturns %d\n"+
-		"assets %d\nblobs %d\ninline %d\nnotes %d\nbookmarks %d\nitems %d\ntruth.jsonl sha256 %s\n",
+		"assets %d\nblobs %d\ninline %d\nnotes %d\nbookmarks %d\nitems %d\ntruth.jsonl sha256 %s\n"+
+		"log bytes %d\nlargest log bytes %d\nvisible text bytes %d\n",
 		st.Profile, findCorpusSeed, st.Logs, st.Bytes, st.Files, st.Turns,
-		st.Assets, st.Blobs, st.Inline, st.Notes, st.Bookmarks, st.Items, st.TruthSHA)
+		st.Assets, st.Blobs, st.Inline, st.Notes, st.Bookmarks, st.Items, st.TruthSHA,
+		st.LogBytes, st.LargestLog, st.VisibleBytes)
 	if err := os.WriteFile(filepath.Join(root, "corpus-stats.txt"), []byte(text), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -753,6 +816,16 @@ func findCheckAcceptance(t *testing.T, st findCorpusStats) {
 	if st.Logs < 155 || st.Bytes < 235<<20 || st.Turns < 15500 || st.Assets < 2200 {
 		t.Fatalf("acceptance floors missed: logs %d (≥155) bytes %d (≥235 MB) turns %d (≥15500) assets %d (≥2200)",
 			st.Logs, st.Bytes, st.Turns, st.Assets)
+	}
+}
+
+// findCheckBulk enforces the G3-12 floors on the bulk corpus (corpus-v2).
+func findCheckBulk(t *testing.T, st findCorpusStats) {
+	t.Helper()
+	if st.LogBytes < 240<<20 || st.VisibleBytes < 15<<20 || st.Turns < 18000 ||
+		st.Assets < 2300 || st.LargestLog < 64<<20 {
+		t.Fatalf("bulk floors missed: log bytes %d (≥240 MB) visible %d (≥15 MB) turns %d (≥18000) assets %d (≥2300) largest log %d (≥64 MB)",
+			st.LogBytes, st.VisibleBytes, st.Turns, st.Assets, st.LargestLog)
 	}
 }
 
