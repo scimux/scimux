@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/scimux/scimux/internal/asset"
 	"github.com/scimux/scimux/internal/sessionlog"
 	"github.com/scimux/scimux/internal/transcript"
 )
@@ -67,9 +68,9 @@ func (a *app) handlePreview(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "not found", 404)
 		return
 	}
-	// U-5: a deleted chat is never presented, not even its window. Only a live
-	// node's log is read below, so no deleted turn text leaves the server.
-	if nodeID == "" {
+	// U-6: Find opts in with live=1, and only then is a deleted chat refused. Every
+	// other caller (notes, bookmarks, the chat-preview modal) keeps the base window.
+	if nodeID == "" && r.URL.Query().Get("live") == "1" {
 		http.Error(w, "This chat was deleted", http.StatusGone)
 		return
 	}
@@ -126,7 +127,16 @@ func (a *app) handlePreview(w http.ResponseWriter, r *http.Request) {
 	// read "unavailable" in the preview and fine one tap later, which teaches the
 	// user that the preview lies. A deleted node's assets were archived away with
 	// it, so there the marker degrades to an inert chip, as before.
-	window, assets := a.projectTurns(nodeID, window)
+	var assets map[string]any
+	if nodeID != "" {
+		window, assets = a.projectTurns(nodeID, window)
+	} else {
+		empty := map[string]sessionlog.AssetEvent{}
+		for i := range window {
+			window[i].Text = asset.Project(window[i].Text, empty)
+			window[i].Text = asset.ProjectAgentPaths(window[i].Text, empty)
+		}
+	}
 
 	resp := previewResponse{
 		UID:             uid,

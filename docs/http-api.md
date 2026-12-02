@@ -485,7 +485,11 @@ boundary (`Sec-Fetch-Site`); this endpoint is otherwise unchanged.
 ### `GET /api/preview?uid=<uid>&seg=<n>&rec=<n>&at=<time>`
 
 The read-only turn window a search hit (or bookmark) opens onto its surrounding
-conversation — for **every** hit, live or deleted. It is deliberately not
+conversation — for **every** hit, live or deleted, on the base surface (notes,
+bookmarks and the chat-preview modal). Universal Find asks with the opt-in
+`live=1`: then a deleted chat is refused with `410 Gone` and the body
+`This chat was deleted` (no turn text is returned). Without `live=1` a deleted
+chat's window is served as it always was. It is deliberately not
 `GET /api/nodes/{id}/chat`: no composer, no polling, no history, no mechanics —
 just a photo of the turns around the hit. `uid` is required (the log's on-disk
 identity from a search group or bookmark address). The hit is anchored by its
@@ -509,7 +513,8 @@ either side. Live nodes project assets the same way chat does; a deleted node's
 blobs were archived away, so asset markers render as inert "unavailable" chips.
 This surface does not describe forkability (`forkable`, `dir`, and `effort` are
 not returned). Missing `uid` is `400`; every other failure (unknown uid,
-unreadable log, traversal attempt) degrades to `404`.
+unreadable log, traversal attempt) degrades to `404`. `live=1` is the only
+parameter Find adds (U-6); with it a deleted chat is `410`.
 
 The response carries `Cache-Control: no-store` (R-cache): a preview is history.
 
