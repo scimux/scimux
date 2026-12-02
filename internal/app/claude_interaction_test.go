@@ -21,10 +21,10 @@ func TestClaudeInteractionLimitsPinned(t *testing.T) {
 	if interactionQuestionTextMax != 2048 || interactionOptionLabelMax != 512 || interactionOptionDescMax != 2048 {
 		t.Fatalf("question limits text=%d label=%d desc=%d", interactionQuestionTextMax, interactionOptionLabelMax, interactionOptionDescMax)
 	}
-	if interactionHeaderMax != 80 || interactionPreviewMax != 2048 || interactionHookTimeoutSec != 180 {
+	if interactionHeaderMax != 80 || interactionPreviewMax != 2048 || interactionHookTimeoutSec != 2000000 {
 		t.Fatalf("header=%d preview=%d timeout=%d", interactionHeaderMax, interactionPreviewMax, interactionHookTimeoutSec)
 	}
-	if interactionHelperDeadline != 150*time.Second || interactionRejectMargin != 15*time.Second || interactionAnswerWindow != 135*time.Second {
+	if interactionHelperDeadline != 1999970*time.Second || interactionRejectMargin != 15*time.Second || interactionAnswerWindow != 1999955*time.Second {
 		t.Fatalf("deadlines helper=%s margin=%s window=%s", interactionHelperDeadline, interactionRejectMargin, interactionAnswerWindow)
 	}
 	if interactionHelperDeadline >= time.Duration(interactionHookTimeoutSec)*time.Second {

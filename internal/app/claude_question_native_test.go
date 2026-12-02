@@ -492,7 +492,7 @@ func TestQuestionViewAtDeadlineInstants(t *testing.T) {
 	if !ok || later.Phase != "native" || len(later.NativeChoices) != 2 {
 		t.Fatalf("days later = %+v ok=%v", later, ok)
 	}
-	if interactionAnswerWindow != 135*time.Second || interactionHelperDeadline != 150*time.Second || claudeAskedTTL != 4*time.Hour {
+	if interactionAnswerWindow != 1999955*time.Second || interactionHelperDeadline != 1999970*time.Second || claudeAskedTTL != 4*time.Hour {
 		t.Fatal("a boundary test lengthened a deadline")
 	}
 }
