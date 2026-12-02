@@ -1138,6 +1138,7 @@ test("a server correction and a local correction are shown distinct from zero re
 
 function findFlow(overrides = {}){
   const jumps = [], downloads = [], origins = [], owners = [], focusJumps = [];
+  const copies = [], newActivity = [];
   const writes = [];
   const storage = {
     _map: new Map(),
@@ -1176,6 +1177,8 @@ function findFlow(overrides = {}){
       assetURL: overrides.assetURL,
       focusJump: overrides.focusJump || ((plan, t) => focusJumps.push({ plan, kind: t.kind, via: t.via })),
       download: t => downloads.push(t),
+      copyText: overrides.copyText || (t => copies.push(t)),
+      startNewActivity: overrides.startNewActivity || (t => newActivity.push(t)),
       checkTarget: overrides.checkTarget,
       chats: () => [{ title: "poller timeout", uid: "aaaaaaaaaaaaaaaa", node: "poller-timeout" },
         { title: "harbor sync", uid: "bbbbbbbbbbbbbbbb", node: "" }],
@@ -1183,7 +1186,7 @@ function findFlow(overrides = {}){
   });
   h.feature.bind();
   h.feature.open();
-  return { ...h, jumps, downloads, origins, owners, focusJumps, writes, requests, calls, storage };
+  return { ...h, jumps, downloads, origins, owners, focusJumps, copies, newActivity, writes, requests, calls, storage };
 }
 
 function key(h, k, extra = {}){
@@ -3646,4 +3649,119 @@ test("G10F3 coverage: a page with no ghost element and no field to draw it on st
   assert.equal(h.roots.searchinput.value, "f", "the field still takes the text");
   assert.equal(h.roots.searchghost, undefined, "no element is drawn");
   h.feature.destroy();
+});
+
+/* ---------- G10F4: R1 focus, R2 landing, F9 owner, U-11 new:, U-13 recents and modifiers ---------- */
+
+test("G10F4 R1: a result row can take the focus, so a restored visit can land on it", async () => {
+  const h = findFlow();
+  await typeQuery(h, "poller");
+  assert.match(h.roots.searchfeed.innerHTML, /id="find-row-0"[^>]*tabindex="-1"/);
+});
+
+test("G10F4 R1: a restored visit with no row element lands in the field, not outside Find", async () => {
+  const h = findFlow();
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  key(h, "Enter");
+  h.document.activeElement = { outside: true };
+  h.document.getElementById = () => null;
+  h.feature.open();
+  h.flush(0);
+  await settle();
+  assert.equal(h.document.activeElement, h.roots.searchinput, "the field takes the focus");
+});
+
+test("G10F4 R2: a keyboard jump lands on the composer when it takes a message, else on the chat title", () => {
+  assert.equal(find.jumpLanding("composer", { composerEditable: true }), "composer");
+  assert.equal(find.jumpLanding("composer", { composerEditable: false }), "title", "never the body");
+  assert.equal(find.jumpLanding("section", { composerEditable: false }), "section");
+});
+
+test("G10F4 F9: a file row with its owning turn jumps by that turn's address, with no preview fetch", async () => {
+  const row = { ...g10FileRow(), owner: { segment: 0, record: 3 } };
+  const h = findFlow({ answers: [g10FileAnswer(row)] });
+  await typeQuery(h, "release");
+  key(h, "ArrowDown");
+  key(h, "Enter");
+  assert.equal(h.jumps.length, 1);
+  assert.equal(h.jumps[0].record, 3, "the owning turn's record, not the file's own");
+  assert.equal(h.calls.filter(c => c.url.startsWith("/api/preview")).length, 0);
+});
+
+test("G10F4 U-11: ne completes to new:, while n alone stays notes:", () => {
+  const h = findFlow();
+  typeRaw(h, "ne");
+  assert.equal(ghostOf(h), "w:");
+  typeRaw(h, "n");
+  assert.equal(ghostOf(h), "otes:");
+});
+
+test("G10F4 U-11: new: is one command row; no search is sent; Enter opens New Activity with its text", async () => {
+  const h = findFlow();
+  const before = h.requests.length;
+  await typeQuery(h, "new: poller timeout");
+  assert.equal(h.requests.length, before, "the command sends no search request");
+  assert.match(h.roots.searchfeed.innerHTML, /Start a new activity: poller timeout/);
+  key(h, "ArrowDown");
+  key(h, "Enter");
+  assert.deepEqual(h.newActivity, ["poller timeout"]);
+  assert.equal(h.jumps.length, 0);
+});
+
+test("G10F4 U-13a: ↑ in the empty field steps back through recent searches; ↓ past the newest empties it", () => {
+  const h = findFlow();
+  h.storage._map.set("scimux-search-recents", JSON.stringify(["harbor sync", "poller timeout"]));
+  key(h, "ArrowUp");
+  assert.equal(h.roots.searchinput.value, "harbor sync");
+  key(h, "ArrowUp");
+  assert.equal(h.roots.searchinput.value, "poller timeout");
+  key(h, "ArrowDown");
+  assert.equal(h.roots.searchinput.value, "harbor sync");
+  key(h, "ArrowDown");
+  assert.equal(h.roots.searchinput.value, "", "past the newest, the field is empty again");
+});
+
+test("G10F4 U-13b: ⌥Enter copies the selected row's text and confirms it; no jump", async () => {
+  const h = findFlow();
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  key(h, "Enter", { altKey: true });
+  assert.equal(h.copies.length, 1);
+  assert.ok(h.copies[0].length > 0, "the copied text is the row's text");
+  assert.equal(h.effects.toasts.at(-1), "Copied.");
+  assert.equal(h.jumps.length, 0);
+});
+
+test("G10F4 U-13b: ⌘Enter on a file row downloads it and Find stays open", async () => {
+  const h = findFlow({ answers: [g10FileAnswer(g10FileRow())] });
+  await typeQuery(h, "release");
+  key(h, "ArrowDown");
+  key(h, "Enter", { metaKey: true });
+  assert.equal(h.downloads.length, 1);
+  assert.equal(h.roots.searchoverlay.hidden, false);
+  assert.equal(h.jumps.length, 0);
+});
+
+test("G10F4 U-13b: ⇧Enter opens the read-only preview window of the selected row; no jump", async () => {
+  const h = findFlow();
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  key(h, "Enter", { shiftKey: true });
+  assert.equal(h.effects.preview.length, 1);
+  assert.equal(h.jumps.length, 0);
+});
+
+test("G10F4 U-13b: the preview pane lists copy and window with their shortcuts; a file lists download", async () => {
+  const h = findFlow();
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  key(h, "ArrowRight");
+  assert.match(h.roots.searchpreview.innerHTML, /data-action="copy"[\s\S]*⌥Enter/);
+  assert.match(h.roots.searchpreview.innerHTML, /data-action="window"[\s\S]*⇧Enter/);
+  const f = findFlow({ answers: [g10FileAnswer(g10FileRow())] });
+  await typeQuery(f, "release");
+  key(f, "ArrowDown");
+  key(f, "ArrowRight");
+  assert.match(f.roots.searchpreview.innerHTML, /data-action="download"[\s\S]*⌘Enter/);
 });
