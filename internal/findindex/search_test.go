@@ -229,8 +229,9 @@ func TestSearchKindAndFormatFilters(t *testing.T) {
 			if res.Status != StatusOK {
 				t.Fatalf("status %q, want ok", res.Status)
 			}
-			if got := orderedIDs(res.Rows); !reflect.DeepEqual(got, c.want) {
-				t.Errorf("rows\n got %v\nwant %v", got, c.want)
+			// Order is checked by the ranking tests; this table compares sets.
+			if got, want := sortedIDs(res.Rows), sorted(c.want...); !reflect.DeepEqual(got, want) {
+				t.Errorf("rows\n got %v\nwant %v", got, want)
 			}
 		})
 	}
