@@ -1136,7 +1136,7 @@ test("a server correction and a local correction are shown distinct from zero re
 /* ---------- Find flow (G7): keys, zones, jump, download, tokens, storage ---------- */
 
 function findFlow(overrides = {}){
-  const jumps = [], downloads = [], origins = [], owners = [];
+  const jumps = [], downloads = [], origins = [], owners = [], focusJumps = [];
   const writes = [];
   const storage = {
     _map: new Map(),
@@ -1172,6 +1172,7 @@ function findFlow(overrides = {}){
       zone: "UTC",
       onJump: overrides.onJump || (t => jumps.push(t)),
       onOwnerTurn: overrides.onOwnerTurn || (o => owners.push(o)),
+      focusJump: overrides.focusJump || ((plan, t) => focusJumps.push({ plan, kind: t.kind, via: t.via })),
       download: t => downloads.push(t),
       checkTarget: overrides.checkTarget,
       chats: () => [{ title: "poller timeout", uid: "aaaaaaaaaaaaaaaa", node: "poller-timeout" },
@@ -1180,7 +1181,7 @@ function findFlow(overrides = {}){
   });
   h.feature.bind();
   h.feature.open();
-  return { ...h, jumps, downloads, origins, owners, writes, requests, calls, storage };
+  return { ...h, jumps, downloads, origins, owners, focusJumps, writes, requests, calls, storage };
 }
 
 function key(h, k, extra = {}){
@@ -3378,4 +3379,58 @@ test("G10F3-F9 a tap on a file row names the same owning turn as Enter", async (
   assert.equal(h.jumps.length, 1);
   assert.equal(h.owners.length, 1);
   assert.equal(h.owners[0].time, "2026-11-01T08:02:00Z");
+});
+
+/* ---------- G10F3-U8: a keyboard jump lands in the message and the prompt ---------- */
+test("G10F3-U8 the keyboard decision: a jump from the keyboard asks for the prompt, a note's for its section, a tap for nothing", () => {
+  assert.equal(find.jumpFocusPlan({ via: "key", kind: "message" }), "prompt");
+  assert.equal(find.jumpFocusPlan({ via: "key", kind: "file" }), "prompt");
+  assert.equal(find.jumpFocusPlan({ via: "key", kind: "bookmark" }), "prompt");
+  assert.equal(find.jumpFocusPlan({ via: "key", kind: "chat" }), "prompt");
+  assert.equal(find.jumpFocusPlan({ via: "key", kind: "note" }), "section");
+  assert.equal(find.jumpFocusPlan({ via: "tap", kind: "message" }), null, "a tap never focuses the prompt");
+  assert.equal(find.jumpFocusPlan({ via: "tap", kind: "note" }), null);
+  assert.equal(find.jumpFocusPlan({ kind: "message" }), null, "no keyboard, no focus");
+});
+
+test("G10F3-U8 Enter in the list asks the shell to focus the prompt for a message row", async () => {
+  const h = findFlow();
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  key(h, "Enter");
+  assert.equal(h.focusJumps.length, 1);
+  assert.equal(h.focusJumps[0].plan, "prompt");
+  assert.equal(h.focusJumps[0].kind, "message");
+});
+
+test("G10F3-U8 a tap on a row asks for no focus at all", async () => {
+  const h = findFlow();
+  await typeQuery(h, "poller");
+  h.roots.searchfeed.dispatch("click", { target: { closest: sel => sel === "[data-row]" ? { dataset: { row: "0" } } : null } });
+  assert.equal(h.jumps.length, 1, "the tap still jumps");
+  assert.deepEqual(h.focusJumps, [], "and does not focus the prompt");
+});
+
+test("G10F3-U8 Enter on a note row asks for the note's section, and Enter in the preview's jump action asks for the prompt", async () => {
+  const note = findAnswerFixture({ sections: [{ name: "this_chat", total: 1, more: 0, next: "", rows: [
+    { kind: "note", id: "note|n1", field: "text", title: "release notes", time: "2026-11-01T08:00:00Z",
+      excerpt: { before: "", match: "poller", after: "" }, chat: { kind: "note", title: "" },
+      address: { note_id: "nnnnnnnn", section_id: "ssssssss" }, bookmarked: false },
+    { kind: "message", id: "message|aaaa|0|2", field: "text", time: "2026-11-01T08:00:00Z",
+      excerpt: { before: "", match: "poller", after: "" },
+      chat: { kind: "live", node: "poller-timeout", uid: "aaaaaaaaaaaaaaaa", title: "poller timeout", archived: false },
+      address: { segment: 0, record: 2 }, bookmarked: false },
+  ] }] });
+  const h = findFlow({ answers: [note] });
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  key(h, "Enter");
+  assert.equal(h.focusJumps[0].plan, "section");
+  const g = findFlow({ answers: [note] });
+  await typeQuery(g, "poller");
+  key(g, "ArrowDown"); key(g, "ArrowDown");
+  key(g, "ArrowRight");
+  await settle();
+  key(g, "Enter");
+  assert.equal(g.focusJumps.at(-1).plan, "prompt", "the preview's jump is a keyboard jump too");
 });
