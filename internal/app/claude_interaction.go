@@ -326,7 +326,9 @@ func parseInteractionQuestion(raw []byte, index int) (claudeInteractionQuestion,
 		size += len(opt.Label) + len(opt.Description)
 		question.Options = append(question.Options, opt)
 	}
-	if claudeMultiJoinAmbiguous(labels) {
+	// A single-select answer is exactly one label, so only a multi-select ", "
+	// join can be ambiguous. Single-select comma labels stay structured.
+	if question.Multi && claudeMultiJoinAmbiguous(labels) {
 		return claudeInteractionQuestion{}, "ambiguous labels", 0
 	}
 	return question, "", size
