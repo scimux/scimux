@@ -75,19 +75,19 @@ type Input struct {
 // ordinals; notes carry the note and section ids; bookmarks carry the stored
 // source uid and address.
 type Address struct {
-	Segment    int
-	Record     int
-	NoteID     string
-	SectionID  string
-	SourceUID  string
-	SourceNode string
+	Segment    int    `json:"segment"`
+	Record     int    `json:"record"`
+	NoteID     string `json:"note_id,omitempty"`
+	SectionID  string `json:"section_id,omitempty"`
+	SourceUID  string `json:"source_uid,omitempty"`
+	SourceNode string `json:"source_node,omitempty"`
 }
 
 // FileInfo describes one asset version.
 type FileInfo struct {
-	AssetID      string
-	Version      string // SHA-256 of the bytes; "" when the record carries none
-	Availability Availability
+	AssetID      string       `json:"asset_id"`
+	Version      string       `json:"version"` // SHA-256 of the bytes; "" when the record carries none
+	Availability Availability `json:"availability"`
 }
 
 // Item is one searchable unit. Title, Heading, Body, Context are the separately

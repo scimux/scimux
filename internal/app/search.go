@@ -2,6 +2,7 @@ package app
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"net/http"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/scimux/scimux/internal/findindex"
+	"github.com/scimux/scimux/internal/findquery"
 	"github.com/scimux/scimux/internal/sessionlog"
 )
 
@@ -69,6 +71,7 @@ type searchResponseJSON struct {
 	Query   string            `json:"query"`
 	Groups  []searchGroupJSON `json:"groups"`
 	Partial bool              `json:"partial"`
+	Find    *findAnswerJSON   `json:"find,omitempty"`
 }
 
 // searchSource is one log to scan plus the group header it produces. It is
@@ -85,6 +88,7 @@ type searchSource struct {
 	agent     string
 	forkable  bool
 	created   string // creation stamp: the node's CreatedAt, or the archived meta's Created
+	uid       string // archived: the chat's identity, the meta UID or "legacy:<name>"
 }
 
 // searchCatalog enumerates every log the corpus can match this request: the live
@@ -132,12 +136,12 @@ func (a *app) archivedCatalog() []searchSource {
 		}
 		path := filepath.Join(archiveDir, e.Name())
 		meta := readLogMeta(path)
-		src := searchSource{kind: "archived", path: path, legacyRef: e.Name()}
+		src := searchSource{kind: "archived", path: path, legacyRef: e.Name(), uid: "legacy:" + e.Name()}
 		if meta != nil {
 			src.created = meta.Created
 		}
 		if meta != nil && meta.UID != "" {
-			src.title = meta.Node
+			src.uid, src.title = meta.UID, meta.Node
 			src.agent = meta.Agent
 			src.forkable = meta.Agent != "" && meta.Dir != "" && dirExists(meta.Dir)
 		}
@@ -220,16 +224,53 @@ func dirExists(path string) bool {
 // everything downstream is defensive — a missing log, a torn line, an
 // unparseable ui.json all degrade to fewer hits, never a 500.
 func (a *app) handleSearch(w http.ResponseWriter, r *http.Request) {
-	q := strings.TrimSpace(r.URL.Query().Get("q"))
-	// Query-length caps, in order: a too-short query returns empty (the field is
-	// searched live as it's typed); a too-long one is clamped so its cost is bounded.
+	w.Header().Set("Cache-Control", "no-store")
+	raw := r.URL.Query().Get("q")
+	q := strings.TrimSpace(raw)
+	// Legacy groups keep the 128-rune clamp; find parses the whole input.
 	if qr := []rune(q); len(qr) > maxSearchQuery {
 		q = string(qr[:maxSearchQuery])
 	}
-	resp := searchResponseJSON{Query: q, Groups: []searchGroupJSON{}}
-	if len([]rune(q)) < minSearchQuery {
+	ctx := r.Context()
+	vis := findVisitOf(r, time.Now())
+	query := findquery.Parse(raw, vis.env)
+	run := a.findRunner()
+	if run == nil || run.Status() != findindex.StatusOK {
+		resp := a.searchScan(ctx, q)
+		resp.Find = findColdAnswer(query, vis, resp.Groups, resp.Partial)
 		writeJSON(w, resp)
 		return
+	}
+	cat := a.searchCatalog()
+	if p := originPath(vis.opt.Origin, cat); vis.opt.HasOrigin && p != "" {
+		_, _ = run.TopUp(vis.env.Now, p) // the origin's newest turn, before the query
+	}
+	res, err := run.Search(ctx, query, vis.opt)
+	if err != nil {
+		return // cancelled: nothing is published
+	}
+	heads := chatHeads(cat)
+	page := res.Rows
+	for _, sec := range res.Sections {
+		page = append(page, sec.Rows...)
+	}
+	resp := searchResponseJSON{Query: q, Groups: []searchGroupJSON{}, Partial: res.Partial}
+	if n := len([]rune(strings.TrimSpace(raw))); n >= minSearchQuery && n <= maxSearchQuery {
+		var capped bool
+		resp.Groups, capped = legacyGroups(page, heads)
+		resp.Partial = resp.Partial || capped
+	}
+	resp.Find = findWarmAnswer(res, query, vis, heads)
+	writeJSON(w, resp)
+}
+
+// searchScan answers q from a scan of every log, as the search did before the
+// index: the legacy groups and their partial flag. It serves until the first
+// generation is published.
+func (a *app) searchScan(ctx context.Context, q string) searchResponseJSON {
+	resp := searchResponseJSON{Query: q, Groups: []searchGroupJSON{}}
+	if len([]rune(q)) < minSearchQuery {
+		return resp
 	}
 
 	opt := sessionlog.ScanOptions{
@@ -256,7 +297,6 @@ func (a *app) handleSearch(w http.ResponseWriter, r *http.Request) {
 			liveSrc[src.id] = src
 		}
 	}
-	ctx := r.Context()
 	filesScanned, totalHits := 0, 0
 	for _, src := range catalog {
 		// Stop scanning once a global cap is met — the discipline that keeps the
@@ -377,7 +417,21 @@ func (a *app) handleSearch(w http.ResponseWriter, r *http.Request) {
 		partial = true
 	}
 	resp.Partial = partial
-	writeJSON(w, resp)
+	return resp
+}
+
+// chatHeads indexes the catalogue by chatRefKey: the chat header of a find row
+// or a legacy group.
+func chatHeads(cat []searchSource) map[string]searchSource {
+	heads := make(map[string]searchSource, len(cat))
+	for _, s := range cat {
+		if s.kind == "live" {
+			heads["node:"+s.id] = s
+		} else {
+			heads[s.uid] = s
+		}
+	}
+	return heads
 }
 
 // searchBookmarks reads ui.json through the narrow defensive reader. Any failure —

@@ -54,6 +54,7 @@ type previewResponse struct {
 // fallback for a caller that has only the time. Every failure degrades to 404,
 // never a 500 or a leak.
 func (a *app) handlePreview(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store") // a preview is history: never cached (R-cache)
 	uid := r.URL.Query().Get("uid")
 	at := r.URL.Query().Get("at")
 	seg, haveSeg := atoiOK(r.URL.Query().Get("seg"))

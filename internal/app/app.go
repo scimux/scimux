@@ -15,6 +15,7 @@ import (
 	"github.com/scimux/scimux/internal/acp/muse"
 	"github.com/scimux/scimux/internal/agentperm"
 	"github.com/scimux/scimux/internal/asset"
+	"github.com/scimux/scimux/internal/findindex"
 	"github.com/scimux/scimux/internal/notestore"
 	"github.com/scimux/scimux/internal/referencemedia"
 	"github.com/scimux/scimux/internal/sessionlog"
@@ -319,11 +320,12 @@ func (n *Node) transport() string {
 }
 
 type app struct {
-	mu    sync.Mutex
-	nodes []*Node
-	byID  map[string]*Node
-	live  map[string]string // node id -> "active"|"quiet"|"exited"
-	attn  map[string]string // node id -> ""|"approval"|"question"|"inspect"
+	mu      sync.Mutex
+	findIdx atomic.Pointer[findindex.Runner] // the find index the split runtime publishes; nil until it starts
+	nodes   []*Node
+	byID    map[string]*Node
+	live    map[string]string // node id -> "active"|"quiet"|"exited"
+	attn    map[string]string // node id -> ""|"approval"|"question"|"inspect"
 	// turnDone: quiet + newest transcript record is assistant + no pending
 	// tool call + no attention classified (P5 item 10). Structured agents
 	// latch the same flag from the active→quiet edge (P2). Projected as

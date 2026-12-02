@@ -1,11 +1,230 @@
 package app
 
 import (
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+
 	"github.com/scimux/scimux/internal/findindex"
+	"github.com/scimux/scimux/internal/findquery"
 )
 
+// findClockSlack bounds the visit clock a client may send: within 24 h of the
+// server's clock, else the server's clock is used.
+const findClockSlack = 24 * time.Hour
+
+// findAnswerJSON is the additive find object of GET /api/search (D5). A page
+// that predates it ignores it and renders groups.
+type findAnswerJSON struct {
+	Status      string                 `json:"status"`
+	Generation  uint64                 `json:"generation"`
+	Zone        string                 `json:"zone"`
+	ZoneInvalid bool                   `json:"zone_invalid"`
+	Tokens      []findquery.Token      `json:"tokens"`
+	Corrections []findquery.Correction `json:"corrections"`
+	Total       int                    `json:"total"`
+	Candidates  []findindex.Candidate  `json:"candidates,omitempty"`
+	Sections    []findSectionJSON      `json:"sections,omitempty"`
+	Rows        []findRowJSON          `json:"rows"`
+	Next        string                 `json:"next,omitempty"`
+	Partial     bool                   `json:"partial"`
+}
+
+// findSectionJSON is one group of the grouped view; More counts the rows the
+// page does not show (This chat shows three).
+type findSectionJSON struct {
+	Name  string        `json:"name"`
+	Total int           `json:"total"`
+	More  int           `json:"more"`
+	Next  string        `json:"next,omitempty"`
+	Rows  []findRowJSON `json:"rows"`
+}
+
+// findRowJSON is one hit: kind, stable id, evidence field, raw excerpt, owning
+// chat, address, file version (files) and the stored time.
+type findRowJSON struct {
+	Kind       string              `json:"kind"`
+	ID         string              `json:"id"`
+	Field      string              `json:"field"`
+	Excerpt    findindex.Excerpt   `json:"excerpt"`
+	Chat       findChatJSON        `json:"chat"`
+	Address    findindex.Address   `json:"address"`
+	File       *findindex.FileInfo `json:"file,omitempty"`
+	Time       string              `json:"time"`
+	Bookmarked bool                `json:"bookmarked"`
+}
+
+// findChatJSON names the chat that owns a row.
+type findChatJSON struct {
+	Kind     string `json:"kind,omitempty"`
+	Node     string `json:"node,omitempty"`
+	UID      string `json:"uid,omitempty"`
+	Title    string `json:"title"`
+	Archived bool   `json:"archived"`
+}
+
+// findVisit is what one request says about its visit.
+type findVisit struct {
+	env     findquery.Env
+	opt     findindex.Options
+	zone    string
+	badZone bool
+}
+
+// findVisitOf reads the optional visit parameters: now (the clock snapshot of
+// the visit), tz (an IANA zone), origin (the frozen chat) and cursor.
+func findVisitOf(r *http.Request, server time.Time) findVisit {
+	v := r.URL.Query()
+	vis := findVisit{env: findquery.Env{Now: server, Loc: time.UTC}, zone: "UTC"}
+	if now, err := time.Parse(time.RFC3339Nano, v.Get("now")); err == nil && now.Sub(server).Abs() <= findClockSlack {
+		vis.env.Now = now
+	}
+	if tz := v.Get("tz"); tz != "" {
+		if loc, err := time.LoadLocation(tz); err == nil {
+			vis.env.Loc, vis.zone = loc, loc.String()
+		} else {
+			vis.badZone = true
+		}
+	}
+	if o := v.Get("origin"); o != "" {
+		vis.env.HasOrigin, vis.opt.HasOrigin = true, true
+		if node, ok := strings.CutPrefix(o, "node:"); ok {
+			vis.opt.Origin = findindex.ChatRef{Node: node}
+		} else {
+			vis.opt.Origin = findindex.ChatRef{UID: o}
+		}
+	}
+	vis.opt.Before, vis.opt.After, vis.opt.Cursor = searchCtxBefore, searchCtxAfter, v.Get("cursor")
+	return vis
+}
+
+// findStatus maps the index's answer status to the find contract.
+func findStatus(s findindex.Status, partial bool) string {
+	switch s {
+	case findindex.StatusOK, findindex.StatusEmpty:
+		if partial {
+			return "partial"
+		}
+		return "ok"
+	case findindex.StatusBadCursor:
+		return "invalid"
+	}
+	return string(s)
+}
+
+// findWarmAnswer is the find object once a generation is published.
+func findWarmAnswer(res findindex.Result, q findquery.Query, vis findVisit, heads map[string]searchSource) *findAnswerJSON {
+	ans := &findAnswerJSON{Status: findStatus(res.Status, res.Partial), Generation: res.Gen,
+		Zone: vis.zone, ZoneInvalid: vis.badZone, Tokens: tokensOf(q), Corrections: correctionsOf(q),
+		Total: res.Total, Candidates: res.Candidates, Next: res.Next, Partial: res.Partial,
+		Rows: rowsJSON(res.Rows, heads)}
+	for _, s := range res.Sections {
+		ans.Sections = append(ans.Sections, findSectionJSON{Name: s.Name, Total: s.Total,
+			More: s.Total - len(s.Rows), Next: s.Next, Rows: rowsJSON(s.Rows, heads)})
+	}
+	return ans
+}
+
+// findColdAnswer is the find object before the first generation: indexing, the
+// scan's first page as flat rows, and no cursor.
+func findColdAnswer(q findquery.Query, vis findVisit, groups []searchGroupJSON, partial bool) *findAnswerJSON {
+	return &findAnswerJSON{Status: "indexing", Zone: vis.zone, ZoneInvalid: vis.badZone,
+		Tokens: tokensOf(q), Corrections: correctionsOf(q), Partial: partial, Rows: coldRows(groups)}
+}
+
+// tokensOf and correctionsOf keep the JSON arrays empty rather than null.
+func tokensOf(q findquery.Query) []findquery.Token {
+	if q.Tokens == nil {
+		return []findquery.Token{}
+	}
+	return q.Tokens
+}
+
+func correctionsOf(q findquery.Query) []findquery.Correction {
+	if q.Corrections == nil {
+		return []findquery.Correction{}
+	}
+	return q.Corrections
+}
+
+func rowsJSON(rows []findindex.Row, heads map[string]searchSource) []findRowJSON {
+	out := make([]findRowJSON, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, findRowJSON{Kind: string(r.Kind), ID: r.ID, Field: r.Field, Excerpt: r.Excerpt,
+			Chat: findChatOf(r.Chat, heads), Address: r.Address, File: r.File, Time: r.Time, Bookmarked: r.Bookmarked})
+	}
+	return out
+}
+
+func findChatOf(c findindex.ChatRef, heads map[string]searchSource) findChatJSON {
+	if c.Node == "" && c.UID == "" {
+		return findChatJSON{}
+	}
+	kind := "live"
+	if c.Archived {
+		kind = "archived"
+	}
+	return findChatJSON{Kind: kind, Node: c.Node, UID: c.UID, Title: heads[chatRefKey(c)].title, Archived: c.Archived}
+}
+
+// chatRefKey is the key a chat's catalogue entry is found under.
+func chatRefKey(c findindex.ChatRef) string {
+	if c.Node != "" {
+		return "node:" + c.Node
+	}
+	return c.UID
+}
+
+// coldRows maps the scan's first page to flat find rows (message, file and
+// bookmark hits only), each with an id made of the chat and the ordinal pair.
+func coldRows(groups []searchGroupJSON) []findRowJSON {
+	out := []findRowJSON{}
+	for _, g := range groups {
+		chat := findChatJSON{Kind: g.Kind, Node: g.ID, UID: g.UID, Title: g.Title, Archived: g.Kind == "archived"}
+		for _, h := range g.Hits {
+			row := findRowJSON{Kind: "message", Field: "text", Time: h.Time, Chat: chat,
+				Excerpt: findindex.Excerpt{Before: h.Before, Match: h.Match, After: h.After},
+				Address: findindex.Address{Segment: h.Segment, Record: h.Record},
+				ID:      fmt.Sprintf("%s/%d/%d", chatRefKey(findindex.ChatRef{Node: g.ID, UID: g.UID}), h.Segment, h.Record)}
+			switch h.Role {
+			case "asset":
+				row.Kind, row.Field = "file", "filename"
+			case "bookmark":
+				row.Kind, row.Bookmarked = "bookmark", true
+			}
+			out = append(out, row)
+			if len(out) == findindex.DefaultLimit {
+				return out
+			}
+		}
+	}
+	return out
+}
+
+// originPath is the log of the frozen origin chat, "" when this server holds no
+// such chat. The query-time top-up reads that log before the query runs.
+func originPath(ref findindex.ChatRef, cat []searchSource) string {
+	for _, s := range cat {
+		switch {
+		case ref.Node != "":
+			if s.kind == "live" && s.id == ref.Node {
+				return s.path
+			}
+		case s.kind == "archived" && s.uid == ref.UID:
+			return s.path
+		case s.kind == "live":
+			// A live chat is named by its log's header UID when it has one.
+			if m := readLogMeta(s.path); m != nil && m.UID == ref.UID {
+				return s.path
+			}
+		}
+	}
+	return ""
+}
+
 // findRunner is the index the split runtime published, nil until it starts.
-func (a *app) findRunner() *findindex.Runner { return nil }
+func (a *app) findRunner() *findindex.Runner { return a.findIdx.Load() }
 
 // setFindRunner is the split runtime's hand-over of the index runner.
-func (a *app) setFindRunner(r *findindex.Runner) {}
+func (a *app) setFindRunner(r *findindex.Runner) { a.findIdx.Store(r) }

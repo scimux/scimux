@@ -182,8 +182,9 @@ func TestFindAnswerRowsComeFromThePublishedIndex(t *testing.T) {
 	if !hasFindMatch(out.Find.Rows, "WIDGET") {
 		t.Errorf("no row carries the match in the turn's own casing: %+v", out.Find.Rows)
 	}
-	if row.Chat.Node != "alpha" || row.Chat.Title != "Alpha" || row.Chat.Kind != "live" {
-		t.Errorf("first row chat = %+v, want live alpha", row.Chat)
+	// Rows are newest first: beta's turn (07-15) is newer than alpha's (07-14).
+	if row.Chat.Node != "beta" || row.Chat.Title != "Beta" || row.Chat.Kind != "live" {
+		t.Errorf("first row chat = %+v, want live beta", row.Chat)
 	}
 	if row.ID == "" || row.Time == "" {
 		t.Errorf("row lacks a stable id or time: %+v", row)
@@ -197,7 +198,7 @@ func TestFindAnswerRowsComeFromThePublishedIndex(t *testing.T) {
 // counted as more) and Other chats after it.
 func TestFindOriginSplitsThisChatFromOtherChats(t *testing.T) {
 	a := findFixture(t, true)
-	out := findGet(t, a, "/api/search?q=widget&origin=node:alpha")
+	out := findGet(t, a, "/api/search?q=widget&origin="+alphaOrigin(t, a))
 	if len(out.Find.Sections) != 2 || out.Find.Sections[0].Name != "this_chat" || out.Find.Sections[1].Name != "other_chats" {
 		t.Fatalf("sections = %+v, want this_chat then other_chats", out.Find.Sections)
 	}
@@ -216,8 +217,8 @@ func TestFindOriginSplitsThisChatFromOtherChats(t *testing.T) {
 func TestFindOriginTopUpFindsTheNewestTurnWithoutATick(t *testing.T) {
 	a := findFixture(t, true)
 	appendLog(t, a, "alpha.jsonl", sessionlog.Event{T: "assistant", Text: "freshly widgeted", Time: "2026-07-14T03:00:00Z"})
-	out := findGet(t, a, "/api/search?q=widgeted&origin=node:alpha")
-	if len(out.Find.Sections) == 0 || len(out.Find.Sections[0].Rows) != 1 {
+	out := findGet(t, a, "/api/search?q=widgeted&origin="+alphaOrigin(t, a))
+	if len(out.Find.Sections) == 0 || out.Find.Sections[0].Name != "this_chat" || len(out.Find.Sections[0].Rows) != 1 {
 		t.Fatalf("the newest turn is not in This chat: %+v", out.Find.Sections)
 	}
 }
@@ -226,8 +227,9 @@ func TestFindOriginTopUpFindsTheNewestTurnWithoutATick(t *testing.T) {
 // results; a title that two chats share lists them as candidates.
 func TestFindScopeAnswersAreExplicit(t *testing.T) {
 	a := findFixture(t, true)
-	if out := findGet(t, a, "/api/search?q="+url.QueryEscape("in:here widget")); out.Find.Status != "no_current_chat" {
-		t.Errorf("in:here without an origin: status %q, want no_current_chat", out.Find.Status)
+	noChat := findGet(t, a, "/api/search?q="+url.QueryEscape("in:here widget"))
+	if len(noChat.Find.Corrections) != 1 || noChat.Find.Corrections[0].Code != "no_current_chat" {
+		t.Errorf("in:here without an origin: corrections %+v, want no_current_chat", noChat.Find.Corrections)
 	}
 	liveNode(a, &Node{ID: "gamma", Title: "Alpha", Agent: "claude", Dir: a.home, CreatedAt: "2026-07-14T00:00:00Z"})
 	appendLog(t, a, "gamma.jsonl", sessionlog.NewMeta("gamma", "claude", "", "", a.home))
@@ -254,19 +256,41 @@ func TestFindCursorAndZoneAreReported(t *testing.T) {
 	}
 }
 
-// A client that goes away mid-query publishes nothing: the answer is not
-// written, cold or indexed.
+// A client that goes away mid-query publishes no find answer. Indexed, nothing
+// is written. Cold, the scan answer is written as before (its partial flag is
+// pinned by TestHandleSearchAbortStopsScan) and carries no find rows.
 func TestFindCancelledRequestPublishesNothing(t *testing.T) {
-	for _, indexed := range []bool{false, true} {
-		a := findFixture(t, indexed)
-		ctx, cancel := context.WithCancel(context.Background())
-		cancel()
-		rec := httptest.NewRecorder()
-		a.handleSearch(rec, httptest.NewRequest("GET", "/api/search?q=widget", nil).WithContext(ctx))
-		if rec.Body.Len() != 0 {
-			t.Errorf("indexed=%v: a cancelled request wrote %q", indexed, rec.Body.String())
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	a := findFixture(t, true)
+	rec := httptest.NewRecorder()
+	a.handleSearch(rec, httptest.NewRequest("GET", "/api/search?q=widget", nil).WithContext(ctx))
+	if rec.Body.Len() != 0 {
+		t.Errorf("indexed: a cancelled request wrote %q", rec.Body.String())
+	}
+	cold := findFixture(t, false)
+	rec = httptest.NewRecorder()
+	cold.handleSearch(rec, httptest.NewRequest("GET", "/api/search?q=widget", nil).WithContext(ctx))
+	var out findAnswer
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || out.Find == nil || out.Find.Status != "indexing" || !out.Find.Partial {
+		t.Errorf("cold: cancelled answer %q, want the indexing answer with partial true (err %v)", rec.Body.String(), err)
+	}
+}
+
+// alphaOrigin is the origin a client sends for chat alpha: the chat's uid as
+// its own rows name it, else its node.
+func alphaOrigin(t *testing.T, a *app) string {
+	t.Helper()
+	for _, r := range findGet(t, a, "/api/search?q=widget").Find.Rows {
+		if r.Chat.Node == "alpha" {
+			if r.Chat.UID != "" {
+				return r.Chat.UID
+			}
+			return "node:alpha"
 		}
 	}
+	t.Fatal("no row of chat alpha")
+	return ""
 }
 
 // Legacy groups keep the pre-find kinds and roles only: a chat-title hit and a

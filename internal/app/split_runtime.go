@@ -104,6 +104,7 @@ func startSplitRuntime(ctx context.Context, a *app, cmd *Command, executable str
 	// The index starts after the listener and ownership are published, and its
 	// first pass runs in the background, so Listen is never delayed by it.
 	r.find = findindex.NewRunner(a.findSources())
+	a.setFindRunner(r.find)
 	r.stopFind = r.find.Start(ctx)
 
 	recoverCtx, stopRecover := context.WithCancel(ctx)

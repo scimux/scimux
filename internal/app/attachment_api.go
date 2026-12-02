@@ -383,6 +383,7 @@ func (a *app) handleAttachment(w http.ResponseWriter, r *http.Request) {
 // Same inert-serving contract as handleAttachment: nosniff always, inline
 // only for the safe raster whitelist, everything else forced to download.
 func (a *app) handleAsset(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store") // session bytes are history: never cached (R-cache)
 	n, ok := a.node(r)
 	if !ok {
 		http.Error(w, "not found", 404)

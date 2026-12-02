@@ -83,19 +83,19 @@ const (
 // End exclusive. Value is the raw value as typed. Code is the correction code
 // for an invalid token, empty otherwise.
 type Token struct {
-	Key    string
-	Value  string
-	Start  int
-	End    int
-	Status Status
-	Code   string
+	Key    string `json:"key"`
+	Value  string `json:"value"`
+	Start  int    `json:"start"`
+	End    int    `json:"end"`
+	Status Status `json:"status"`
+	Code   string `json:"code,omitempty"`
 }
 
 // Correction is a local explanation for something that was not applied.
 type Correction struct {
-	Code  string
-	Start int
-	End   int
+	Code  string `json:"code"`
+	Start int    `json:"start"`
+	End   int    `json:"end"`
 }
 
 // Env is everything the parser may depend on.

@@ -60,7 +60,9 @@ const (
 
 // Excerpt is the raw text around a match: before, the match as written, after.
 type Excerpt struct {
-	Before, Match, After string
+	Before string `json:"before"`
+	Match  string `json:"match"`
+	After  string `json:"after"`
 }
 
 // Row is one ranked hit.
@@ -77,6 +79,7 @@ type Row struct {
 	Archived   bool
 	Bookmarked bool
 	Tier       int
+	Role       string // messages: user | assistant
 }
 
 // Section is one group of the grouped view: its rows, its total and the cursor
@@ -90,10 +93,10 @@ type Section struct {
 
 // Candidate is one chat a title scope could mean.
 type Candidate struct {
-	Key      string
-	Title    string
-	Time     string
-	Archived bool
+	Key      string `json:"key"`
+	Title    string `json:"title"`
+	Time     string `json:"time"`
+	Archived bool   `json:"archived"`
 }
 
 // Result is one page of one answer. Total counts every match after filters and
@@ -544,7 +547,7 @@ func mergeBookmarks(hits []hit) ([]hit, map[*entry]bool) {
 func rowOf(h hit, bookmarked bool, terms string, opt Options) Row {
 	e := h.e
 	it := e.item
-	r := Row{Kind: it.Kind, ID: it.ID, Chat: it.Chat, Time: it.Time, Title: it.Title,
+	r := Row{Kind: it.Kind, ID: it.ID, Chat: it.Chat, Time: it.Time, Title: it.Title, Role: it.Role,
 		Address: it.Address, File: it.File, Archived: it.Archived, Bookmarked: bookmarked, Tier: h.tier}
 	if h.field >= 0 {
 		r.Field = e.fieldName(h.field)
