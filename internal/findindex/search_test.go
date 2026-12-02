@@ -1,6 +1,7 @@
 package findindex
 
 import (
+	"context"
 	"fmt"
 	"reflect"
 	"sort"
@@ -183,7 +184,10 @@ func TestSearchPlainQueryMatchesTheOracle(t *testing.T) {
 	for _, text := range []string{"retry", "RETRY", "re", "Re", "ä", "ärg", "ärger ü", "harbor",
 		"figwhistle", "zzq", "poller timeout", "quillfish", "poll", "tags", "lane", "outline", "loose"} {
 		want := plainOracle(items, text)
-		got := sortedIDs(ix.Search(findquery.Query{Terms: text}, Options{Full: true}).All)
+		search := func(o Options) (Result, error) {
+			return ix.SearchCtx(context.Background(), findquery.Query{Terms: text}, o)
+		}
+		got := sortedIDs(pageAll(t, search, Options{}))
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("query %q: got %d identities %v, want %d %v", text, len(got), got, len(want), want)
 		}

@@ -22,6 +22,7 @@ type Options struct {
 	Full      bool
 	Before    int
 	After     int
+	Cursor    string
 }
 
 // Status is the state of one answer. Zero matches with StatusOK is a valid
@@ -35,6 +36,8 @@ const (
 	StatusNoCurrentChat Status = "no_current_chat"
 	StatusUnknownChat   Status = "unknown_chat"
 	StatusAmbiguousChat Status = "ambiguous_chat"
+	StatusRestart       Status = "results_changed"
+	StatusBadCursor     Status = "bad_cursor"
 )
 
 // Section names of the grouped view.
@@ -77,6 +80,7 @@ type Section struct {
 	Name  string
 	Rows  []Row
 	Total int
+	Next  string
 }
 
 // Candidate is one chat a title scope could mean.
@@ -96,6 +100,9 @@ type Result struct {
 	Sections   []Section
 	Rows       []Row
 	All        []Row
+	Gen        uint64
+	Partial    bool
+	Next       string
 }
 
 // thisChatShown is how many of This chat's strongest rows the grouped view
