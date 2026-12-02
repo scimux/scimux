@@ -3,6 +3,7 @@ package findindex
 import (
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/scimux/scimux/internal/findquery"
 )
@@ -167,5 +168,19 @@ func TestSearchCandidatesPickTheRarestTrigram(t *testing.T) {
 	}
 	if list, all := ix.candidates("aaabbb"); all || len(list) != 101 {
 		t.Errorf("aaabbb: %d candidates (all %v), want the 101 items of a tied trigram", len(list), all)
+	}
+}
+
+func TestSearchUntilAloneBrowsesTheItemsBeforeTheBound(t *testing.T) {
+	bound := time.Date(2026, 10, 2, 0, 0, 0, 0, time.UTC)
+	res := Build(fxItems()).Search(findquery.Query{Until: findquery.Bound{Set: true, Time: bound}}, Options{})
+	if res.Status != StatusOK || res.Total == 0 || res.Total == len(fxItems()) {
+		t.Fatalf("until alone: status %q total %d, want the items before the bound (and not all)", res.Status, res.Total)
+	}
+	for _, r := range res.Rows {
+		at, err := time.Parse(time.RFC3339, r.Time)
+		if err != nil || !at.Before(bound) {
+			t.Errorf("%s at %q is not before the bound", r.ID, r.Time)
+		}
 	}
 }
