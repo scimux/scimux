@@ -3,6 +3,7 @@ package sessionlog
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"os"
 	"strings"
 	"unicode"
@@ -433,4 +434,37 @@ func CollapseWS(r []rune) string {
 		sb.WriteRune(c)
 	}
 	return sb.String()
+}
+
+// Owner is the turn that owns a record: its ordinal among the log's visible
+// turns, and its text.
+type Owner struct {
+	Turn int
+	Text string
+}
+
+// OwnerRule applies the owner rule ReadTurnWindow uses, one parsed record at
+// a time in log order. (G3 red stub: no behaviour yet.)
+type OwnerRule struct{}
+
+// Resolved reports that the target identified by Key is owned by Owner.
+type Resolved struct {
+	Key   int
+	Owner Owner
+}
+
+// Step advances the rule past one parsed record. (G3 red stub.)
+func (r *OwnerRule) Step(ev Event, target bool, key int) (resolved []Resolved, dropped []int) {
+	return nil, nil
+}
+
+// ReadEventsFrom replays the complete parseable records of r, whose first byte
+// is at offset off. (G3 red stub.)
+func ReadEventsFrom(r io.Reader, off int64, fn func(ev Event, end int64) bool) (int64, error) {
+	return 0, nil
+}
+
+// NoteHeaderUID folds one record into the log identity ScanLog reports. (G3 red stub.)
+func NoteHeaderUID(uid string, ev Event) string {
+	return uid
 }
