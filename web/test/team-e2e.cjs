@@ -3111,7 +3111,7 @@ async function roomsJourney(mode, owner, member) {
   await hub.locator('#chattitle', {hasText: 'general'}).waitFor({timeout: 30000});
   assertID('rooms-general-no-rename-leave-' + mode, !(await hub.locator('#roomrename').isVisible()) && (await roomCard(hub, 'general').locator('[data-card-leave]').count()) === 0);
   // Leave the group from its card: cancel keeps it, accept leaves and it is joinable again.
-  await back(guest);
+  // cardControl brings the list back itself (showCardList); a second back here would race it.
   guest.once('dialog', dialog => dialog.dismiss());
   await (await cardControl(guest, roomCard(guest, 'weekly-seminar'), '[data-card-leave]')).click();
   await delay(1500);
@@ -3123,7 +3123,8 @@ async function roomsJourney(mode, owner, member) {
   // The owner is now the last member: leaving deletes the group, and the other seat no longer sees it.
   // The owner's list must show the member's leave before the owner is the last member.
   await until(async () => (await owner.api('/api/team/subscriptions')).subscriptions.some(view => view.title === 'weekly-seminar' && view.members && view.members.length === 1), 90000, 'owner sees the member left');
-  await back(hub);
+  // The page's own list too (cardControl below brings the list back itself): the confirm text reads the members the page last polled.
+  await until(async () => /Group · 1 member\b/.test(await roomCard(hub, 'weekly-seminar').locator('.status').textContent().catch(() => '')), 60000, 'owner page sees the member left');
   const texts = [];
   hub.once('dialog', dialog => { texts.push(dialog.message()); dialog.accept(); });
   await (await cardControl(hub, roomCard(hub, 'weekly-seminar'), '[data-card-leave]')).click();
