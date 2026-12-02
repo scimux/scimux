@@ -1165,7 +1165,7 @@ function findFlow(overrides = {}){
       origin: overrides.origin || (() => ({ uid: "aaaaaaaaaaaaaaaa", node: "poller-timeout" })),
       wide: () => overrides.wide ?? true,
       zone: "UTC",
-      onJump: t => jumps.push(t),
+      onJump: overrides.onJump || (t => jumps.push(t)),
       download: t => downloads.push(t),
       chats: () => [{ title: "poller timeout", uid: "aaaaaaaaaaaaaaaa", node: "poller-timeout" },
         { title: "harbor sync", uid: "bbbbbbbbbbbbbbbb", node: "" }],
@@ -2250,4 +2250,209 @@ test("G8 coverage: a request in flight is aborted when the feature is destroyed"
   assert.equal(pv.opts.signal.aborted, false);
   h.feature.destroy();
   assert.equal(pv.opts.signal.aborted, true, "leaving Find abandons the window request");
+});
+
+/* ---------- G8c: U-6 the Find opt-in, U-7 the visit, the open routes, no prompt ---------- */
+
+const ORIGIN_A = { uid: "aaaaaaaaaaaaaaaa", node: "poller-timeout" };
+const ORIGIN_B = { uid: "bbbbbbbbbbbbbbbb", node: "harbor-sync" };
+
+/* routeFlow answers one row (a route) and the flow around it. */
+function routeFlow(row, overrides = {}){
+  return findFlow({
+    answers: [findAnswerFixture({ sections: [{ name: "this_chat", total: 1, more: 0, next: "", rows: [row] }] })],
+    ...overrides,
+  });
+}
+
+test("U-6: Find's preview asks with live=1, so a deleted chat is refused there", async () => {
+  const h = findFlow({ wide: true });
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  key(h, "ArrowRight");
+  const pv = h.calls.find(c => c.url.startsWith("/api/preview"));
+  assert.ok(pv, "the preview window is requested");
+  assert.match(pv.url, /[?&]live=1(&|$)/, "the opt-in rides on Find's preview request");
+});
+
+test("U-6: a deleted chat's 410 says so in the preview, and Find stays open", async () => {
+  const h = findFlow({ wide: true, previewFn: async () => ({ ok: false, status: 410, json: async () => ({}) }) });
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  key(h, "ArrowRight");
+  await settle();
+  assert.match(h.roots.searchpreview.innerHTML, /This chat was deleted\./);
+  assert.equal(h.roots.searchoverlay.hidden, false);
+});
+
+test("U-7: reopening Find after a jump restores its query and selected row, and the frozen origin of the visit", async () => {
+  let current = ORIGIN_A;
+  const h = findFlow({ origin: () => current });
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  key(h, "ArrowDown");
+  key(h, "Enter");
+  assert.equal(h.roots.searchoverlay.hidden, true);
+  current = ORIGIN_B;
+  h.feature.open();
+  assert.equal(h.roots.searchoverlay.hidden, false);
+  assert.equal(h.roots.searchinput.value, "poller");
+  await settle();
+  assert.match(h.requests[h.requests.length - 1], /origin=aaaaaaaaaaaaaaaa/, "the visit's origin, not the chat the jump opened");
+  assert.match(h.roots.searchfeed.innerHTML, /data-row="1"[^>]*aria-selected="true"/);
+});
+
+test("U-7: Esc ends the visit; the next open starts clean and asks with the new origin", async () => {
+  let current = ORIGIN_A;
+  const h = findFlow({ origin: () => current });
+  await typeQuery(h, "poller");
+  key(h, "Escape");
+  assert.equal(h.roots.searchoverlay.hidden, true);
+  current = ORIGIN_B;
+  h.feature.open();
+  assert.equal(h.roots.searchinput.value, "", "a new visit has an empty field");
+  assert.equal(h.requests.length, 1, "nothing is asked for an empty field");
+  await typeQuery(h, "poller");
+  assert.match(h.requests[h.requests.length - 1], /origin=bbbbbbbbbbbbbbbb/);
+});
+
+test("U-7: a removed origin chat: ‹ Search still reopens Find with its query, and no error", async () => {
+  let current = ORIGIN_A;
+  const h = findFlow({ origin: () => current });
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  key(h, "Enter");
+  current = null;
+  const asked = h.requests.length;
+  assert.doesNotThrow(() => h.feature.open());
+  assert.equal(h.roots.searchinput.value, "poller");
+  await settle();
+  assert.equal(h.requests.length, asked + 1, "the query is asked again, with the visit's origin");
+  assert.match(h.requests[h.requests.length - 1], /origin=aaaaaaaaaaaaaaaa/);
+});
+
+test("U-7: reopening restores the list's scroll position", async () => {
+  const h = findFlow();
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  h.roots.searchfeed.scrollTop = 120;
+  key(h, "Enter");
+  /* a hidden list loses its scroll position: the reopen must set it again */
+  h.roots.searchfeed.scrollTop = 0;
+  h.feature.open();
+  await settle();
+  assert.equal(h.roots.searchfeed.scrollTop, 120);
+});
+
+test("U-7: a window that arrives after Find was left never repaints the preview", async () => {
+  let release;
+  const h = findFlow({ wide: true, previewFn: () => new Promise(r => { release = r; }) });
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  key(h, "ArrowRight");
+  key(h, "Escape");
+  const left = h.roots.searchpreview.innerHTML;
+  release({ ok: true, status: 200, json: async () => previewWindow() });
+  await settle();
+  assert.equal(h.roots.searchpreview.innerHTML, left, "the answer of a left visit is dropped");
+});
+
+test("U-7: Find never writes history; preview, open and download send no prompt (every request is a GET)", async () => {
+  assert.doesNotMatch(searchSrc, /history\.(push|replace)State/, "no history entries");
+  const h = findFlow({ wide: true });
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  key(h, "ArrowRight");
+  key(h, "Enter");
+  const h2 = findFlow({ wide: true });
+  await typeQuery(h2, "poller");
+  key(h2, "ArrowDown");
+  key(h2, "ArrowDown");
+  key(h2, "ArrowRight");
+  key(h2, "Enter");
+  for (const c of [...h.calls, ...h2.calls]) {
+    assert.ok(!c.opts.method || c.opts.method === "GET", `${c.url} is not a GET`);
+    assert.doesNotMatch(c.url, /\/(send|prompt|fork)/);
+  }
+});
+
+/* The open routes (contract item 1): what Enter opens for each row kind. */
+test("route: a chat title opens its chat", async () => {
+  const h = routeFlow({ kind: "chat", id: "chat|poller", field: "title", time: "", excerpt: { before: "", match: "poller", after: "" },
+    chat: { kind: "live", node: "poller-timeout", uid: "aaaaaaaaaaaaaaaa", title: "poller timeout", archived: false }, address: {} });
+  await typeQuery(h, "poller"); key(h, "ArrowDown"); key(h, "Enter");
+  assert.equal(h.jumps[0].kind, "chat");
+  assert.equal(h.jumps[0].node, "poller-timeout");
+});
+
+test("route: a message opens its bubble at its turn", async () => {
+  const h = findFlow();
+  await typeQuery(h, "poller"); key(h, "ArrowDown"); key(h, "Enter");
+  assert.equal(h.jumps[0].kind, "message");
+  assert.equal(h.jumps[0].segment, 0);
+  assert.equal(h.jumps[0].record, 2);
+});
+
+test("route: a note hit opens its matching section", async () => {
+  const h = routeFlow({ kind: "note", id: "note|n-1|s-2", field: "text", time: "2026-11-02T10:00:00Z",
+    excerpt: { before: "Chen: ", match: "poller", after: "" }, chat: {}, address: { note_id: "n-1", section_id: "s-2" } });
+  await typeQuery(h, "poller"); key(h, "ArrowDown"); key(h, "Enter");
+  assert.equal(h.jumps[0].kind, "note");
+  assert.equal(h.jumps[0].noteId, "n-1");
+  assert.equal(h.jumps[0].sectionId, "s-2");
+});
+
+test("route: a note matched by its title opens the note with no section", async () => {
+  const h = routeFlow({ kind: "note", id: "note|n-2", field: "title", time: "", excerpt: { before: "", match: "poller", after: "" },
+    chat: {}, address: { note_id: "n-2" } });
+  await typeQuery(h, "poller"); key(h, "ArrowDown"); key(h, "Enter");
+  assert.equal(h.jumps[0].noteId, "n-2");
+  assert.equal(h.jumps[0].sectionId, "");
+});
+
+test("route: a bookmark with its source opens the source's turn", async () => {
+  const h = routeFlow({ kind: "bookmark", id: "bookmark|x", field: "text", time: "", excerpt: { before: "", match: "poller", after: "" },
+    chat: { kind: "archived", title: "harbor sync", archived: true }, address: { segment: 0, record: 3, source_uid: "bbbbbbbbbbbbbbbb" }, bookmarked: true });
+  await typeQuery(h, "poller"); key(h, "ArrowDown"); key(h, "Enter");
+  assert.equal(h.jumps[0].kind, "bookmark");
+  assert.equal(h.jumps[0].sourceUid, "bbbbbbbbbbbbbbbb");
+});
+
+test("route: a bookmark whose source is gone still opens, with no source to name", async () => {
+  const h = routeFlow({ kind: "bookmark", id: "bookmark|y", field: "text", time: "", excerpt: { before: "", match: "poller", after: "" },
+    chat: {}, address: { segment: 0, record: 3 }, bookmarked: true });
+  await typeQuery(h, "poller"); key(h, "ArrowDown"); key(h, "Enter");
+  assert.equal(h.jumps[0].kind, "bookmark");
+  assert.equal(h.jumps[0].sourceUid, undefined);
+  assert.equal(h.jumps[0].node, "");
+});
+
+test("route: a file row's Enter jumps to the turn the file appeared in, and downloads nothing", async () => {
+  const h = findFlow();
+  await typeQuery(h, "poller"); key(h, "ArrowDown"); key(h, "ArrowDown"); key(h, "Enter");
+  assert.equal(h.jumps[0].kind, "file");
+  assert.equal(h.jumps[0].node, "poller-timeout");
+  assert.equal(h.jumps[0].record, 4);
+  assert.equal(h.downloads.length, 0);
+});
+
+test("route: a chat Activities archived opens normally, as a live chat", async () => {
+  const h = routeFlow({ kind: "message", id: "message|z", field: "text", time: "2026-11-03T10:00:00Z",
+    excerpt: { before: "", match: "poller", after: "" },
+    chat: { kind: "live", node: "archived-study", uid: "cccccccccccccccc", title: "archived study", archived: true },
+    address: { segment: 0, record: 1 }, bookmarked: false });
+  await typeQuery(h, "poller"); key(h, "ArrowDown"); key(h, "Enter");
+  assert.equal(h.jumps[0].node, "archived-study");
+  assert.equal(h.roots.searchoverlay.hidden, true);
+});
+
+test("item 5: a jump whose target is gone keeps Find open with its visit, as left", async () => {
+  const asked = [];
+  const h = findFlow({ onJump: t => { asked.push(t); return false; } });
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  key(h, "Enter");
+  assert.equal(asked.length, 1, "the jump was asked");
+  assert.equal(h.roots.searchoverlay.hidden, false, "Find stays open when its target is gone");
+  assert.equal(h.roots.searchinput.value, "poller");
 });
