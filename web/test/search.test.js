@@ -2858,7 +2858,7 @@ test("G10F-F6 a typed value that is exactly the one suggestion is committed: the
   const h = findFlow();
   await typeQuery(h, "type:image");
   assert.equal(h.roots.searchchooser.innerHTML, "", "no chooser is left open on the exact value");
-  assert.match(h.roots.searchtokens.innerHTML, /image/i, "the value became a token");
+  assert.equal(h.roots.searchinput.value, "type:image", "the value stays as typed until a space closes it (G7-14)");
   key(h, "ArrowDown");
   assert.equal(h.roots.searchpanel.dataset.zone, "list", "↓ enters the results, not the chooser");
 });

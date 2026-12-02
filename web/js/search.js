@@ -505,6 +505,17 @@ export function chooserContext(q, caret) {
   return req ? { key: req.key, partial, at: colon + 1 } : null;
 }
 
+/* exactChoice: the value typed after a key is exactly the one suggestion the chooser
+   would offer; the chooser then has no choice left and closes (G10F-F6). Null while
+   it has a choice to make, or where no key is being typed. */
+export function exactChoice(q, caret, ctx) {
+  const at = chooserContext(q, caret);
+  if (!at) return null;
+  const opts = chooserOptions(at.key, { filter: at.partial, hasOrigin: !!ctx.hasOrigin, chats: ctx.chats });
+  if (opts.length !== 1 || opts[0].value.toLowerCase() !== at.partial.toLowerCase()) return null;
+  return { key: at.key, value: opts[0].value };
+}
+
 /* bareCategory: the query is one category key and nothing else (U-4). */
 export function bareCategory(q) {
   const lx = lexFind(q);
@@ -930,9 +941,13 @@ export function createSearchFeature(deps){
     searchDebounce = setTimeoutFn(() => runFind(q, false), SEARCH_DEBOUNCE_MS);
   }
 
+  /* chooserAt opens the suggestions for the caret's key. A value typed out exactly as
+     the one suggestion has nothing left to choose: the chooser closes, the value stays
+     as typed until a space or a paste closes it (G7-14), and ↓ enters the results (G10F-F6). */
   function chooserAt(q, caret, closed){
     const ctx = closed ? null : chooserContext(q, caret);
-    fnav = { ...fnav, chooser: ctx
+    const spelled = closed ? null : exactChoice(q, caret, { hasOrigin: !!origin, chats: chatList() });
+    fnav = { ...fnav, chooser: ctx && !spelled
       ? { key: ctx.key, at: ctx.at, index: 0, values: chooserOptions(ctx.key,
           { filter: ctx.partial, hasOrigin: !!origin, chats: chatList() }) }
       : null };
