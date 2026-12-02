@@ -1791,7 +1791,7 @@ export function createChatFeature(deps){
     const source = {...copy.view, log:"comments", seq:comment.seq};
     discussionSources[`${copy.key}/${comment.seq}`] = source;
     const markers = discussionMarkerHTML(source, nodeId);
-    return guestMessageHTML({...comment, access:copy.view.access, state:copy.view.state}, copy.names, copy.view.server, copy.people, copy.key, markers, copy.key, d.assetURL, copy.reactionCopyInstance || "", copy.reactionState || [], copy.online === true);
+    return guestMessageHTML({...comment, access:copy.view.access, state:copy.view.state, edit:copy.editState?.get(comment.seq)}, copy.names, copy.view.server, copy.people, copy.key, markers, copy.key, d.assetURL, copy.reactionCopyInstance || "", copy.reactionState || [], copy.online === true);
   }
 
   function discussionMarkerHTML(source, nodeId){
@@ -3103,6 +3103,7 @@ export function createChatFeature(deps){
     renderPeekHost(n, paneState);
 
     renderBubbleActions();
+    d.discussionRendered?.();
     const foldScrolled = !!foldAnchor;
     if (foldAnchor) restoreFoldAnchor(el);
 

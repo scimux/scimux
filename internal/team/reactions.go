@@ -60,7 +60,7 @@ func ValidPeopleCommentRecord(record MirrorRecord) bool {
 // ParseReactionEvent independently validates one reaction against its exact
 // earlier target comment. Actor identity is taken only from record.Author.
 func ParseReactionEvent(record, target MirrorRecord) (ReactionEvent, bool) {
-	if record.Seq == 0 || !validReactionKey(record.Key) || record.Author == "" || target.Seq == 0 || target.Seq >= record.Seq || !ValidPeopleCommentRecord(target) {
+	if record.Seq == 0 || !validEventKey(record.Key, "r/") || record.Author == "" || target.Seq == 0 || target.Seq >= record.Seq || !ValidPeopleCommentRecord(target) {
 		return ReactionEvent{}, false
 	}
 	var body reactionBody
@@ -76,11 +76,13 @@ func ParseReactionEvent(record, target MirrorRecord) (ReactionEvent, bool) {
 	return ReactionEvent{Version: 1, Type: "reaction", Seq: record.Seq, Key: record.Key, Target: target.Seq, TargetAuthor: target.Author, Emoji: *body.Emoji, Active: *body.Active, Author: record.Author}, true
 }
 
-func validReactionKey(key string) bool {
-	if len(key) != 18 || !strings.HasPrefix(key, "r/") {
+// validEventKey accepts prefix followed by exactly 16 lowercase hex digits,
+// the idempotency key shape of People reaction ("r/") and edit ("e/") records.
+func validEventKey(key, prefix string) bool {
+	if len(key) != len(prefix)+16 || !strings.HasPrefix(key, prefix) {
 		return false
 	}
-	for _, char := range key[2:] {
+	for _, char := range key[len(prefix):] {
 		if !strings.ContainsRune("0123456789abcdef", char) {
 			return false
 		}
@@ -114,44 +116,60 @@ type peopleCommentBody struct {
 	Attachments []json.RawMessage `json:"attachments"`
 }
 
+// peopleLog walks one comments log in sequence order for the People
+// derivations (reactions and edits). It applies the envelope gates once and
+// remembers the valid text or file-only comments that other records may target.
+type peopleLog struct {
+	previous uint64
+	comments map[uint64]MirrorRecord
+}
+
+func newPeopleLog() *peopleLog {
+	return &peopleLog{comments: make(map[uint64]MirrorRecord)}
+}
+
+// step applies the sequence and author gates to one record and returns its
+// application type. A valid comment is remembered as a possible target.
+func (log *peopleLog) step(record MirrorRecord) (string, bool) {
+	if record.Seq == 0 || record.Seq <= log.previous || record.Author == "" {
+		return "", false
+	}
+	log.previous = record.Seq
+	var kind struct {
+		Type *string `json:"t"`
+	}
+	if json.Unmarshal(record.Body, &kind) != nil || kind.Type == nil {
+		return "", false
+	}
+	if *kind.Type == "comment" && validReactionTarget(record.Body) {
+		log.comments[record.Seq] = record
+	}
+	return *kind.Type, true
+}
+
+// target returns the remembered valid comment at seq, if one has appeared.
+func (log *peopleLog) target(seq uint64) (MirrorRecord, bool) {
+	record, ok := log.comments[seq]
+	return record, ok
+}
+
 // ReplayReactions validates records in sequence order and returns the latest
 // valid state for each target, authenticated participant, and reaction.
 func ReplayReactions(records []MirrorRecord, viewer string) []ReactionCount {
-	comments := make(map[uint64]string)
-	commentBodies := make(map[uint64]json.RawMessage)
+	log := newPeopleLog()
 	state := make(map[reactionKey]reactionValue)
-	var previous uint64
 	for _, record := range records {
-		if record.Seq == 0 || record.Seq <= previous || record.Author == "" {
-			continue
-		}
-		previous = record.Seq
-		var kind struct {
-			Type *string `json:"t"`
-		}
-		if json.Unmarshal(record.Body, &kind) != nil || kind.Type == nil {
-			continue
-		}
-		if *kind.Type == "comment" {
-			if validReactionTarget(record.Body) {
-				comments[record.Seq] = record.Author
-				commentBodies[record.Seq] = record.Body
-			}
-			continue
-		}
-		if *kind.Type != "reaction" {
+		if kind, ok := log.step(record); !ok || kind != "reaction" {
 			continue
 		}
 		var body reactionBody
 		if json.Unmarshal(record.Body, &body) != nil || body.Target == nil {
 			continue
 		}
-		target := *body.Target
-		targetAuthor, exists := comments[target]
+		targetRecord, exists := log.target(*body.Target)
 		if !exists {
 			continue
 		}
-		targetRecord := MirrorRecord{Seq: target, Author: targetAuthor, Body: commentBodies[target]}
 		event, valid := ParseReactionEvent(record, targetRecord)
 		if !valid {
 			continue

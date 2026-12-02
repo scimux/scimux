@@ -106,7 +106,7 @@ func TestReactionParserValidationAndOrderingEdges(t *testing.T) {
 	if _, ok := ParseReactionEvent(base, validComment); !ok {
 		t.Fatal("valid event was rejected")
 	}
-	if validReactionKey("r/0123456789abcdeg") {
+	if validEventKey("r/0123456789abcdeg", "r/") {
 		t.Fatal("accepted non-hex idempotency key")
 	}
 

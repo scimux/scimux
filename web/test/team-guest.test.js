@@ -10,6 +10,7 @@ import { createPeopleFileStore, createIndexedDBPeopleDriver } from "../js/people
 import { createGuestFeature, guestGroups, guestKey, guestStateText, guestErrorText, guestEntryHTML, guestMessageHTML, guestHexKey } from "../js/team-guest.js";
 import { createCardsFeature } from "../js/cards.js";
 import { harnessTermsHTML } from "../js/harness.js";
+import { editorHTML, editedLabelHTML } from "../js/message-edits.js";
 
 const base = { server: "s", server_name: "Server", owner: "o", owner_name: "Owner", chat: "c", generation: "g", title: "Chat", access: "read", state: "live", mirror_last: 1, seen_mirror: 0, comments_last: 0, seen_comments: 0, unread: false, first_seen: "1" };
 const list = (subscriptions = [], servers = [], truncated = false) => ({ subscriptions: subscriptions.map(view => ({ ...view })), servers, truncated });
@@ -566,7 +567,7 @@ test("native reader teardown drops pending data and removes native listeners", a
   const held = deferred();
   const f = nativeViewFixture(async path => path === "/api/team/subscriptions" ? list([base]) : held.promise);
   f.feature.tick(); await f.feature.settled(); f.open();
-  assert.deepEqual([...f.get("msgs").listeners.keys()].sort(), ["click", "keydown", "pointerdown", "pointermove"]);
+  assert.deepEqual([...f.get("msgs").listeners.keys()].sort(), ["click", "input", "keydown", "keyup", "pointerdown", "pointermove", "select"], "the editor adds the input, keyup and select listeners the bubbles delegate to");
   assert.equal(f.get("guestmore").listeners.size, 1);
   assert.equal(f.doc.querySelector("#guestremove"), null, "the header button is gone");
   f.feature.destroy();
@@ -5525,6 +5526,929 @@ test("cancelling a lane leave deletes nothing", async () => {
   assert.equal(message, "Leave the shared lane Protein and remove its saved chats from this computer? The owner's chats will not be deleted.");
   assert.equal(deletes, 0);
   f.feature.destroy();
+});
+
+/* G4: People edits — rendering, in-place updates, owner copies, classification and D7 captures.
+   Synthetic fixtures only (Ada, Ben, Chen). The fake DOM is string-based, so in-place updates are
+   checked on a turn stub that records every write the sync makes to a rendered bubble. */
+const editRecord = (seq, target, text, author = "ben", at = "t" + seq) => ({v:1, t:"edit", seq, key:"e/" + String(seq).padStart(16, "0"), target, text, at, author, mine:false});
+const editsAnswer = (entries, next, edits = [], more = false) => ({...commentsAnswer(entries, next, more), edits});
+function editTurnStub(cseq, gkey, extra = {}, bodyDataset = {}) {
+  const writes = {body:[], label:[], structure:[]};
+  const body = {dataset:bodyDataset, set innerHTML(value) { writes.body.push(value); }, get innerHTML() { return ""; }};
+  const label = {set innerHTML(value) { writes.label.push(value); }, get innerHTML() { return writes.label.at(-1) ?? ""; }};
+  const bubble = {insertAdjacentHTML() { writes.structure.push("bubble-insert"); }, remove() { writes.structure.push("bubble-remove"); }};
+  const control = {dataset:{}, remove() { writes.structure.push("control-remove"); }};
+  const parts = {"[data-edit-body]":body, "[data-edit-label]":label, "[data-reaction-chips]":{innerHTML:""}, "[data-reaction-entry]":control, ".bubble":bubble};
+  return {writes, body, dataset:{cseq:String(cseq), gkey, ...extra}, querySelector: selector => parts[selector] ?? null,
+    insertAdjacentHTML() { writes.structure.push("turn-insert"); }, remove() { writes.structure.push("turn-remove"); }};
+}
+
+test("a People edit in the same page renders the current text, and a later page updates the rendered bubble in place", async () => {
+  const view = {...base, access:"write", comments_last:3, people_copy_instance:undefined};
+  const key = guestKey(view), stub = editTurnStub(1, key);
+  let polls = 0;
+  const f = nativeViewFixture(async path => path === "/api/team/subscriptions" ? list([view], [{id:"s", delivery:"ok"}]) : readAnswer([], 0, false, view),
+    async path => {
+      const after = new URL(path, "http://scimux").searchParams.get("after");
+      polls++;
+      if (after === "0") return editsAnswer([{seq:1, anchor:0, author:"ben", mine:false, text:"draft v1", at:"t1"}], 1);
+      return editsAnswer([], 3, [editRecord(2, 1, "draft v2"), editRecord(3, 1, "draft v3")]);
+    }, undefined, {reactionTurns:[stub]});
+  f.feature.tick(); await f.feature.settled(); f.open(); await f.feature.settled();
+  assert.equal(polls, 1);
+  assert.match(f.get("msgs").innerHTML, /<div class="gtext" data-edit-body><p>draft v1<\/p><\/div>/);
+  assert.deepEqual(stub.writes.body, []);
+  f.setTime(5000); f.feature.tick(); await f.feature.settled();
+  assert.equal(polls, 2);
+  assert.deepEqual(stub.writes.body, ["<p>draft v3</p>"], "the latest valid edit replaces the text in the rendered node");
+  assert.equal(stub.writes.label.at(-1), '<span class="edited-label" title="Edited t3">edited</span>');
+  assert.deepEqual(stub.writes.structure, [], "the turn, its bubble, its controls and its chips keep their nodes");
+  f.feature.destroy();
+});
+
+test("a People edit in the same page renders edited at once, and an edit by anyone but the target author is ignored", async () => {
+  const view = {...base, access:"write", comments_last:3, people_copy_instance:undefined};
+  const f = nativeViewFixture(async path => path === "/api/team/subscriptions" ? list([view], [{id:"s", delivery:"ok"}]) : readAnswer([], 0, false, view),
+    async () => editsAnswer([{seq:1, anchor:0, author:"ben", mine:false, text:"draft v1", at:"t1"}], 3,
+      [editRecord(2, 1, "draft v2"), editRecord(3, 1, "forged", "chen")]));
+  f.feature.tick(); await f.feature.settled(); f.open(); await f.feature.settled();
+  const html = f.get("msgs").innerHTML;
+  assert.match(html, /<div class="gtext" data-edit-body data-edit-shown="draft v2"><p>draft v2<\/p><\/div><span data-edit-label><span class="edited-label" title="Edited t2">edited<\/span><\/span>/);
+  assert.doesNotMatch(html, /draft v1|forged/);
+  f.feature.destroy();
+});
+
+test("a turn whose editor is open is not touched by an incoming edit", async () => {
+  const view = {...base, access:"write", comments_last:4, people_copy_instance:undefined};
+  const key = guestKey(view), editing = editTurnStub(1, key, {editing:""}), idle = editTurnStub(2, key);
+  const f = nativeViewFixture(async path => path === "/api/team/subscriptions" ? list([view], [{id:"s", delivery:"ok"}]) : readAnswer([], 0, false, view),
+    async path => new URL(path, "http://scimux").searchParams.get("after") === "0"
+      ? editsAnswer([{seq:1, anchor:0, author:"ben", mine:false, text:"draft v1", at:"t1"}, {seq:2, anchor:0, author:"ben", mine:false, text:"draft v1b", at:"t1b"}], 2)
+      : editsAnswer([], 4, [editRecord(3, 1, "draft v2"), editRecord(4, 2, "draft v2b")]), undefined, {reactionTurns:[editing, idle]});
+  f.feature.tick(); await f.feature.settled(); f.open(); await f.feature.settled();
+  f.setTime(5000); f.feature.tick(); await f.feature.settled();
+  assert.deepEqual(idle.writes.body, ["<p>draft v2b</p>"], "an idle turn takes the edit");
+  assert.deepEqual(editing.writes, {body:[], label:[], structure:[]}, "an open editor's turn is left exactly as it was");
+  f.feature.destroy();
+});
+
+test("file comments show an edit in place of their caption and keep their files, and an empty edit leaves files only", () => {
+  const key = guestKey(base), copy = "c".repeat(32);
+  const files = [{id:"a".repeat(16), sha256:"b".repeat(64), size:10, name:"notes.txt", mime:"text/plain"}];
+  const captioned = {seq:1, anchor:0, author:"ben", mine:false, text:"caption v1", at:"t1", attachments:files};
+  const replaced = guestMessageHTML({...captioned, edit:{text:"draft v2", at:"t2", edited:true}}, {}, "", {}, key, "", "", undefined, copy, [], true);
+  assert.match(replaced, /data-edit-shown="draft v2"><p>draft v2<\/p><\/div>/);
+  assert.doesNotMatch(replaced, /caption v1/);
+  assert.match(replaced, /class="attrow"/);
+  assert.match(replaced, /notes\.txt/);
+  const emptied = guestMessageHTML({...captioned, edit:{text:"", at:"t2", edited:true}}, {}, "", {}, key, "", "", undefined, copy, [], true);
+  assert.match(emptied, /<div class="gtext" data-edit-body data-edit-shown=""><\/div>/);
+  assert.doesNotMatch(emptied, /caption v1/);
+  assert.match(emptied, /notes\.txt/);
+});
+
+test("guest bubbles without an edit carry an empty label slot, and an edit escapes its attribute value", () => {
+  const plain = guestMessageHTML({seq:1, anchor:0, author:"ben", mine:false, text:"draft v1", at:"t1"}, {}, "", {}, "", "", "", undefined, "", [], true);
+  assert.match(plain, /<div class="gtext" data-edit-body>[\s\S]*draft v1[\s\S]*<\/div><span data-edit-label><\/span>/);
+  assert.doesNotMatch(plain, /edited/);
+  const quoted = guestMessageHTML({seq:1, anchor:0, author:"ben", mine:false, text:"draft v1", at:"t1", edit:{text:'say "v2"', at:"t2", edited:true}}, {}, "", {}, "", "", "", undefined, "", [], true);
+  assert.match(quoted, /data-edit-shown="say &quot;v2&quot;"/);
+  assert.match(quoted, /title="Edited t2"/);
+});
+
+test("the edited label and the edit body are styled, with the label in the bubble's own colour on owner bubbles", () => {
+  const css = readFileSync(new URL("../css/chat.css", import.meta.url), "utf8");
+  assert.match(css, /\.gtext\s*\{[^}]*display:\s*contents/);
+  assert.match(css, /\.edited-label\s*\{[^}]*color:\s*var\(--dim\)/);
+  assert.match(css, /\.turn\.user \.edited-label\s*\{[^}]*color:\s*inherit/);
+});
+
+test("an edit that no longer applies restores the original text of a rendered bubble", async () => {
+  const view = {...base, access:"write", comments_last:1, people_copy_instance:undefined};
+  const key = guestKey(view), stub = editTurnStub(1, key, {}, {editShown:"draft v2"});
+  const f = nativeViewFixture(async path => path === "/api/team/subscriptions" ? list([view], [{id:"s", delivery:"ok"}]) : readAnswer([], 0, false, view),
+    async () => editsAnswer([{seq:1, anchor:0, author:"ben", mine:false, text:"draft v1", at:"t1"}], 1), undefined, {reactionTurns:[stub]});
+  f.feature.tick(); await f.feature.settled(); f.open(); await f.feature.settled();
+  assert.deepEqual(stub.writes.body, ["<p>draft v1</p>"]);
+  assert.equal(stub.body.dataset.editShown, undefined, "the rendered edit marker is removed with the edit");
+  assert.deepEqual(stub.writes.structure, []);
+  f.feature.destroy();
+});
+
+test("an owner copy collects People edits, exposes their display state and changes its render when an edit arrives", async () => {
+  const copy = "d".repeat(32), view = {...base, access:"owner", state:"live", people_copy_instance:copy, local_order:0};
+  let published = false, ownerChanges = 0;
+  const f = nativeViewFixture(async path => path === "/api/team/subscriptions" ? list([view], [{id:"s", delivery:"ok"}]) : readAnswer([], 1, false, view),
+    async path => new URL(path, "http://scimux").searchParams.get("after") === "0"
+      ? editsAnswer([{seq:1, anchor:0, author:"ben", mine:false, text:"draft v1", at:"t1"}], 1)
+      : editsAnswer([], 2, published ? [editRecord(2, 1, "draft v2")] : []),
+    n => new Uint8Array(n), {selectedNode:() => "n1", selectedUID:() => "c", panel:{ownerChanged() { ownerChanges++; }}});
+  f.feature.tick(); await f.feature.settled();
+  f.feature.setOwnerShare("n1", {node:"n1", uid:"c", server:"s", generation:"g", state:"active"}); await f.feature.settled();
+  const before = f.feature.ownerSnapshots()[0];
+  assert.equal(before.editState.size, 0);
+  assert.deepEqual(before.editEvents, []);
+  assert.equal(guestModule.ownerDiscussionSignature([{...before}]), guestModule.ownerDiscussionSignature([{...before, editState:new Map()}]), "the derived display state is never part of the signature");
+  const changesBefore = ownerChanges;
+  published = true; f.setTime(6000); f.feature.tick(); await f.feature.settled();
+  assert.ok(ownerChanges > changesBefore, "an arriving edit changes the owner render");
+  const after = f.feature.ownerSnapshots()[0];
+  assert.equal(after.editState.get(1).text, "draft v2");
+  assert.equal(after.editState.get(1).edited, true);
+  assert.equal(after.editEvents.length, 1);
+  assert.notEqual(guestModule.ownerDiscussionSignature([after]), guestModule.ownerDiscussionSignature([before]));
+  f.feature.destroy();
+});
+
+async function classifyPage(page) {
+  const view = {...base, access:"owner", local_node:"local", unread:true, comments_last:2, seen_comments:0};
+  const f = nativeViewFixture(async path => path === "/api/team/subscriptions" ? list([view]) : readAnswer(), async () => page);
+  f.feature.tick(); await f.feature.settled();
+  const status = f.feature.tab.ownerUnreadStatus("local");
+  f.feature.destroy();
+  return status;
+}
+test("classification counts a valid edit as neutral: alone it is read, beside another person's comment it is unread", async () => {
+  const mine = {seq:1, anchor:0, author:"ada", mine:true, text:"own", at:"t1"};
+  assert.equal(await classifyPage(editsAnswer([mine], 2, [editRecord(2, 1, "draft v2", "ada")])), "read");
+  const incoming = {seq:1, anchor:0, author:"ben", mine:false, text:"incoming", at:"t1"};
+  assert.equal(await classifyPage(editsAnswer([incoming], 2, [editRecord(2, 1, "draft v2")])), "unread");
+});
+test("classification keeps an unexplained or malformed edit as a gap that reads unknown", async () => {
+  const mine = {seq:1, anchor:0, author:"ada", mine:true, text:"own", at:"t1"};
+  assert.equal(await classifyPage(editsAnswer([mine], 2)), "unknown");
+  assert.equal(await classifyPage(editsAnswer([mine], 2, [{...editRecord(2, 1, "x", ""), author:""}])), "unknown");
+  assert.equal(await classifyPage(editsAnswer([mine], 2, [{...editRecord(2, 1, "x"), t:"reaction"}])), "unknown");
+  assert.equal(await classifyPage(editsAnswer([mine], 2, [{...editRecord(2, 1, "x"), mine:"yes"}])), "unknown");
+});
+
+function sharedCommentBubble(seq) {
+  const selected = new Set();
+  const turn = { dataset: { cseq: String(seq) }, nextElementSibling: null, classList: {
+    add(value) { selected.add(value); }, remove(value) { selected.delete(value); }, contains(value) { return selected.has(value); },
+  } };
+  const bubble = { closest(sel) { return sel === ".bubble" ? bubble : sel === "[data-seq], [data-cseq]" ? turn : null; } };
+  turn.insertAdjacentHTML = (_where, html) => { turn.rowHTML = html; turn.nextElementSibling = { dataset: { gactions: "" }, remove() { turn.nextElementSibling = null; } }; };
+  return { turn, bubble };
+}
+test("copy, fork, send to and bookmark receive the current edited text, never the original", async () => {
+  const calls = [], bookmarkOps = [], entry = {seq:1, anchor:0, author:"ben", mine:false, text:"draft v1", at:"t1"};
+  const f = nativeViewFixture(async path => path === "/api/team/subscriptions" ? list([base]) : readAnswer([], 0, false, base),
+    async () => editsAnswer([entry], 2, [editRecord(2, 1, "draft v2")]), undefined,
+    {bookmarks:() => [], uiMutate:op => bookmarkOps.push(op), openSendTo:opts => calls.push(["sendto", opts]),
+     panel:{fork:c => calls.push(["fork", c]), copy:t => calls.push(["copy", t])}});
+  f.feature.tick(); await f.feature.settled(); f.open(); await f.feature.settled();
+  f.click("msgs", sharedCommentBubble(1).bubble);
+  for (const name of ["copy", "fork", "sendto", "bookmark"]) {
+    f.click("msgs", {dataset:{gact:name}, closest: s => s === "[data-gact]" ? {dataset:{gact:name}} : null});
+  }
+  assert.deepEqual(calls.map(c => c[0]), ["copy", "fork", "sendto"]);
+  for (const [, value] of calls) assert.match(JSON.stringify(value), /draft v2/);
+  assert.equal(bookmarkOps.length, 1);
+  assert.equal(bookmarkOps[0].bookmark.text, "draft v2");
+  assert.doesNotMatch(JSON.stringify([calls, bookmarkOps]), /draft v1/);
+  f.feature.destroy();
+});
+
+/* G5: the edit interaction (plan §7 G5). Each turn is a stub the editor writes into. Its body, label, field, Save
+   button and bubble persist across lookups, so a test types, presses keys and clicks through the same listeners the
+   page uses. Every case runs against the open view and against an owner copy. */
+const EDIT_COPY = "d".repeat(32);
+const EDIT_FILE = {id:"a".repeat(16), sha256:"b".repeat(64), size:10, name:"notes.txt", mime:"text/plain"};
+const editOwn = (seq, extra = {}) => ({seq, anchor:0, author:"me", mine:true, text:"draft v1", at:"t" + seq, ...extra});
+const editRejected = (status, code) => Object.assign(new Error(JSON.stringify({error:code})), {status});
+const editDropped = () => new Error("network unreachable");
+const editModes = [["open view", false], ["owner copy", true]];
+function editTest(name, run) { for (const [mode, owner] of editModes) test(`${name} (${mode})`, () => run(owner)); }
+
+function editStub(entry, gkey) {
+  const writes = {body:[], label:[], rows:[]};
+  const initial = `<p>${entry.text}</p>`;
+  let html = initial, labelHTML = "";
+  const bubble = { focused:0, focus() { this.focused++; }, insertAdjacentHTML() {},
+    closest: sel => sel === ".bubble" ? bubble : (sel === "[data-cseq]" || sel === "[data-seq], [data-cseq]") ? turn : null };
+  const field = { value:entry.text, focused:0, focus() { this.focused++; }, setSelectionRange() {},
+    closest: sel => sel === ".message-editor" ? field : null };
+  const save = { disabled:false, dataset:{editAct:"save"} };
+  const body = { dataset:{}, get innerHTML() { return html; }, set innerHTML(value) { html = value; writes.body.push(value); } };
+  const label = { get innerHTML() { return labelHTML; }, set innerHTML(value) { labelHTML = value; writes.label.push(value); } };
+  const parts = {"[data-edit-body]":body, "[data-edit-label]":label, "[data-edit-field]":field, '[data-edit-act="save"]':save,
+    ".bubble":bubble, "[data-reaction-chips]":{innerHTML:""}};
+  const turn = { dataset:{cseq:String(entry.seq), gkey}, classList:{add() {}, remove() {}}, nextElementSibling:null,
+    querySelector: sel => parts[sel] ?? null,
+    insertAdjacentHTML(_where, value) { writes.rows.push(value); turn.nextElementSibling = {remove() { turn.nextElementSibling = null; }}; } };
+  return { turn, bubble, field, save, writes, initial, html: () => html };
+}
+
+/* The relay model: appended records get the next sequence number. `hold` keeps a POST's record out of the reads
+   until `release`, which is how a 200 that is not yet visible to a read is modelled. */
+function editHarness({ owner = false, entries = [editOwn(1)], over = {}, extra = {} } = {}) {
+  const model = { entries:[...entries], edits:[], reactions:[], held:[], hold:false, posts:[], failures:[],
+    last:Math.max(...entries.map(entry => entry.seq)) };
+  model.visible = model.last;
+  const v = {...base, access:"write", state:"live", people_copy_instance:EDIT_COPY, comments_last:model.last, seen_comments:model.last,
+    ...(owner ? {access:"owner", local_order:0} : {}), ...over};
+  const server = {id:"s", delivery:"ok"};
+  let node = "n1", counter = 0;
+  const advance = () => { model.last++; model.visible = model.last; return model.last; };
+  const publish = record => { model.edits.push({...record, seq:advance()}); };
+  const postEdit = (path, opts) => {
+    const body = JSON.parse(opts.body);
+    model.posts.push({path, body:opts.body});
+    const failure = model.failures.shift();
+    if (!failure || failure.stored) {
+      const record = {v:1, t:"edit", key:"e/" + body.key, target:body.target, text:body.text, at:"t" + (model.last + 1), author:"me", mine:true};
+      if (model.hold) model.held.push(record); else publish(record);
+    }
+    return failure ? Promise.reject(failure.error) : Promise.resolve({seq:model.last + 1});
+  };
+  const api = (path, opts) => {
+    if (path === "/api/team/subscriptions") return Promise.resolve(list([v], [server]));
+    if (opts?.method === "POST") return postEdit(path, opts);
+    return Promise.resolve(readAnswer([], 0, false, v));
+  };
+  const cursor = path => Number(new URL(path, "http://scimux").searchParams.get("after"));
+  const commentsApi = path => Promise.resolve({entries:model.entries.filter(e => e.seq > cursor(path) && e.seq <= model.visible), names:{}, last:model.visible, next:model.visible, more:false,
+    edits:model.edits.filter(e => e.seq > cursor(path) && e.seq <= model.visible)});
+  const reactionsApi = path => Promise.resolve({copy_instance:v.people_copy_instance, events:model.reactions.filter(e => e.seq > cursor(path) && e.seq <= model.visible), last:model.visible, next:model.visible, more:false});
+  const stubs = entries.map(entry => editStub(entry, guestKey(v)));
+  /* The turns #msgs holds now. A rebuild replaces them with freshly rendered turns for the same entries. */
+  const turns = {list:stubs.map(stub => stub.turn)};
+  const f = nativeViewFixture(api, commentsApi, n => Uint8Array.from({length:n}, (_, i) => (++counter + i) & 255), {
+    get reactionTurns() { return turns.list; }, reactionsApi, selectedNode:() => node, selectedUID:() => "c",
+    panel:{penIcon:"<i>pen</i>"}, bookmarks:() => [], uiMutate() {}, openSendTo() {}, ...extra });
+  return { f, model, stubs, v, server, owner,
+    rebuild: (next = entries) => {
+      /* #msgs is rewritten wholesale: the chip markup of the old timeline goes with it. */
+      f.get("msgs").innerHTML = "";
+      const fresh = next.map(entry => editStub(entry, guestKey(v)));
+      stubs.splice(0, stubs.length, ...fresh);
+      turns.list = fresh.map(stub => stub.turn);
+      return fresh;
+    },
+    setNode: n => { node = n; },
+    hold: on => { model.hold = on; },
+    release: () => { model.hold = false; for (const record of model.held.splice(0)) publish(record); },
+    publishEdit: (target, text, key, author = "me") => publish({v:1, t:"edit", key:"e/" + key, target, text, at:"t" + (model.last + 1), author, mine:author === "me"}),
+    publishComment: entry => { model.entries.push({...entry, seq:advance()}); },
+    publishReaction: (target, author) => { const seq = advance(); model.reactions.push({v:1, t:"reaction", seq, key:"r/" + String(seq).padStart(16, "0"), target, target_author:"me", emoji:"thumbs_up", active:true, author, mine:author === "me"}); } };
+}
+async function editStart(h) {
+  h.f.feature.tick(); await h.f.feature.settled();
+  if (!h.owner) { h.f.open(); await h.f.feature.settled(); }
+}
+const editRow = (h, i = 0) => h.f.click("msgs", h.stubs[i].bubble);
+const editAction = (h, name) => h.f.click("msgs", {dataset:{gact:name}, closest: sel => sel === "[data-gact]" ? {dataset:{gact:name}} : null});
+function editType(h, i, value) {
+  h.stubs[i].field.value = value;
+  h.f.get("msgs").listeners.get("input")({target:h.stubs[i].field});
+}
+function editKeyEvent(target, key, mods = {}) {
+  const event = {target, key, shiftKey:false, altKey:false, metaKey:false, ctrlKey:false, ...mods, prevented:false, stopped:false,
+    preventDefault() { event.prevented = true; }, stopPropagation() { event.stopped = true; }};
+  return event;
+}
+const editKeydown = (h, event) => h.f.get("msgs").listeners.get("keydown")(event);
+function editActTarget(stub, name, inEditor = true) {
+  const el = {dataset:{editAct:name}, closest: sel => sel === "[data-edit-act]" ? el : sel === ".message-editor" && inEditor ? stub.field
+    : sel === "[data-cseq]" || sel === "[data-seq], [data-cseq]" ? stub.turn : null};
+  return el;
+}
+const editActClick = (h, i, name, inEditor) => h.f.get("msgs").listeners.get("click")({target:editActTarget(h.stubs[i], name, inEditor)});
+const editOpen = async (h, i = 0) => { editRow(h, i); editAction(h, "edit"); await h.f.feature.settled(); };
+const editNote = h => h.f.get("guestnote").textContent;
+
+editTest("an own, editable People message offers edit in its action row, and the glyph is passed through", async owner => {
+  const h = editHarness({owner});
+  await editStart(h);
+  editRow(h);
+  assert.match(h.stubs[0].writes.rows.at(-1), /data-gact="edit" aria-label="Edit your message"><span><i>pen<\/i><\/span>edit<\/button>/);
+  h.f.feature.destroy();
+});
+
+editTest("the edit action is withheld from another person's message, an ended share, an offline server and a copy without its instance", async owner => {
+  const cases = [
+    {entries:[editOwn(1, {author:"ben", mine:false})]},
+    {over:{state:"ended"}},
+    {offline:true},
+    {over:{people_copy_instance:""}},
+  ];
+  /* The control is the same message while eligible, so a negative below cannot pass merely because the button never exists. */
+  const control = editHarness({owner});
+  await editStart(control);
+  editRow(control);
+  assert.match(control.stubs[0].writes.rows.at(-1), /data-gact="edit"/, "control: the eligible message offers edit");
+  control.f.feature.destroy();
+  for (const c of cases) {
+    const h = editHarness({owner, entries:c.entries ?? [editOwn(1)], over:c.over ?? {}});
+    if (c.offline) h.server.delivery = "offline";
+    await editStart(h);
+    editRow(h);
+    assert.doesNotMatch(h.stubs[0].writes.rows.at(-1), /data-gact="edit"/, JSON.stringify(c));
+    h.f.feature.destroy();
+  }
+});
+
+test("the edit action is withheld from a read-only share (open view)", async () => {
+  const control = editHarness();
+  await editStart(control);
+  editRow(control);
+  assert.match(control.stubs[0].writes.rows.at(-1), /data-gact="edit"/, "control: the writable share offers edit");
+  control.f.feature.destroy();
+  const h = editHarness({over:{access:"read"}});
+  await editStart(h);
+  editRow(h);
+  assert.doesNotMatch(h.stubs[0].writes.rows.at(-1), /data-gact="edit"/);
+  h.f.feature.destroy();
+});
+
+editTest("opening the editor shows the displayed text, focuses it, labels it and keeps Save disabled, and the row closes", async owner => {
+  const h = editHarness({owner});
+  h.publishEdit(1, "draft v2", "aaaaaaaaaaaaaaaa");
+  await editStart(h);
+  const s = h.stubs[0];
+  await editOpen(h);
+  assert.equal(s.turn.dataset.editing, "");
+  assert.equal(s.writes.body.at(-1), editorHTML({text:"draft v2", disabled:true}), "the editor is prefilled with the displayed text");
+  assert.equal(s.field.focused, 1);
+  assert.equal(s.turn.nextElementSibling, null, "the action row is closed");
+  h.f.feature.destroy();
+});
+
+editTest("opening a second editor cancels the first, so only one editor is ever open", async owner => {
+  const h = editHarness({owner, entries:[editOwn(1), editOwn(2, {text:"draft b"})]});
+  await editStart(h);
+  const [a, b] = h.stubs;
+  await editOpen(h, 0);
+  editType(h, 0, "changed");
+  await editOpen(h, 1);
+  assert.equal(a.turn.dataset.editing, undefined);
+  assert.equal(a.writes.body.at(-1), a.initial, "the first bubble shows its text again");
+  assert.equal(b.turn.dataset.editing, "");
+  h.f.feature.destroy();
+});
+
+editTest("the field decides Save: unchanged or blank text stays disabled, a blank file caption is allowed, a change enables it", async owner => {
+  const h = editHarness({owner, entries:[editOwn(1), editOwn(2, {text:"caption v1", attachments:[EDIT_FILE]})]});
+  await editStart(h);
+  const [text, file] = h.stubs;
+  await editOpen(h, 0);
+  editType(h, 0, "draft v1");
+  assert.equal(text.save.disabled, true, "unchanged");
+  editType(h, 0, "  \n ");
+  assert.equal(text.save.disabled, true, "blank");
+  editType(h, 0, "draft v2");
+  assert.equal(text.save.disabled, false, "changed");
+  await editOpen(h, 1);
+  editType(h, 1, "caption v1");
+  assert.equal(file.save.disabled, true, "an unchanged caption");
+  editType(h, 1, "");
+  assert.equal(file.save.disabled, false, "an emptied caption on a file comment keeps its files");
+  h.f.feature.destroy();
+});
+
+editTest("Escape and Cancel discard the change; Escape stops the key before the chat sees it and returns focus to the bubble", async owner => {
+  const h = editHarness({owner});
+  await editStart(h);
+  const s = h.stubs[0];
+  await editOpen(h);
+  editType(h, 0, "draft v2");
+  const escape = editKeyEvent(s.field, "Escape");
+  editKeydown(h, escape);
+  assert.equal(escape.prevented, true);
+  assert.equal(escape.stopped, true, "the chat does not close");
+  assert.equal(s.writes.body.at(-1), s.initial);
+  assert.equal(s.turn.dataset.editing, undefined);
+  assert.equal(s.bubble.focused, 1, "focus returns to the bubble");
+  await editOpen(h);
+  editType(h, 0, "draft v3");
+  editActClick(h, 0, "cancel");
+  assert.equal(s.writes.body.at(-1), s.initial);
+  assert.equal(s.turn.dataset.editing, undefined);
+  assert.equal(s.bubble.focused, 2, "the Cancel button returns focus the same way");
+  assert.equal(h.model.posts.length, 0, "neither path sends anything");
+  h.f.feature.destroy();
+});
+
+editTest("desktop Enter saves, and Shift+Enter adds a newline", async owner => {
+  const h = editHarness({owner});
+  await editStart(h);
+  const s = h.stubs[0];
+  await editOpen(h);
+  editType(h, 0, "draft v2");
+  const shifted = editKeyEvent(s.field, "Enter", {shiftKey:true});
+  editKeydown(h, shifted);
+  assert.equal(shifted.prevented, false, "the newline is left to the field");
+  assert.equal(h.model.posts.length, 0);
+  assert.equal(s.turn.dataset.editing, "", "the editor stays open");
+  const enter = editKeyEvent(s.field, "Enter");
+  editKeydown(h, enter);
+  assert.equal(enter.prevented, true);
+  assert.equal(h.model.posts.length, 1, "Enter sends the edit");
+  h.f.feature.destroy();
+});
+
+editTest("on a phone Enter adds a newline and never saves", async owner => {
+  const h = editHarness({owner, extra:{isPhoneTouch:() => true}});
+  await editStart(h);
+  const s = h.stubs[0];
+  await editOpen(h);
+  editType(h, 0, "draft v2");
+  const enter = editKeyEvent(s.field, "Enter");
+  editKeydown(h, enter);
+  assert.equal(enter.prevented, false);
+  assert.equal(h.model.posts.length, 0);
+  assert.equal(s.turn.dataset.editing, "");
+  h.f.feature.destroy();
+});
+
+editTest("Save sends one request to the copy's edits route, shows Saving…, and is confirmed only by a read-back of its own key", async owner => {
+  const h = editHarness({owner});
+  await editStart(h);
+  const s = h.stubs[0];
+  await editOpen(h);
+  editType(h, 0, "draft v2");
+  h.hold(true);
+  editActClick(h, 0, "save");
+  assert.equal(h.model.posts.length, 1);
+  assert.equal(h.model.posts[0].path, `/api/team/subscriptions/s/o/c/g/edits?copy_instance=${EDIT_COPY}`);
+  const sent = JSON.parse(h.model.posts[0].body);
+  assert.deepEqual(Object.keys(sent).sort(), ["key", "target", "text"]);
+  assert.equal(sent.target, 1);
+  assert.equal(sent.text, "draft v2");
+  assert.match(sent.key, /^[0-9a-f]{16}$/);
+  assert.equal(s.turn.dataset.editing, undefined, "the editor closes at once");
+  await h.f.feature.settled();
+  assert.match(s.writes.label.at(-1), /edited-saving/);
+  assert.match(s.writes.body.at(-1), /draft v2/);
+  assert.equal(editNote(h), "", "a 200 alone announces nothing");
+  h.release();
+  h.f.setTime(10000);
+  h.f.feature.tick();
+  await h.f.feature.settled();
+  assert.match(s.writes.label.at(-1), /^<span class="edited-label" title="Edited t\d+">edited<\/span>$/);
+  assert.equal(editNote(h), "Message edited.");
+  h.f.feature.destroy();
+});
+
+editTest("a read-back of another key does not confirm the save", async owner => {
+  const h = editHarness({owner});
+  await editStart(h);
+  const s = h.stubs[0];
+  await editOpen(h);
+  editType(h, 0, "draft v2");
+  h.hold(true);
+  editActClick(h, 0, "save");
+  await h.f.feature.settled();
+  h.publishEdit(1, "from another device", "ffffffffffffffff");
+  h.f.setTime(10000);
+  h.f.feature.tick();
+  await h.f.feature.settled();
+  assert.match(s.writes.label.at(-1), /edited-saving/, "the save is still waiting");
+  assert.equal(editNote(h), "");
+  h.release();
+  h.f.setTime(20000);
+  h.f.feature.tick();
+  await h.f.feature.settled();
+  assert.equal(editNote(h), "Message edited.");
+  h.f.feature.destroy();
+});
+
+editTest("a double Save sends one request", async owner => {
+  const h = editHarness({owner});
+  await editStart(h);
+  await editOpen(h);
+  editType(h, 0, "draft v2");
+  editActClick(h, 0, "save");
+  editActClick(h, 0, "save");
+  assert.equal(h.model.posts.length, 1);
+  h.f.feature.destroy();
+});
+
+editTest("a definite refusal removes the edit, restores the confirmed text and says why", async owner => {
+  const refusals = [
+    [400, "bad_request", "the edit was refused"],
+    [403, "not_author", "only the author can edit this message"],
+    [403, "read_only", "this chat is read-only for you"],
+    [404, "not_found", "this message is no longer available"],
+    [409, "not_active", "this chat has ended"],
+    [409, "copy_changed", "the chat changed; reopen it"],
+    [409, "copy_instance_required", "the chat changed; reopen it"],
+    [413, "too_large", "the text is too long"],
+    [507, "server_full", "the server is full"],
+    [400, "unexpected", "the server refused the edit"],
+  ];
+  for (const [status, code, reason] of refusals) {
+    const h = editHarness({owner});
+    h.model.failures.push({error:editRejected(status, code)});
+    await editStart(h);
+    const s = h.stubs[0];
+    await editOpen(h);
+    editType(h, 0, "draft v2");
+    editActClick(h, 0, "save");
+    await h.f.feature.settled();
+    assert.equal(s.writes.label.at(-1), "", `${code}: no edit label remains`);
+    assert.equal(s.writes.body.at(-1), s.initial, `${code}: the confirmed text returns`);
+    assert.equal(editNote(h), `Edit not saved: ${reason}`, code);
+    h.f.feature.destroy();
+  }
+});
+
+editTest("an uncertain save (dropped, 502 or 500) shows Not saved with Retry and Discard", async owner => {
+  for (const error of [editDropped(), editRejected(502, "refused"), editRejected(500, "internal_error")]) {
+    const h = editHarness({owner});
+    h.model.failures.push({error});
+    await editStart(h);
+    const s = h.stubs[0];
+    await editOpen(h);
+    editType(h, 0, "draft v2");
+    editActClick(h, 0, "save");
+    await h.f.feature.settled();
+    assert.equal(s.writes.label.at(-1), editedLabelHTML({uncertain:true}), String(error.status ?? error.message));
+    h.f.feature.destroy();
+  }
+});
+
+editTest("Retry resends the exact same key and body, and Discard drops the edit without sending again", async owner => {
+  const retry = editHarness({owner});
+  retry.model.failures.push({error:editDropped()});
+  await editStart(retry);
+  await editOpen(retry);
+  editType(retry, 0, "draft v2");
+  editActClick(retry, 0, "save");
+  await retry.f.feature.settled();
+  editActClick(retry, 0, "retry", false);
+  await instantFlush();
+  await retry.f.feature.settled();
+  assert.equal(retry.model.posts.length, 2);
+  assert.equal(retry.model.posts[1].path, retry.model.posts[0].path);
+  assert.equal(retry.model.posts[1].body, retry.model.posts[0].body, "the same key and body");
+  assert.equal(editNote(retry), "Message edited.");
+  retry.f.feature.destroy();
+
+  const discard = editHarness({owner});
+  discard.model.failures.push({error:editDropped()});
+  await editStart(discard);
+  const s = discard.stubs[0];
+  await editOpen(discard);
+  editType(discard, 0, "draft v2");
+  editActClick(discard, 0, "save");
+  await discard.f.feature.settled();
+  editActClick(discard, 0, "discard", false);
+  await discard.f.feature.settled();
+  assert.equal(discard.model.posts.length, 1, "Discard sends nothing");
+  assert.equal(s.writes.label.at(-1), "");
+  assert.equal(s.writes.body.at(-1), s.initial);
+  discard.f.feature.destroy();
+});
+
+editTest("an uncertain save that the relay did store is confirmed by the next read, without a retry", async owner => {
+  const h = editHarness({owner});
+  h.model.failures.push({error:editDropped(), stored:true});
+  await editStart(h);
+  const s = h.stubs[0];
+  await editOpen(h);
+  editType(h, 0, "draft v2");
+  editActClick(h, 0, "save");
+  await h.f.feature.settled();
+  assert.equal(s.writes.label.at(-1), editedLabelHTML({uncertain:true}));
+  h.f.setTime(10000);
+  h.f.feature.tick();
+  await h.f.feature.settled();
+  assert.match(s.writes.label.at(-1), /class="edited-label"/);
+  assert.equal(editNote(h), "Message edited.");
+  h.f.feature.destroy();
+});
+
+editTest("a poll, a new message, a reaction or another device's edit leaves an open editor and its draft as they were", async owner => {
+  const h = editHarness({owner});
+  await editStart(h);
+  const s = h.stubs[0];
+  await editOpen(h);
+  editType(h, 0, "draft v2 unsaved");
+  const before = {body:s.writes.body.length, label:s.writes.label.length, rows:s.writes.rows.length, html:s.html()};
+  h.publishComment({anchor:0, author:"ben", mine:false, text:"hello", at:"t9"});
+  h.publishReaction(1, "ben");
+  h.publishEdit(1, "draft v9 from another device", "bbbbbbbbbbbbbbbb");
+  h.f.setTime(10000);
+  h.f.feature.tick();
+  await h.f.feature.settled();
+  assert.equal(s.writes.body.length, before.body, "the bubble body is not rewritten");
+  assert.equal(s.writes.label.length, before.label);
+  assert.equal(s.writes.rows.length, before.rows);
+  assert.equal(s.html(), before.html);
+  assert.equal(s.field.value, "draft v2 unsaved", "the draft is kept");
+  assert.equal(s.turn.dataset.editing, "");
+  if (!owner) assert.match(h.f.get("msgs").innerHTML, /hello/, "the new message still arrives");
+  h.f.feature.destroy();
+});
+
+editTest("losing the chance to edit disables Save with its reason and keeps the draft", async owner => {
+  const h = editHarness({owner});
+  await editStart(h);
+  const s = h.stubs[0];
+  await editOpen(h);
+  editType(h, 0, "draft v2");
+  Object.assign(h.v, {state:"ended"});
+  h.f.setTime(10000);
+  h.f.feature.tick();
+  await h.f.feature.settled();
+  assert.equal(s.writes.body.at(-1), editorHTML({text:"draft v2", reason:"This chat can no longer be edited.", disabled:true}));
+  editActClick(h, 0, "save");
+  assert.equal(h.model.posts.length, 0, "Save does nothing while the reason stands");
+  Object.assign(h.v, {state:"live"});
+  h.f.setTime(20000);
+  h.f.feature.tick();
+  await h.f.feature.settled();
+  assert.equal(s.writes.body.at(-1), editorHTML({text:"draft v2", disabled:false}), "the draft is still there and Save returns");
+  h.f.feature.destroy();
+});
+
+editTest("switching chats discards the editor and its draft without a write, and a stale Save sends nothing", async owner => {
+  const h = editHarness({owner});
+  await editStart(h);
+  const s = h.stubs[0];
+  await editOpen(h);
+  editType(h, 0, "draft v2");
+  const writes = s.writes.body.length;
+  if (owner) { h.setNode("n2"); h.f.setTime(20000); }
+  else h.f.navigate("local");
+  h.f.feature.tick();
+  await h.f.feature.settled();
+  editActClick(h, 0, "save");
+  editKeydown(h, editKeyEvent(s.field, "Enter"));
+  assert.equal(h.model.posts.length, 0);
+  assert.equal(s.writes.body.length, writes, "no write after the switch");
+  h.f.feature.destroy();
+});
+
+/* A timeline rebuild replaces #msgs with freshly rendered turns. The editor is put back on the turn that shows the
+   same comment, with its draft, reason, caret and focus. */
+editTest("an open editor is re-mounted on the rebuilt turn with its draft, caret and focus", async owner => {
+  const h = editHarness({owner});
+  await editStart(h);
+  await editOpen(h);
+  editType(h, 0, "draft v2");
+  const old = h.stubs[0];
+  old.field.selectionStart = 3;
+  old.field.selectionEnd = 5;
+  h.f.get("msgs").listeners.get("keyup")({target:old.field});
+  const next = h.rebuild()[0];
+  const placed = [];
+  next.field.setSelectionRange = (start, end) => placed.push([start, end]);
+  h.f.doc.activeElement = null;
+  h.f.feature.restoreEditor();
+  assert.equal(next.turn.dataset.editing, "", "the rebuilt turn is in edit mode");
+  const markup = next.writes.body.at(-1);
+  assert.match(markup, /<textarea data-edit-field[^>]*>draft v2<\/textarea>/, "the draft is carried over");
+  assert.match(markup, /data-edit-act="save"(?! disabled)/, "Save stays enabled for a changed draft");
+  assert.equal(next.field.focused, 1, "focus returns to the field, which had fallen to nothing");
+  assert.deepEqual(placed, [[3, 5]], "the caret is restored");
+  /* The restored editor is the live one: its Save sends the draft. The stub does not parse the markup the browser
+     would, so the field takes the draft that markup carries. */
+  next.field.value = "draft v2";
+  editActClick(h, 0, "save");
+  await h.f.feature.settled();
+  assert.equal(h.model.posts.length, 1);
+  assert.equal(JSON.parse(h.model.posts[0].body).text, "draft v2");
+  h.f.feature.destroy();
+});
+
+editTest("a rebuild does not take focus from wherever the reader has put it", async owner => {
+  const h = editHarness({owner});
+  await editStart(h);
+  await editOpen(h);
+  editType(h, 0, "draft v2");
+  const elsewhere = {focused:0, focus() { this.focused++; }};
+  h.f.doc.activeElement = elsewhere;
+  const next = h.rebuild()[0];
+  h.f.feature.restoreEditor();
+  assert.match(next.writes.body.at(-1), /draft v2/, "the draft is still re-mounted");
+  assert.equal(next.field.focused, 0);
+  assert.equal(h.f.doc.activeElement, elsewhere);
+  h.f.feature.destroy();
+});
+
+editTest("a rebuild with no caret reported restores focus only", async owner => {
+  const h = editHarness({owner});
+  await editStart(h);
+  await editOpen(h);
+  editType(h, 0, "draft v2");
+  const placed = [];
+  const next = h.rebuild()[0];
+  next.field.setSelectionRange = (start, end) => placed.push([start, end]);
+  h.f.doc.activeElement = null;
+  h.f.feature.restoreEditor();
+  assert.equal(next.field.focused, 1);
+  assert.deepEqual(placed, [], "no selection is written when none was reported");
+  h.f.feature.destroy();
+});
+
+editTest("a rebuild keeps the reason an editor shows when its chat can no longer be edited", async owner => {
+  const h = editHarness({owner});
+  await editStart(h);
+  await editOpen(h);
+  editType(h, 0, "draft v2");
+  h.v.state = "ended";
+  h.f.setTime(10000);
+  h.f.feature.tick();
+  await h.f.feature.settled();
+  const next = h.rebuild()[0];
+  h.f.doc.activeElement = null;
+  h.f.feature.restoreEditor();
+  const markup = next.writes.body.at(-1);
+  assert.match(markup, /This chat can no longer be edited\./);
+  assert.match(markup, /data-edit-act="save" disabled/, "Save is disabled while the reason stands");
+  assert.match(markup, /<textarea data-edit-field[^>]*>draft v2<\/textarea>/, "the draft stays");
+  h.f.feature.destroy();
+});
+
+editTest("a rebuild that no longer shows the message ends the editor without a word", async owner => {
+  const h = editHarness({owner});
+  await editStart(h);
+  await editOpen(h);
+  editType(h, 0, "draft v2");
+  const old = h.stubs[0];
+  const writes = old.writes.body.length;
+  h.rebuild([]);
+  assert.doesNotThrow(() => h.f.feature.restoreEditor());
+  /* With the editor gone, Save on the old field has nothing to send. */
+  h.f.get("msgs").listeners.get("click")({target:editActTarget(old, "save")});
+  await h.f.feature.settled();
+  assert.equal(h.model.posts.length, 0);
+  assert.equal(old.writes.body.length, writes);
+  h.f.feature.destroy();
+});
+
+editTest("restoreEditor leaves an editor whose turn is still shown alone, and does nothing without an editor", async owner => {
+  const h = editHarness({owner});
+  await editStart(h);
+  assert.doesNotThrow(() => h.f.feature.restoreEditor(), "no editor is open");
+  await editOpen(h);
+  editType(h, 0, "draft v2");
+  const shown = h.stubs[0];
+  const writes = shown.writes.body.length, focused = shown.field.focused;
+  h.f.doc.activeElement = null;
+  h.f.feature.restoreEditor();
+  assert.equal(shown.writes.body.length, writes, "the turn is not rewritten");
+  assert.equal(shown.field.focused, focused, "focus is not moved");
+  h.f.feature.destroy();
+});
+
+/* Enter is the editor's send key, but while an input method is composing it finishes the composition. */
+editTest("an Enter that an input method composition owns neither saves nor is prevented", async owner => {
+  const h = editHarness({owner});
+  await editStart(h);
+  await editOpen(h);
+  editType(h, 0, "draft v2");
+  const field = h.stubs[0].field;
+  for (const mods of [{isComposing:true}, {keyCode:229}]) {
+    const event = editKeyEvent(field, "Enter", mods);
+    editKeydown(h, event);
+    assert.equal(event.prevented, false, JSON.stringify(mods));
+    assert.equal(event.stopped, false, JSON.stringify(mods));
+  }
+  await h.f.feature.settled();
+  assert.equal(h.model.posts.length, 0, "the composing Enter does not save");
+  const send = editKeyEvent(field, "Enter");
+  editKeydown(h, send);
+  assert.equal(send.prevented, true, "a plain Enter still saves (control)");
+  await h.f.feature.settled();
+  assert.equal(h.model.posts.length, 1);
+  h.f.feature.destroy();
+});
+
+test("the edited label is sized relative to its bubble text, not in fixed pixels", () => {
+  const css = readFileSync(new URL("../css/chat.css", import.meta.url), "utf8");
+  assert.match(css, /\.edited-label\s*\{[^}]*font-size:\s*[\d.]+em/);
+  assert.doesNotMatch(css, /\.edited-label\s*\{[^}]*font-size:\s*\d+px/);
+});
+
+test("the editor is sized for the bubble, its controls keep 44 px targets, and nothing animates", () => {
+  const css = readFileSync(new URL("../css/chat.css", import.meta.url), "utf8");
+  assert.match(css, /\.message-editor textarea\s*\{[^}]*width:\s*100%/);
+  assert.match(css, /\.message-editor textarea\s*\{[^}]*font:\s*inherit/);
+  assert.match(css, /\.message-editor textarea\s*\{[^}]*min-height:\s*[\d.]+(em|rem)/);
+  assert.match(css, /\.message-editor \.edit-act\s*\{[^}]*min-width:\s*44px/);
+  assert.match(css, /\.message-editor \.edit-act\s*\{[^}]*min-height:\s*44px/);
+  assert.match(css, /\.message-editor \.edit-primary\s*\{[^}]*(background|color)/);
+  const rules = css.split("}").filter(rule => /message-edit|edit-act|edit-primary|edited-label/.test(rule));
+  assert.ok(rules.length >= 4);
+  for (const rule of rules) assert.doesNotMatch(rule, /transition|animation/);
+  /* The label keeps its established 12 px style from the rendering gate; the editor and its controls must scale with Dynamic Type. */
+  for (const rule of rules.filter(rule => !/edited-label/.test(rule))) assert.doesNotMatch(rule, /font-size:\s*\d+px/, "text sizes scale with Dynamic Type");
+});
+
+test("the editor stays legible on the viewer's own teal bubble in both themes", () => {
+  const css = readFileSync(new URL("../css/chat.css", import.meta.url), "utf8");
+  /* The editor only opens on the viewer's own bubble (--work with white text). Text must not inherit white onto the light surface,
+     the hint inherits the bubble text instead of --dim, Save inverts to a surface button, and the row controls get a visible outline. */
+  assert.match(css, /\.message-editor textarea\s*\{[^}]*(?<![\w-])color:\s*var\(--ink\)/);
+  assert.match(css, /\.message-editor textarea\s*\{[^}]*(?<![\w-])background:\s*var\(--surface\)/);
+  assert.doesNotMatch(css, /\.message-editor textarea\s*\{[^}]*(?<![\w-])color:\s*inherit/);
+  assert.match(css, /\.turn\.user \.message-edit-hint,\s*\.turn\.user \.message-edit-reason\s*\{[^}]*(?<![\w-])color:\s*inherit/);
+  assert.match(css, /\.turn\.user \.message-editor \.edit-primary\s*\{[^}]*(?<![\w-])background:\s*var\(--surface\)/);
+  assert.match(css, /\.turn\.user \.message-editor \.edit-primary\s*\{[^}]*(?<![\w-])color:\s*var\(--work\)/);
+  assert.match(css, /\.turn\.user \.edit-act\s*\{[^}]*(?<![\w-])border-color:\s*currentColor/);
+});
+
+editTest("a file-only message with an empty caption opens an editor that can add text", async owner => {
+  const h = editHarness({owner, entries:[editOwn(1, {text:"", attachments:[EDIT_FILE]})]});
+  await editStart(h);
+  const s = h.stubs[0];
+  await editOpen(h);
+  assert.equal(s.turn.dataset.editing, "");
+  editType(h, 0, "a caption");
+  assert.equal(s.save.disabled, false);
+  h.f.feature.destroy();
+});
+
+editTest("an Edit button that was offered before the chance ended opens nothing once it has ended", async owner => {
+  const h = editHarness({owner});
+  await editStart(h);
+  const s = h.stubs[0];
+  editRow(h);
+  assert.match(s.writes.rows.at(-1), /data-gact="edit"/, "the row offered edit while the share was live");
+  Object.assign(h.v, {state:"ended"});
+  h.f.setTime(10000);
+  h.f.feature.tick();
+  await h.f.feature.settled();
+  const bodies = s.writes.body.length;
+  editAction(h, "edit");
+  assert.equal(s.turn.dataset.editing, undefined, "no editor opens");
+  assert.equal(s.writes.body.length, bodies);
+  h.f.feature.destroy();
+});
+
+editTest("a save that fails after the view is torn down announces nothing", async owner => {
+  const h = editHarness({owner});
+  h.model.failures.push({error:editRejected(403, "read_only")});
+  await editStart(h);
+  await editOpen(h);
+  editType(h, 0, "draft v2");
+  editActClick(h, 0, "save");
+  h.f.feature.destroy();
+  await h.f.feature.settled();
+  assert.equal(editNote(h), "", "the refusal belongs to a view that is gone");
+});
+
+editTest("a second Discard of the same uncertain edit does nothing", async owner => {
+  const h = editHarness({owner});
+  h.model.failures.push({error:editDropped()});
+  await editStart(h);
+  await editOpen(h);
+  editType(h, 0, "draft v2");
+  editActClick(h, 0, "save");
+  await h.f.feature.settled();
+  editActClick(h, 0, "discard", false);
+  editActClick(h, 0, "discard", false);
+  assert.equal(h.model.posts.length, 1);
+  h.f.feature.destroy();
+});
+
+editTest("input outside the open editor, or from another field, leaves Save alone", async owner => {
+  const h = editHarness({owner, entries:[editOwn(1), editOwn(2, {text:"other"})]});
+  await editStart(h);
+  const s = h.stubs[0];
+  const other = {value:"typed in another field"};
+  h.f.get("msgs").listeners.get("input")({target:other});
+  await editOpen(h);
+  editType(h, 0, "draft v1");
+  assert.equal(s.save.disabled, true);
+  other.value = "changed elsewhere";
+  h.f.get("msgs").listeners.get("input")({target:other});
+  assert.equal(s.save.disabled, true, "only the editor's own field decides Save");
+  h.f.feature.destroy();
+});
+
+editTest("losing the chance while the draft has focus keeps the focus in the redrawn draft", async owner => {
+  const h = editHarness({owner});
+  await editStart(h);
+  const s = h.stubs[0];
+  await editOpen(h);
+  editType(h, 0, "draft v2");
+  h.f.doc.activeElement = s.field;
+  Object.assign(h.v, {state:"ended"});
+  h.f.setTime(10000);
+  h.f.feature.tick();
+  await h.f.feature.settled();
+  assert.match(s.writes.body.at(-1), /message-edit-reason/);
+  assert.equal(s.field.focused, 2, "the redrawn field is focused again");
+  h.f.feature.destroy();
+});
+
+editTest("a click in the field edits the text and never opens the bubble's action row", async owner => {
+  const h = editHarness({owner});
+  await editStart(h);
+  const s = h.stubs[0];
+  await editOpen(h);
+  const rows = s.writes.rows.length;
+  h.f.click("msgs", {closest: sel => sel === ".message-editor" ? s.field : sel === "[data-cseq]" || sel === "[data-seq], [data-cseq]" ? s.turn : sel === ".bubble" ? s.bubble : null});
+  assert.equal(s.writes.rows.length, rows, "no action row is written");
+  assert.equal(s.turn.nextElementSibling, null);
+  assert.equal(s.turn.dataset.editing, "", "the editor stays open");
+  h.f.feature.destroy();
 });
 
 test("leaveLabel names the lane for a lane chat and the single chat otherwise", async () => {

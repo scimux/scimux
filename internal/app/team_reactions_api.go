@@ -27,6 +27,28 @@ func bindReactionCopyInstance(r *http.Request, op *peopleCopyOperation, instance
 	return nil
 }
 
+// readPeopleAnnotationTarget resolves the earlier comment that a reaction or
+// edit record annotates. Records of other kinds, and annotations whose target
+// is not a comment at a lower sequence, return ok=false. Only a failed target
+// read is an error.
+func readPeopleAnnotationTarget(dataDir string, id team.CopyID, record team.MirrorRecord) (string, team.MirrorRecord, bool, error) {
+	var body struct {
+		Type   string  `json:"t"`
+		Target *uint64 `json:"target"`
+	}
+	if json.Unmarshal(record.Body, &body) != nil || (body.Type != "reaction" && body.Type != "edit") || body.Target == nil || *body.Target == 0 || *body.Target >= record.Seq {
+		return "", team.MirrorRecord{}, false, nil
+	}
+	targets, _, err := readReactionCopy(dataDir, id, team.CommentsLog, *body.Target-1, 1, 4<<20)
+	if err != nil {
+		return "", team.MirrorRecord{}, false, err
+	}
+	if len(targets) != 1 || targets[0].Seq != *body.Target {
+		return "", team.MirrorRecord{}, false, nil
+	}
+	return body.Type, targets[0], true, nil
+}
+
 type reactionPageResponse struct {
 	Events       []team.ReactionEvent `json:"events"`
 	CopyInstance string               `json:"copy_instance"`
@@ -179,7 +201,7 @@ func (h *teamHandler) bindReactionCopy(w http.ResponseWriter, r *http.Request, i
 }
 
 func (h *teamHandler) postReaction(w http.ResponseWriter, r *http.Request, id team.CopyID) {
-	if !h.bindReactionCopyFromQuery(w, r, id) {
+	if !h.bindPeopleCopyFromQuery(w, r, id) {
 		return
 	}
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4096))
@@ -208,6 +230,48 @@ func (h *teamHandler) postReaction(w http.ResponseWriter, r *http.Request, id te
 		writeTeamError(w, http.StatusBadRequest, "bad_request")
 		return
 	}
+	h.appendPeopleAnnotation(w, r, id, peopleAnnotation{
+		target:    *req.Target,
+		keyPrefix: "r/",
+		key:       *req.Key,
+		check: func(target team.MirrorRecord, inst string) (int, string) {
+			if target.Author == inst {
+				return http.StatusBadRequest, "bad_request"
+			}
+			return 0, ""
+		},
+		body: func(team.MirrorRecord, string, uint64) ([]byte, bool) {
+			body, _ := json.Marshal(struct {
+				Version int    `json:"v"`
+				Type    string `json:"t"`
+				Target  uint64 `json:"target"`
+				Emoji   string `json:"emoji"`
+				Active  bool   `json:"active"`
+			}{1, "reaction", *req.Target, *req.Emoji, *req.Active})
+			return body, true
+		},
+	})
+}
+
+// peopleAnnotation is one append to the People comments log that annotates an
+// earlier comment. Reactions and edits share the append path and differ only
+// in their target rule, record body and key prefix.
+type peopleAnnotation struct {
+	target    uint64
+	keyPrefix string
+	key       string
+	// check refuses targets this viewer may not annotate. Status 0 accepts.
+	check func(target team.MirrorRecord, inst string) (int, string)
+	// body builds the exact record. last is the copy's newest sequence.
+	// ok=false refuses a record that the kind's parser would not accept.
+	body func(target team.MirrorRecord, inst string, last uint64) ([]byte, bool)
+}
+
+// appendPeopleAnnotation applies the checks shared by every People annotation
+// write: subscription and permission, identity, the target comment, copy
+// fencing, confirmation and the relay append. The caller has parsed the body
+// and checked the target sequence is nonzero.
+func (h *teamHandler) appendPeopleAnnotation(w http.ResponseWriter, r *http.Request, id team.CopyID, a peopleAnnotation) {
 	sub, server, found, joined, err := h.lookupSubscription(id)
 	if err != nil {
 		writeTeamError(w, http.StatusInternalServerError, "store_unavailable")
@@ -230,26 +294,28 @@ func (h *teamHandler) postReaction(w http.ResponseWriter, r *http.Request, id te
 		writeTeamError(w, http.StatusInternalServerError, "identity_unavailable")
 		return
 	}
-	targets, last, err := readReactionCopy(h.dataDir, id, team.CommentsLog, *req.Target-1, 1, 4<<20)
+	targets, last, err := readReactionCopy(h.dataDir, id, team.CommentsLog, a.target-1, 1, 4<<20)
 	if err != nil {
 		writeTeamError(w, http.StatusInternalServerError, "copy_damaged")
 		return
 	}
-	if *req.Target > last || len(targets) != 1 || targets[0].Seq != *req.Target || !team.ValidPeopleCommentRecord(targets[0]) || targets[0].Author == string(inst) {
+	if a.target > last || len(targets) != 1 || targets[0].Seq != a.target || !team.ValidPeopleCommentRecord(targets[0]) {
 		writeTeamError(w, http.StatusBadRequest, "bad_request")
+		return
+	}
+	if status, code := a.check(targets[0], string(inst)); status != 0 {
+		writeTeamError(w, status, code)
 		return
 	}
 	if !h.peopleCopyCurrent(r) {
 		writeTeamError(w, http.StatusConflict, "copy_changed")
 		return
 	}
-	body, _ := json.Marshal(struct {
-		Version int    `json:"v"`
-		Type    string `json:"t"`
-		Target  uint64 `json:"target"`
-		Emoji   string `json:"emoji"`
-		Active  bool   `json:"active"`
-	}{1, "reaction", *req.Target, *req.Emoji, *req.Active})
+	body, ok := a.body(targets[0], string(inst), last)
+	if !ok {
+		writeTeamError(w, http.StatusBadRequest, "bad_request")
+		return
+	}
 	err = h.confirmed(r.Context(), server)
 	var seq uint64
 	if err == nil {
@@ -262,7 +328,7 @@ func (h *teamHandler) postReaction(w http.ResponseWriter, r *http.Request, id te
 			writeTeamError(w, http.StatusConflict, "not_active")
 			return
 		}
-		seq, err = h.client.AppendComment(r.Context(), server.URL, server.Token, id.Owner, id.Chat, id.Generation, "r/"+*req.Key, body)
+		seq, err = h.client.AppendComment(r.Context(), server.URL, server.Token, id.Owner, id.Chat, id.Generation, a.keyPrefix+a.key, body)
 	}
 	current, currentErr := h.reactionAuthorityCurrent(r, id, sub, server)
 	if currentErr != nil {
@@ -286,6 +352,10 @@ func (h *teamHandler) postReaction(w http.ResponseWriter, r *http.Request, id te
 		writeTeamError(w, http.StatusBadGateway, "refused")
 	case errors.Is(err, team.ErrUnreachable):
 		writeTeamError(w, http.StatusBadGateway, "offline")
+	case errors.Is(err, team.ErrQuota):
+		writeTeamError(w, http.StatusInsufficientStorage, "server_full")
+	case errors.Is(err, team.ErrTooLarge):
+		writeTeamError(w, http.StatusRequestEntityTooLarge, "too_large")
 	default:
 		writeTeamError(w, http.StatusBadGateway, "changed")
 	}
@@ -319,7 +389,7 @@ func (h *teamHandler) reactionAuthorityCurrent(r *http.Request, id team.CopyID, 
 	return false, nil
 }
 
-func (h *teamHandler) bindReactionCopyFromQuery(w http.ResponseWriter, r *http.Request, id team.CopyID) bool {
+func (h *teamHandler) bindPeopleCopyFromQuery(w http.ResponseWriter, r *http.Request, id team.CopyID) bool {
 	query, err := url.ParseQuery(r.URL.RawQuery)
 	values := query["copy_instance"]
 	if err != nil || len(values) != 1 || len(query) != 1 {

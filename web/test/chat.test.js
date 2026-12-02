@@ -2821,6 +2821,20 @@ test("refreshChat builds bubbles, signature-skips rebuild, preserves empty/loadi
   feature.destroy();
 });
 
+test("refreshChat calls discussionRendered once per timeline rebuild and never on a skipped render", async () => {
+  let rendered = 0;
+  const { feature, roots } = makeFeature({ deps: { discussionRendered: () => { rendered++; } } });
+  feature.bind();
+  await feature.render();
+  assert.equal(rendered, 1, "the first render builds the timeline");
+  await feature.render(); // same signature: the timeline stands
+  assert.equal(rendered, 1, "a skipped render does not rebuild, so it does not call back");
+  firstListener(roots.termtoggle, "click")();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(rendered, 2, "one rebuild, one call");
+  feature.destroy();
+});
+
 /* ---------- P2: conditional chat poll (If-None-Match / 304) ---------- */
 
 test("P2 refreshChat omits If-None-Match on first poll, then sends validator", async () => {
@@ -9726,7 +9740,7 @@ test('shared owner timeline retains both the prompt and discussion with human la
  const copy={uid:'u',key:'s/o/u/g',view:{server:'s'},names:{},people:{},mirrors:[{seq:1,local_segment:0,local_record:1}],comments:[{seq:1,anchor:1,text:'human comment',author:'o',mine:true}]};
  const ctx=makeFeature({deps:{ownerDiscussion:()=>[copy]},chatPayload:{turns:[{role:'user',uid:'u',segment:0,record:1,text:'agent prompt'}],log_uid:'u',live:'quiet'}});
  ctx.feature.bind();await ctx.feature.loadHistory('n1','');
- assert.match(ctx.roots.msgs.innerHTML,/data-bk="i:0"[^]*?>You<\/div><p>agent prompt<\/p>/);assert.match(ctx.roots.msgs.innerHTML,/data-cseq="1"[^]*?>You<\/div><p>human comment<\/p>/);ctx.feature.destroy();
+ assert.match(ctx.roots.msgs.innerHTML,/data-bk="i:0"[^]*?>You<\/div><p>agent prompt<\/p>/);assert.match(ctx.roots.msgs.innerHTML,/data-cseq="1"[^]*?>You<\/div><div class="gtext" data-edit-body><p>human comment<\/p><\/div>/);ctx.feature.destroy();
 });
 
 test('owner discussion shows reaction chips on own comments and an eligible control on another person', async () => {
@@ -10860,4 +10874,15 @@ test("idle earlier loading ignores a second trigger while its anchored poll is i
   assert.equal(paths.filter(path=>path.includes("start=20")).length,1);
   release({status:200,etag:'"held"',data:{turns:[{role:"user",uid:"uid-a",segment:3,record:100,text:"turn"}],live:"quiet",log_uid:"uid-a",segment_index:3,omitted_turns:20,prior_turns:0,assets:{}}});
   await new Promise(resolve=>setImmediate(resolve));ctx.feature.destroy();
+});
+
+test('owner discussion renders the current text of an edited People comment, with the edited label', async () => {
+ const copy={uid:'u',key:'s/o/u/g',view:{server:'s',access:'owner',state:'live'},reactionCopyInstance:'',reactionState:[],online:true,names:{p:'Person'},people:{},
+  mirrors:[{seq:1,local_segment:0,local_record:1}],comments:[{seq:1,anchor:1,text:'draft v1',author:'p',mine:false,at:'t1'}],
+  editState:new Map([[1,{text:'draft v2',at:'t2',edited:true}]])};
+ const ctx=makeFeature({deps:{ownerDiscussion:()=>[copy]},chatPayload:{turns:[{role:'assistant',uid:'u',segment:0,record:1,text:'source'}],log_uid:'u',live:'quiet',source:'codex'}});
+ ctx.feature.bind();await ctx.feature.loadHistory('n1','');
+ const html=ctx.roots.msgs.innerHTML;
+ assert.match(html,/data-edit-shown="draft v2"/);assert.match(html,/draft v2/);assert.doesNotMatch(html,/draft v1/);assert.match(html,/title="Edited t2"/);
+ ctx.feature.destroy();
 });

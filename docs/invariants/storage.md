@@ -104,6 +104,18 @@ Claude lifecycle changes also require `docs/invariants/claude-hooks.md`.
   are neutral for upgraded unread classification, without advancing `/seen`;
   unexplained gaps remain unknown. Retained reactions stay readable offline
   and after share retirement.
+- **People edits are append-only, author-only corrections.** The edit
+  `{v:1,t:"edit",target,text}` is an application record appended to the same
+  comments log under an `e/` key, with no relay change. scimux accepts it only
+  when the authenticated envelope author equals the target comment's author,
+  the target is a retained valid People comment, and the text meets the bounds.
+  The current text is the latest valid edit by sequence number. Every original
+  and earlier edit stays in the log and in each member's copy; no record is
+  rewritten and no history UI is built. Edits are never comment entries, are
+  never forwarded to an agent automatically, and do not change prompts already sent, forks or
+  bookmarks created earlier. Reference captures of a file comment take the
+  current text. Edits are unread-neutral and do not advance `/seen`, as
+  reactions are, and they stay readable offline.
 - **Use as prompt retains its source.** In the unified shared-chat UI, the
   owner-only action marks its source bubble using the existing bookmark
   marker placement and visual style, with a distinct prompt icon and
