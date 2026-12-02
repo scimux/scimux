@@ -47,6 +47,17 @@ func TestFindCorpusHandlerLatency(t *testing.T) {
 	const samples = 30
 	for _, entry := range urls {
 		name, target := entry[:strings.IndexByte(entry, '|')], entry[strings.IndexByte(entry, '|')+1:]
+		if strings.HasPrefix(name, "in:here") {
+			// The here-scope class must answer rows from a real origin: an origin
+			// the index does not match answers nothing, and timing that is not the class.
+			rec := httptest.NewRecorder()
+			a.handleSearch(rec, httptest.NewRequest("GET", target, nil))
+			var out findAnswer
+			if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &out) != nil || out.Find == nil ||
+				len(out.Find.Rows) == 0 && len(out.Find.Sections) == 0 {
+				t.Errorf("%s: the origin answers no rows; the class must run with a real origin", name)
+			}
+		}
 		durs := make([]time.Duration, 0, samples)
 		size := 0
 		for i := 0; i < samples; i++ {
