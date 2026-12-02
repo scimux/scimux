@@ -53,6 +53,10 @@ func twoQuestionRaw() []byte {
 	return []byte(`{"questions":[{"question":"Pick a letter?","header":"Letter","options":[{"label":"Alpha","description":"first"},{"label":"Beta","description":"second"}],"multiSelect":false},{"question":"Pick a digit?","header":"Digit","options":[{"label":"One","description":"1"},{"label":"Two","description":"2"}],"multiSelect":false}]}`)
 }
 
+// commaQuestionsRaw is a synthetic three-question, all single-select ask. Only
+// question 3 has a comma in a label. T1, T3, T4 and T5 share it.
+const commaQuestionsRaw = `{"questions":[{"question":"Pick a shade?","header":"Shade","options":[{"label":"Light","description":"pale"},{"label":"Dark","description":"deep"}],"multiSelect":false},{"question":"Pick a digit?","header":"Digit","options":[{"label":"One","description":"1"},{"label":"Two","description":"2"}],"multiSelect":false},{"question":"Pick a status?","header":"Status","options":[{"label":"Keep, but mark stale (Recommended)","description":"stale"},{"label":"Archive","description":"out"}],"multiSelect":false}]}`
+
 func tinyPlanRaw() []byte {
 	return []byte(`{"plan":"## Synthetic\nOnly a plan.","planFilePath":"/plans/not-read.md","allowedPrompts":[{"tool":"Bash","prompt":"do not run"}],"note":""}`)
 }
@@ -117,6 +121,30 @@ func TestClaudeInteractionClassifySupported(t *testing.T) {
 	if model := mustClassify(t, "AskUserQuestion", benign); model.Questions[0].Text != "Pick?" {
 		t.Fatalf("benign unknown members rejected: %+v", model)
 	}
+
+	// A comma is ambiguous only in a multi-select join. Single-select labels
+	// keep their bytes and the structured card.
+	single := mustClassify(t, "AskUserQuestion", []byte(`{"questions":[{"question":"Set the limit?","header":"Limit","options":[{"label":"Raise to +1,250","description":"up"},{"label":"Hold","description":"same"}],"multiSelect":false}]}`))
+	if len(single.Questions) != 1 || single.Questions[0].Multi || single.Questions[0].Options[0].Label != "Raise to +1,250" || single.Questions[0].Options[1].Label != "Hold" {
+		t.Fatalf("single comma label %+v", single.Questions)
+	}
+	joinShape := mustClassify(t, "AskUserQuestion", []byte(`{"questions":[{"question":"Pick?","header":"H","options":[{"label":"A","description":""},{"label":"B","description":""},{"label":"A, B","description":""}],"multiSelect":false}]}`))
+	if len(joinShape.Questions[0].Options) != 3 || joinShape.Questions[0].Options[2].Label != "A, B" {
+		t.Fatalf("single A, B labels %+v", joinShape.Questions[0].Options)
+	}
+	three := mustClassify(t, "AskUserQuestion", []byte(commaQuestionsRaw))
+	var lines []string
+	for _, q := range three.Questions {
+		var labels []string
+		for _, o := range q.Options {
+			labels = append(labels, o.Label)
+		}
+		lines = append(lines, q.Text+"="+strings.Join(labels, "|"))
+	}
+	wantLines := "Pick a shade?=Light|Dark\nPick a digit?=One|Two\nPick a status?=Keep, but mark stale (Recommended)|Archive"
+	if strings.Join(lines, "\n") != wantLines {
+		t.Fatalf("three-question comma ask %q", strings.Join(lines, "\n"))
+	}
 }
 
 func TestClaudeInteractionClassifyNativeFallback(t *testing.T) {
@@ -166,8 +194,9 @@ func TestClaudeInteractionClassifyNativeFallback(t *testing.T) {
 		{"AskUserQuestion", `{"questions":[{"question":"Pick?","header":"H","options":[{"label":"A","description":""},{"label":"A","description":""}]}]}`, "duplicate label"},
 		{"AskUserQuestion", longLabel, "label length"},
 		{"AskUserQuestion", `{"questions":[{"question":"Pick?","header":"H","options":[{"label":1,"description":""},{"label":"B","description":""}]}]}`, "label type"},
-		{"AskUserQuestion", `{"questions":[{"question":"Pick?","header":"H","options":[{"label":"A, B","description":""},{"label":"C","description":""}]}]}`, "ambiguous labels"},
-		{"AskUserQuestion", `{"questions":[{"question":"Pick?","header":"H","options":[{"label":"A","description":""},{"label":"B","description":""},{"label":"A, B","description":""}]}]}`, "ambiguous labels"},
+		{"AskUserQuestion", `{"questions":[{"question":"Pick?","header":"H","options":[{"label":"A, B","description":""},{"label":"C","description":""}],"multiSelect":true}]}`, "ambiguous labels"},
+		{"AskUserQuestion", `{"questions":[{"question":"Pick?","header":"H","options":[{"label":"A","description":""},{"label":"B","description":""},{"label":"A, B","description":""}],"multiSelect":true}]}`, "ambiguous labels"},
+		{"AskUserQuestion", `{"questions":[{"question":"Pick?","header":"H","options":[{"label":"Alpha, beta","description":""},{"label":"Gamma","description":""}],"multiSelect":true}]}`, "ambiguous labels"},
 		{"AskUserQuestion", longDesc, "description length"},
 		{"AskUserQuestion", `{"questions":[{"question":"Pick?","header":"H","options":[{"label":"A","description":1},{"label":"B","description":""}]}]}`, "description type"},
 		{"AskUserQuestion", `{"questions":[{"question":"Pick?","header":"H","options":[{"label":"A","description":""},{"label":"B","description":""}],"multiSelect":"yes"}]}`, "multiSelect type"},
