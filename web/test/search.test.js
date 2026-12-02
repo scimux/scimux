@@ -2984,3 +2984,9 @@ test("G10F-F2 the bound note names the chat and its time, escaped; no note for a
   const none = find.findSectionsHTML(find.normalizeFindAnswer({ status: "unknown_chat", rows: [], sections: [] }), { esc, bound });
   assert.doesNotMatch(none, /Only in/);
 });
+
+test("G10F-F2 a bound note without times names only the chat", () => {
+  const html = find.findSectionsHTML(find.normalizeFindAnswer({ status: "ok", rows: [], sections: [] }), { esc, bound: { title: "harbor sync", time: "", activity: "" } });
+  assert.match(html, /Only in <strong>harbor sync<\/strong><\/div>/);
+  assert.doesNotMatch(html, /created|last activity/);
+});
