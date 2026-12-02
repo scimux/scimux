@@ -5,10 +5,14 @@ import (
 	"time"
 )
 
-// quotePairs are the delimiters free text and titles may be written with, in
-// preference order. A text is quoted with the first pair whose closer it does
-// not contain, so the closer cannot end the quote early.
-var quotePairs = [...][2]string{{`"`, `"`}, {"“", "”"}, {"‘", "’"}, {"'", "'"}}
+// titlePairs are the delimiters a chat title may be written with, in preference
+// order. A title is quoted with the first pair whose closer it does not contain,
+// so the closer cannot end the quote early. An in: value takes single quotes.
+var titlePairs = [][2]string{{`"`, `"`}, {"“", "”"}, {"‘", "’"}, {"'", "'"}}
+
+// textPairs are the delimiters free text may be written with. Single quotes are
+// ordinary characters there (see closerFor), so they are not offered.
+var textPairs = [][2]string{{`"`, `"`}, {"“", "”"}}
 
 // Canonical renders q as one deterministic string: type filters, the chat
 // scope, the bounds in local or explicit time, then the terms. A type filter
@@ -47,7 +51,7 @@ func titleText(s Scope) string {
 	if !s.Quoted {
 		return s.Title
 	}
-	open, closer, ok := choosePair(s.Title)
+	open, closer, ok := choosePair(s.Title, titlePairs)
 	if !ok {
 		return s.Title
 	}
@@ -89,16 +93,16 @@ func termsText(terms string) string {
 	if !strings.ContainsAny(terms, `":“”‘’'`) && strings.Join(strings.Fields(terms), " ") == terms {
 		return terms
 	}
-	open, closer, ok := choosePair(terms)
+	open, closer, ok := choosePair(terms, textPairs)
 	if !ok {
 		return terms
 	}
 	return open + terms + closer
 }
 
-// choosePair returns the first quote pair whose closer text does not contain.
-func choosePair(text string) (string, string, bool) {
-	for _, pr := range quotePairs {
+// choosePair returns the first of pairs whose closer text does not contain.
+func choosePair(text string, pairs [][2]string) (string, string, bool) {
+	for _, pr := range pairs {
 		if !strings.Contains(text, pr[1]) {
 			return pr[0], pr[1], true
 		}

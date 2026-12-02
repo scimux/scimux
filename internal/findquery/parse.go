@@ -122,7 +122,7 @@ func isASCIILetter(c rune) bool {
 // text reads one free-text unit: a quoted phrase (its quotes removed) or a
 // literal word. An opener without a closer is a literal word.
 func (p *parser) text(i int) int {
-	if closer, ok := closerFor(p.r[i]); ok {
+	if closer, ok := closerFor(p.r[i], false); ok {
 		if j, found := p.findCloser(i, closer); found {
 			p.phrase = true
 			if j > i+1 {
@@ -136,18 +136,24 @@ func (p *parser) text(i int) int {
 	return j
 }
 
-// closerFor reports the closing rune for a quote opener: straight or paired
-// curly quotes.
-func closerFor(c rune) (rune, bool) {
+// closerFor reports the closing rune for a quote opener. Double quotes, straight
+// or curly, delimit free text and every value. Single quotes, straight or curly,
+// delimit only an in: value (singles), so an apostrophe in free text is an
+// ordinary character.
+func closerFor(c rune, singles bool) (rune, bool) {
 	switch c {
 	case '"':
 		return '"', true
 	case '“':
 		return '”', true
 	case '‘':
-		return '’', true
+		if singles {
+			return '’', true
+		}
 	case '\'':
-		return '\'', true
+		if singles {
+			return '\'', true
+		}
 	}
 	return 0, false
 }
@@ -171,17 +177,17 @@ type value struct {
 	end    int
 }
 
-func (p *parser) readValue(at int, spelled bool) value {
+func (p *parser) readValue(at int, key string) value {
 	if at >= len(p.r) || unicode.IsSpace(p.r[at]) {
 		return value{end: at}
 	}
-	if closer, ok := closerFor(p.r[at]); ok {
+	if closer, ok := closerFor(p.r[at], key == "in"); ok {
 		if j, found := p.findCloser(at, closer); found {
 			return value{text: string(p.r[at+1 : j]), raw: string(p.r[at : j+1]), quoted: true, end: j + 1}
 		}
 		return value{raw: string(p.r[at:]), open: true, end: len(p.r)}
 	}
-	if spelled {
+	if key == "from" || key == "until" {
 		if end, ok := p.spelledEnd(at); ok {
 			s := string(p.r[at:end])
 			return value{text: s, raw: s, end: end}
@@ -195,7 +201,7 @@ func (p *parser) readValue(at int, spelled bool) value {
 // keyToken reads one token starting at start, with its value at vs. It returns
 // the offset where scanning resumes.
 func (p *parser) keyToken(start int, key string, vs int) int {
-	v := p.readValue(vs, key == "from" || key == "until")
+	v := p.readValue(vs, key)
 	status, code := StatusIncomplete, ""
 	if !v.open {
 		status, code = p.apply(key, v)
