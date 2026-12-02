@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/scimux/scimux/internal/findindex"
 	"github.com/scimux/scimux/internal/sessionlog"
 )
 
@@ -169,25 +170,6 @@ func readLogMeta(path string) *sessionlog.MetaEvent {
 func dirExists(path string) bool {
 	st, err := os.Stat(path)
 	return err == nil && st.IsDir()
-}
-
-// searchBookmark is the narrow, defensive projection of a ui.json bookmark the server is
-// willing to read: the client owns ui.json's shape, so the reader takes only
-// these fields and ignores everything else. The bookmark id is `t` (its ISO
-// creation stamp); node/turnTime tie it back to a chat; text is the corpus.
-type searchBookmark struct {
-	T        string `json:"t"`
-	Text     string `json:"text"`
-	Node     string `json:"node"`
-	Lane     string `json:"lane"`
-	TurnTime string `json:"turnTime"`
-	Anchor   string `json:"anchor"`
-	// The durable source address stamped at capture time (Phase 0c). Present
-	// only on bookmarks captured from a chat turn after the address existed; legacy
-	// bookmarks leave them zero and fall back to the node+turnTime live hints.
-	UID     string `json:"uid"`
-	Segment int    `json:"segment"`
-	Record  int    `json:"record"`
 }
 
 // handleSearch answers GET /api/search?q= with the corpus matches grouped by
@@ -359,7 +341,7 @@ func (a *app) handleSearch(w http.ResponseWriter, r *http.Request) {
 // searchBookmarks reads ui.json through the narrow defensive reader. Any failure —
 // missing file, invalid JSON, bookmarks not an array — yields no bookmarks, never an
 // error: the server treats the client-owned document as untrusted input.
-func (a *app) searchBookmarks() []searchBookmark {
+func (a *app) searchBookmarks() []findindex.Bookmark {
 	if a.uiPath == "" {
 		return nil
 	}
@@ -368,7 +350,7 @@ func (a *app) searchBookmarks() []searchBookmark {
 		return nil
 	}
 	var doc struct {
-		Bookmarks []searchBookmark `json:"bookmarks"`
+		Bookmarks []findindex.Bookmark `json:"bookmarks"`
 	}
 	if json.Unmarshal(b, &doc) != nil {
 		return nil

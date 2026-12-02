@@ -37,10 +37,6 @@ type ChatRef struct {
 	Archived bool
 }
 
-// Key is the chat's identity inside item identities: the UID when there is
-// one, otherwise "node:<id>" for a live header-less log.
-func (c ChatRef) Key() string { return "" }
-
 // ChatSource is one log to project. The caller supplies the title and the
 // creation stamp from the same places /api/search takes them today.
 type ChatSource struct {
@@ -112,6 +108,3 @@ type Item struct {
 	File      *FileInfo // files only
 	Archived  bool
 }
-
-// Project returns every item the input describes. It reads; it never writes.
-func Project(in Input) ([]Item, error) { return nil, nil }
