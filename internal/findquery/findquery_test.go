@@ -285,3 +285,25 @@ func hasCode(q Query, code string) bool {
 	}
 	return false
 }
+
+// TestSubMinuteOffsetsRoundTrip is a regression test for a fuzzer find: a local
+// time in Berlin's pre-1900 mean time has a seconds-level offset, which the
+// canonical form must keep or the instant changes.
+func TestSubMinuteOffsetsRoundTrip(t *testing.T) {
+	env := Env{Now: time.Date(2026, 11, 12, 10, 30, 0, 0, time.UTC), Loc: zoneFor(t, "Europe/Berlin")}
+	q := Parse("from:0000-01-01T00:00", env)
+	if len(q.Corrections) != 0 || !q.From.Set {
+		t.Fatalf("local mean time not accepted: %+v", q.Corrections)
+	}
+	canon := q.Canonical()
+	if want := "from:0000-01-01T00:00+00:53:28"; canon != want {
+		t.Errorf("Canonical() = %q, want %q", canon, want)
+	}
+	back := Parse(canon, env)
+	if !back.From.Time.Equal(q.From.Time) {
+		t.Errorf("round trip moved the instant: %v != %v", back.From.Time, q.From.Time)
+	}
+	if q2 := Parse("from:0000-01-01T00:00+25:00:00", env); !hasCode(q2, "invalid_date") {
+		t.Errorf("offset hour 25 accepted: %+v", q2.Corrections)
+	}
+}

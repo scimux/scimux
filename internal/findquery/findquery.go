@@ -117,14 +117,28 @@ type Query struct {
 	Corrections []Correction
 }
 
-// Parse reads input under env. It never fails: every problem becomes a token
-// status or a correction.
-func Parse(input string, env Env) Query {
-	return Query{}
-}
+// Limits. A query longer than maxInputRunes is truncated, at most maxTokens
+// keys are read as tokens, and terms are clamped to maxTermRunes (the legacy
+// search cap). maxRelative bounds the n of a relative time.
+const (
+	maxInputRunes = 256
+	maxTokens     = 8
+	maxTermRunes  = 128
+	maxRelative   = 9999
+)
 
-// Canonical renders q as one deterministic string. Parsing it under the same
-// Env yields the same filters and terms.
-func (q Query) Canonical() string {
-	return ""
-}
+// Correction codes. A correction explains a token or input that was not
+// applied; it is never a zero-result answer.
+const (
+	CodeInputTooLong       = "input_too_long"
+	CodeTooManyTokens      = "too_many_tokens"
+	CodeTermsTooLong       = "terms_too_long"
+	CodeUnsupportedValue   = "unsupported_value"
+	CodeNoCurrentChat      = "no_current_chat"
+	CodeInvalidDate        = "invalid_date"
+	CodeOutOfRange         = "out_of_range"
+	CodeReversedRange      = "reversed_range"
+	CodeDuplicateBound     = "duplicate_bound"
+	CodeDuplicateScope     = "duplicate_scope"
+	CodeAmbiguousPrecision = "ambiguous_precision"
+)
