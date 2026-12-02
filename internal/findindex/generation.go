@@ -74,6 +74,7 @@ type Maintainer struct {
 	cur     *Generation
 	held    []*Generation // older generations, newest first, at most MaxHeld
 	logs    map[string]*logState
+	states  []*logState         // the logs' states in input order, as of the last update
 	notes   map[string]noteFile // each note as last read, by ID (the stat gate)
 	central []Item              // the notes and bookmarks of the current generation
 	marked  map[string]bool     // bookmark IDs as of the last successful update
@@ -156,7 +157,7 @@ func (m *Maintainer) Sweep(in Input, sw Sweep) (Report, error) {
 	central := centralItems(states, in.Bookmarks, notes)
 	partial := len(rep.Skipped) > 0
 	changed = changed || partial != m.partial || !reflect.DeepEqual(central, m.central)
-	m.logs, m.marked = next, marked
+	m.logs, m.marked, m.states = next, marked, states
 	if !changed && m.cur != nil {
 		rep.Gen = m.cur.ID
 		return rep, nil

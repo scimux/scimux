@@ -109,23 +109,21 @@ const fpWindow = 4096
 var errRestart = errors.New("findindex: frontier no longer matches the log")
 
 // Project returns every item the input describes. It reads; it never writes.
-// Each log is read once, by ProjectFrom; a bookmark's owner is the chat whose
-// first header UID it names, if its stored address resolves there. A missing
-// log keeps its chat item (the catalogue still lists the chat) and has no
-// messages, files or owned bookmarks.
+// Each log is read once, by the maintainer's first update, the same path the
+// runner takes; a bookmark's owner is the chat whose first header UID it names,
+// if its stored address resolves there. A missing log keeps its chat item (the
+// catalogue still lists the chat) and has no messages, files or owned bookmarks.
+// An unreadable log is an error, as is an unreadable notes store.
 func Project(in Input) ([]Item, error) {
-	marks := bookmarkMarks(in.Bookmarks)
-	var states []*logState
-	for _, src := range in.Chats {
-		pass, err := ProjectFrom(src, Frontier{}, marks)
-		if err != nil {
-			return nil, err
-		}
-		st := newLogState(src, pass.Next)
-		st.apply(pass.Items, true)
-		states = append(states, st)
+	m := NewMaintainer()
+	rep, err := m.Update(in)
+	if err != nil {
+		return nil, err
 	}
-	return assemble(states, in)
+	if len(rep.Skipped) > 0 {
+		return nil, fmt.Errorf("findindex: %s cannot be read", rep.Skipped[0])
+	}
+	return m.items(), nil
 }
 
 // ProjectFrom projects the log at src from a frontier: the items of the records
@@ -619,28 +617,16 @@ func (st *logState) segments() []*Index {
 // ref is the chat the state names: its identity as far as the log proves it.
 func (st *logState) ref() ChatRef { return refOf(st.src, st.fr.uid) }
 
-// assemble is the whole answer's items: each log's chat item and its items,
-// then the notes and the bookmarks, which take their owner from the first
-// chat whose identity holds the bookmark's UID.
-func assemble(states []*logState, in Input) ([]Item, error) {
+// items is the whole answer's items, in the order a projection has always given:
+// each log's chat item and its items, then the notes and the bookmarks, whose
+// owners the states decided. The maintainer must have published.
+func (m *Maintainer) items() []Item {
 	var out []Item
-	for _, st := range states {
+	for _, st := range m.states {
 		out = append(out, st.chatItem())
 		out = append(out, st.items...)
 	}
-	notes, err := storeNotes(in.Notes)
-	if err != nil {
-		return nil, err
-	}
-	return append(out, centralItems(states, in.Bookmarks, notes)...), nil
-}
-
-// storeNotes lists a store's notes for a one-shot projection; nil means no notes.
-func storeNotes(s *notestore.Store) ([]notestore.Note, error) {
-	if s == nil {
-		return nil, nil
-	}
-	return s.List()
+	return append(out, m.central...)
 }
 
 // chatItem is the state's chat title item.
