@@ -7,7 +7,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/scimux/scimux/internal/asset"
 	"github.com/scimux/scimux/internal/sessionlog"
 	"github.com/scimux/scimux/internal/transcript"
 )
@@ -68,6 +67,12 @@ func (a *app) handlePreview(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "not found", 404)
 		return
 	}
+	// U-5: a deleted chat is never presented, not even its window. Only a live
+	// node's log is read below, so no deleted turn text leaves the server.
+	if nodeID == "" {
+		http.Error(w, "This chat was deleted", http.StatusGone)
+		return
+	}
 
 	// Prefer the stable (seg, rec) ordinal via a single bounded pass that keeps
 	// only the window — never the whole archived log. Fall back to a full read +
@@ -121,16 +126,7 @@ func (a *app) handlePreview(w http.ResponseWriter, r *http.Request) {
 	// read "unavailable" in the preview and fine one tap later, which teaches the
 	// user that the preview lies. A deleted node's assets were archived away with
 	// it, so there the marker degrades to an inert chip, as before.
-	var assets map[string]any
-	if nodeID != "" {
-		window, assets = a.projectTurns(nodeID, window)
-	} else {
-		empty := map[string]sessionlog.AssetEvent{}
-		for i := range window {
-			window[i].Text = asset.Project(window[i].Text, empty)
-			window[i].Text = asset.ProjectAgentPaths(window[i].Text, empty)
-		}
-	}
+	window, assets := a.projectTurns(nodeID, window)
 
 	resp := previewResponse{
 		UID:             uid,
