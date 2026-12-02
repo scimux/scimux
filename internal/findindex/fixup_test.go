@@ -138,7 +138,8 @@ func TestRetitledChatIsUpdatedWithoutReadingItsLog(t *testing.T) {
 }
 
 // TestNotesStoreEdgesAreNoNotesOrSkipped: a notes directory that does not exist
-// holds no notes, and a note directory without a note file is skipped.
+// holds no notes; a note directory without a note file, or with one that does
+// not parse, is skipped and cached as skipped.
 func TestNotesStoreEdgesAreNoNotesOrSkipped(t *testing.T) {
 	m := NewMaintainer()
 	in := Input{Notes: notestore.New(filepath.Join(t.TempDir(), "absent"))}
@@ -151,13 +152,20 @@ func TestNotesStoreEdgesAreNoNotesOrSkipped(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(dir, noteC), 0o700); err != nil {
 		t.Fatal(err)
 	}
+	broken := filepath.Join(dir, "20260904T120000-d0000000")
+	if err := os.MkdirAll(broken, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(broken, "note.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	writeNoteDoc(t, dir, noteDoc(noteA, "retry the lane"))
 	in = Input{Notes: notestore.New(dir)}
 	mustUpdate(t, m, in)
 	if got := answerIDs(t, m, findquery.Query{Terms: "retry"}); len(got) != 1 {
 		t.Errorf("the note beside an empty note directory answers %v, want one", got)
 	}
-	requireSameAnswer(t, m, in, "beside a note directory without a note file")
+	requireSameAnswer(t, m, in, "beside a note directory without a note file or a broken one")
 }
 
 // TestMaintainerKeepsTheNotesListOrder: the notes come in the order the store

@@ -176,7 +176,7 @@ func searchSegments(ctx context.Context, gen uint64, partial bool, segs []*Index
 		return res, nil
 	}
 	start, end := window(len(hits), c.off, pageSize(opt.Limit))
-	res.Rows = rowsOf(hits[start:end], merged, terms, opt, true)
+	res.Rows = rowsOf(hits[start:end], merged, terms, opt)
 	if end < len(hits) {
 		res.Next = encodeCursor(gen, "", end, qh)
 	}
@@ -239,7 +239,7 @@ func sectionPage(name string, hits []hit, merged map[*entry]bool, terms string, 
 		size = thisChatShown
 	}
 	start, end := window(len(hits), off, size)
-	sec := Section{Name: name, Total: len(hits), Rows: rowsOf(hits[start:end], merged, terms, opt, true)}
+	sec := Section{Name: name, Total: len(hits), Rows: rowsOf(hits[start:end], merged, terms, opt)}
 	if end < len(hits) {
 		sec.Next = encodeCursor(gen, name, end, qh)
 	}
@@ -247,10 +247,10 @@ func sectionPage(name string, hits []hit, merged map[*entry]bool, terms string, 
 }
 
 // rowsOf presents each hit of a page.
-func rowsOf(hits []hit, merged map[*entry]bool, terms string, opt Options, withExcerpt bool) []Row {
+func rowsOf(hits []hit, merged map[*entry]bool, terms string, opt Options) []Row {
 	rows := make([]Row, 0, len(hits))
 	for _, h := range hits {
-		rows = append(rows, rowOf(h, merged[h.e], terms, opt, withExcerpt))
+		rows = append(rows, rowOf(h, merged[h.e], terms, opt))
 	}
 	return rows
 }
@@ -566,18 +566,16 @@ func mergeBookmarks(hits []hit) ([]hit, map[*entry]bool) {
 }
 
 // rowOf is the presentation of one hit. The excerpt is the raw text around the
-// match in the matched field; it is filled only for page rows.
-func rowOf(h hit, bookmarked bool, terms string, opt Options, withExcerpt bool) Row {
+// match in the matched field.
+func rowOf(h hit, bookmarked bool, terms string, opt Options) Row {
 	e := h.e
 	it := e.item
 	r := Row{Kind: it.Kind, ID: it.ID, Chat: it.Chat, Time: it.Time, Title: it.Title,
 		Address: it.Address, File: it.File, Archived: it.Archived, Bookmarked: bookmarked, Tier: h.tier}
 	if h.field >= 0 {
 		r.Field = e.fieldName(h.field)
-		if withExcerpt {
-			b, m, a, _ := sessionlog.Excerpt(e.rawField(h.field), []rune(terms), opt.Before, opt.After)
-			r.Excerpt = Excerpt{Before: b, Match: m, After: a}
-		}
+		b, m, a, _ := sessionlog.Excerpt(e.rawField(h.field), []rune(terms), opt.Before, opt.After)
+		r.Excerpt = Excerpt{Before: b, Match: m, After: a}
 	}
 	return r
 }
