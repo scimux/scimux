@@ -55,6 +55,7 @@ import (
 	"time"
 
 	"github.com/scimux/scimux/internal/asset"
+	"github.com/scimux/scimux/internal/findindex"
 	"github.com/scimux/scimux/internal/notestore"
 	"github.com/scimux/scimux/internal/sessionlog"
 	"github.com/scimux/scimux/internal/tmuxsession"
@@ -1017,5 +1018,110 @@ func TestFindCorpusNoteWriterMatchesSave(t *testing.T) {
 	}
 	if fi.Mode().Perm() != 0o600 {
 		t.Errorf("note mode %v, want 0600", fi.Mode().Perm())
+	}
+}
+
+// findCorpusProjectionInput builds the projection's sources from the app the
+// way the search handler does: live nodes from memory, archived logs from
+// disk, notes from the store, bookmarks from ui.json. Each chat's creation
+// stamp comes from its node record or its archived meta header.
+func findCorpusProjectionInput(a *app) findindex.Input {
+	in := findindex.Input{Notes: a.notes, Bookmarks: a.searchBookmarks()}
+	for _, src := range a.searchCatalog() {
+		cs := findindex.ChatSource{Path: src.path, Title: src.title, LegacyRef: src.legacyRef, Archived: src.kind == "archived"}
+		if src.kind == "live" {
+			cs.Node, cs.AssetsRoot = src.id, a.assetsDir
+			for _, n := range a.nodes {
+				if n.ID == src.id {
+					cs.Created = n.CreatedAt
+				}
+			}
+		} else if m := readLogMeta(src.path); m != nil {
+			cs.Created = m.Created
+		}
+		in.Chats = append(in.Chats, cs)
+	}
+	return in
+}
+
+// findIndexTruthID maps a projected item identity onto the truth identity of
+// the same source. A note section names its note, and a bookmark is named by
+// its stored t; every other identity already has the truth form.
+func findIndexTruthID(id string) string {
+	parts := strings.Split(id, "|")
+	if parts[0] == "note" || parts[0] == "bookmark" {
+		return parts[0] + "|" + parts[1]
+	}
+	return id
+}
+
+// TestFindCorpusProjectionParity projects the generated corpus with findindex
+// and compares the identity set with truth.jsonl item for item. A note with
+// several sections is one truth item and several projected items, so the
+// comparison is of sets. No never-match token may appear in any projected
+// field.
+func TestFindCorpusProjectionParity(t *testing.T) {
+	findCorpusSkip(t)
+	root := t.TempDir()
+	findCorpusGenerate(t, root, findProfiles["small"])
+	a := newFindCorpusApp(t, root)
+	items, err := findindex.Project(findCorpusProjectionInput(a))
+	if err != nil {
+		t.Fatalf("project: %v", err)
+	}
+
+	var truth []string
+	f, err := os.Open(filepath.Join(root, "truth.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		var it findTruth
+		if err := json.Unmarshal(sc.Bytes(), &it); err != nil {
+			t.Fatal(err)
+		}
+		if it.Kind != "never_match" {
+			truth = append(truth, it.identity())
+		}
+	}
+	if err := sc.Err(); err != nil {
+		t.Fatal(err)
+	}
+
+	kinds := map[string]int{}
+	var got []string
+	seen := map[string]bool{}
+	for _, it := range items {
+		kinds[string(it.Kind)]++
+		id := findIndexTruthID(it.ID)
+		if !seen[id] {
+			seen[id] = true
+			got = append(got, id)
+		}
+		for _, field := range []string{it.Title, it.Heading, it.Body, it.Context} {
+			for _, tok := range findNeverTokens {
+				if strings.Contains(field, tok) {
+					t.Errorf("item %s carries never-match token %q", it.ID, tok)
+				}
+			}
+		}
+	}
+	missing := findSetDiff(truth, got)
+	extra := findSetDiff(got, truth)
+	t.Logf("items %d by kind %v; truth identities %d; projected identities %d; missing %d; extra %d",
+		len(items), kinds, len(truth), len(got), len(missing), len(extra))
+	for i, id := range missing {
+		if i == findReportLimit {
+			break
+		}
+		t.Errorf("missing from projection: %s", id)
+	}
+	for i, id := range extra {
+		if i == findReportLimit {
+			break
+		}
+		t.Errorf("extra in projection: %s", id)
 	}
 }

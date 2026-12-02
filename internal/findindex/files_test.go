@@ -150,3 +150,59 @@ func TestFileDedupReferenceToUnknownBackingIsMissing(t *testing.T) {
 		t.Fatalf("dangling dedup reference = %+v, want one missing file with no version", files)
 	}
 }
+
+func TestAssetRecordsWithoutPayloadOrIdentityAreNotFiles(t *testing.T) {
+	path := writeLog(t, metaEv("poller-timeout", uidA), seamEv(),
+		turnEv("user", at1, "Ada: records without an asset"),
+		sessionlog.Event{T: "asset", Time: at1},                                                           // no payload at all
+		sessionlog.NewAsset(sessionlog.AssetEvent{Name: "unnamed.bin", Storage: "inline", Bytes: "eA=="}), // no id
+	)
+	files := ofKind(mustProject(t, Input{Chats: []ChatSource{
+		{Path: path, Node: "poller-timeout", Title: "poller timeout", Created: at0, AssetsRoot: t.TempDir()},
+	}}), KindFile)
+	if len(files) != 0 {
+		t.Fatalf("got %d file items from records with no identity: %+v", len(files), files)
+	}
+}
+
+func TestFileAvailabilityNeedsRecordedBytesAndAnAssetsRoot(t *testing.T) {
+	path := writeLog(t, metaEv("poller-timeout", uidA), seamEv(),
+		turnEv("user", at1, "Ada: availability cases"),
+		sessionlog.NewAsset(sessionlog.AssetEvent{ID: "as201", Name: "empty.log", Storage: "inline", SourceKind: "upload"}),
+		sessionlog.NewAsset(sessionlog.AssetEvent{ID: "as202", Name: "rooted.log", Storage: "blob", BlobPath: "poller-timeout/as202-rooted.log", SourceKind: "upload"}),
+		sessionlog.NewAsset(sessionlog.AssetEvent{ID: "as203", Name: "unknown.log", Storage: "carrier-pigeon", SourceKind: "upload"}),
+	)
+	// A live chat with no assets root cannot resolve any blob.
+	files := ofKind(mustProject(t, Input{Chats: []ChatSource{
+		{Path: path, Node: "poller-timeout", Title: "poller timeout", Created: at0},
+	}}), KindFile)
+	if len(files) != 3 {
+		t.Fatalf("got %d file items, want 3", len(files))
+	}
+	for _, f := range files {
+		if f.File.Availability != AvailMissing {
+			t.Errorf("%s availability = %q, want missing", f.File.AssetID, f.File.Availability)
+		}
+	}
+}
+
+func TestDedupReferenceWithItsOwnStorageKeepsItsOwnBytes(t *testing.T) {
+	// A record that carries its own storage is not a dedup reference, even
+	// when it also names a backing id.
+	own := []byte("own bytes")
+	path := writeLog(t, metaEv("poller-timeout", uidA), seamEv(),
+		turnEv("user", at1, "Ada: own storage wins"),
+		sessionlog.NewAsset(sessionlog.AssetEvent{
+			ID: "as301", Name: "own.txt", Storage: "inline", BackingID: "as999",
+			Bytes: base64Of(own), SHA256: sessionlog.SHA256Hex(own), SourceKind: "upload",
+		}),
+	)
+	files := ofKind(mustProject(t, Input{Chats: []ChatSource{
+		{Path: path, Node: "poller-timeout", Title: "poller timeout", Created: at0},
+	}}), KindFile)
+	if len(files) != 1 || files[0].File.Availability != AvailPresent || files[0].File.Version != sessionlog.SHA256Hex(own) {
+		t.Fatalf("own-storage record = %+v, want present with its own version", files)
+	}
+}
+
+func base64Of(b []byte) string { return base64.StdEncoding.EncodeToString(b) }
