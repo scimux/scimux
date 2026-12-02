@@ -2,6 +2,7 @@ package findindex
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -352,4 +353,29 @@ func TestAnUpdateRebuildsOnlyTheChangedLogsSegments(t *testing.T) {
 	if after[1] != before[1] {
 		t.Error("an unchanged log rebuilt its segment")
 	}
+}
+
+// TestChunkBoundaryAnswersLikeAFreshBuild: a log longer than one chunk (256
+// items) keeps answering like a fresh build as it grows past the boundary, and
+// a late owner context updates an item in an earlier chunk.
+func TestChunkBoundaryAnswersLikeAFreshBuild(t *testing.T) {
+	m := NewMaintainer()
+	path := writeLog(t, metaEv("poller-timeout", uidA), inlineAsset("a-1", "upload.txt", "notes", at0))
+	in := Input{Chats: []ChatSource{{Path: path, Node: "poller-timeout", Title: "poller timeout", Created: at0}}}
+	mustUpdate(t, m, in)
+	for i := 0; i < chunkItems+40; i++ {
+		appendLog(t, path, turnEv("user", minuteAt(i+1), fmt.Sprintf("Ada: retry boundary %03d", i)))
+		if i%64 == 0 {
+			mustUpdate(t, m, in)
+		}
+	}
+	mustUpdate(t, m, in)
+	if len(m.logs[path].segs) < 2 {
+		t.Fatalf("the log has %d segments, want the boundary crossed", len(m.logs[path].segs))
+	}
+	requireSameAnswer(t, m, in, "past the chunk boundary")
+	// The file's owner context lands in the first chunk, not the last.
+	appendLog(t, path, turnEv("user", minuteAt(900), "Ben: attach the notes"))
+	mustUpdate(t, m, in)
+	requireSameAnswer(t, m, in, "owner context in an earlier chunk")
 }
