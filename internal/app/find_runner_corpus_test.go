@@ -47,10 +47,10 @@ func findRunnerHas(t *testing.T, r *findindex.Runner, token string) bool {
 	return len(res.Rows) > 0
 }
 
-// findAppendTurn appends one synthetic user turn to a private copy of the log.
+// findAppendTurn appends one synthetic user turn to a log that is already a
+// private copy (see TestFindRunnerFreshnessAndCostOnCorpus).
 func findAppendTurn(t *testing.T, path, text string) {
 	t.Helper()
-	findPrivateLog(t, path)
 	w := &sessionlog.Writer{Path: path}
 	if err := w.Append(sessionlog.Event{T: "user", Time: "2026-11-30T12:00:00Z", Text: text}); err != nil {
 		t.Fatal(err)
@@ -61,6 +61,23 @@ func TestFindRunnerFreshnessAndCostOnCorpus(t *testing.T) {
 	root := findIndexCorpusRoot(t)
 	a := newFindCorpusApp(t, findCorpusWorkCopy(t, root))
 	in := findCorpusProjectionInput(a)
+
+	// Every log the test writes is replaced by a private copy before the runner
+	// starts: a rewrite under a running schedule would make it rebuild the log,
+	// and that cost would be measured as append latency or as CPU.
+	var live findindex.ChatSource
+	for _, c := range in.Chats {
+		if c.Node != "" {
+			live = c
+			break
+		}
+	}
+	if live.Path == "" {
+		t.Fatal("the corpus has no live chat to append to")
+	}
+	big, size := findLargestLog(t, in)
+	findPrivateLog(t, live.Path)
+	findPrivateLog(t, big.Path)
 
 	r := findindex.NewRunner(a.findSources())
 	started := time.Now()
@@ -74,16 +91,6 @@ func TestFindRunnerFreshnessAndCostOnCorpus(t *testing.T) {
 	}
 	t.Logf("start to first generation: %s (%d logs, warm)", time.Since(started).Round(time.Millisecond), len(in.Chats))
 
-	var live findindex.ChatSource
-	for _, c := range in.Chats {
-		if c.Node != "" {
-			live = c
-			break
-		}
-	}
-	if live.Path == "" {
-		t.Fatal("the corpus has no live chat to append to")
-	}
 	samples := make([]time.Duration, 0, findFreshSamples)
 	for i := 0; i < findFreshSamples; i++ {
 		// A varied phase against the 500 ms tick: no sample lands on a tick.
@@ -116,8 +123,6 @@ func TestFindRunnerFreshnessAndCostOnCorpus(t *testing.T) {
 		t.Errorf("idle CPU miss: %.4f > %.2f", idle, findCPUBound)
 	}
 
-	big, size := findLargestLog(t, in)
-	findPrivateLog(t, big.Path)
 	before = findCPU(t)
 	start := time.Now()
 	turns := 0
