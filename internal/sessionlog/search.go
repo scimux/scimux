@@ -435,6 +435,24 @@ type OwnerRule struct {
 	waiting  []int // keys waiting for the segment's next visible turn
 }
 
+// RuleState is the owner rule's state as a persisted snapshot carries it.
+type RuleState struct {
+	Turns    int
+	Last     Owner
+	HaveLast bool
+	Waiting  []int
+}
+
+// State returns the rule's state; RuleFrom restores it.
+func (r OwnerRule) State() RuleState {
+	return RuleState{Turns: r.turns, Last: r.last, HaveLast: r.haveLast, Waiting: r.waiting}
+}
+
+// RuleFrom returns the owner rule in state s.
+func RuleFrom(s RuleState) OwnerRule {
+	return OwnerRule{turns: s.Turns, last: s.Last, haveLast: s.HaveLast, waiting: s.Waiting}
+}
+
 // Resolved reports that the target identified by Key is owned by Owner.
 type Resolved struct {
 	Key   int

@@ -56,6 +56,16 @@ type Runner struct {
 	bms      []Bookmark
 	allDue   bool // a bookmark changed: the next tick examines every log
 
+	loaded  bool      // the snapshot was tried, on the first pass
+	strict  bool      // the first sweep verifies a restored snapshot and drops what it cannot read
+	dirty   bool      // the state changed since the last snapshot was captured
+	flushed time.Time // when the last snapshot was captured
+	seq     uint64    // the last captured snapshot
+	status  error     // the last load or write failure, nil while current
+
+	wmu     sync.Mutex // serialises snapshot writes
+	written uint64     // the newest snapshot on disk, under wmu
+
 	life    sync.Mutex
 	running bool
 	stop    func()
@@ -73,36 +83,54 @@ func NewRunner(src Sources) *Runner {
 		newTicker: func(d time.Duration) (<-chan time.Time, func()) { t := time.NewTicker(d); return t.C, t.Stop }}
 }
 
-// Tick runs the passes due at now; the first tick examines every log and note.
+// Tick runs the passes due at now; the first tick loads the snapshot, if any,
+// and verifies every log. A snapshot the schedule writes is written after the
+// lock is released.
 func (r *Runner) Tick(now time.Time) (Report, error) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
+	if !r.loaded {
+		r.loaded = true
+		r.restore()
+	}
 	verify := r.verified.IsZero() || now.Sub(r.verified) >= VerifyEvery
 	bms := r.bookmarks(verify)
 	chats, live := r.catalogue(now)
 	due := r.due(now, chats, live, verify || r.allDue)
 	rep, err := r.m.Sweep(Input{Chats: chats, Notes: r.src.Notes, Bookmarks: bms},
-		Sweep{Due: func(p string) bool { return due[p] }, Verify: verify})
+		Sweep{Due: func(p string) bool { return due[p] }, Verify: verify, Strict: r.strict})
 	r.note(now, rep, due)
 	r.allDue = false
-	if verify {
+	if verify && err == nil {
 		r.verified = now
 	}
+	if err == nil {
+		r.strict = false
+	}
+	job := r.capture(now, rep, false)
+	r.mu.Unlock()
+	r.flush(job)
 	return rep, err
 }
 
 // TopUp examines the origin log before a query, reading at most TopUpBytes of
 // it, and the notes and bookmarks as they are now. Larger growth is left to the
-// next tick and marks nothing partial.
+// next tick and marks nothing partial. Before the first verified pass it does
+// nothing: a restored snapshot is not served unverified.
 func (r *Runner) TopUp(now time.Time, origin string) (Report, error) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
+	if r.verified.IsZero() {
+		r.mu.Unlock()
+		return Report{}, nil
+	}
 	bms := r.bookmarks(false)
 	chats, _ := r.catalogue(now)
 	due := map[string]bool{origin: true}
 	rep, err := r.m.Sweep(Input{Chats: chats, Notes: r.src.Notes, Bookmarks: bms},
 		Sweep{Due: func(p string) bool { return due[p] }, Bound: TopUpBytes})
 	r.note(now, rep, due)
+	job := r.capture(now, rep, false)
+	r.mu.Unlock()
+	r.flush(job)
 	return rep, err
 }
 
@@ -216,6 +244,10 @@ func (r *Runner) Start(ctx context.Context) (stop func()) {
 		once.Do(func() {
 			cancel()
 			<-done
+			r.mu.Lock()
+			job := r.capture(r.clock(), Report{}, true)
+			r.mu.Unlock()
+			r.flush(job)
 			r.life.Lock()
 			r.running = false
 			r.life.Unlock()

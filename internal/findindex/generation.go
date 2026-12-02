@@ -52,6 +52,9 @@ type Report struct {
 	Checked  []string
 	Changed  []string
 	Deferred []string
+	// Purged says the pass may have removed text: a log left the input or was
+	// rebuilt. The snapshot is then written at once (G4b-2 step 2).
+	Purged bool
 }
 
 // Sweep says which logs one pass examines. Due names the logs to examine; a
@@ -63,6 +66,9 @@ type Sweep struct {
 	Due    func(path string) bool
 	Bound  int64
 	Verify bool
+	// Strict drops a log that cannot be read instead of keeping its state: a
+	// restored snapshot is never served past canonical storage.
+	Strict bool
 }
 
 // Maintainer keeps the answer state current. Update is single-writer; Search
@@ -130,6 +136,7 @@ func (m *Maintainer) Sweep(in Input, sw Sweep) (Report, error) {
 		}
 		if info.rebuilt {
 			rep.Rebuilt = append(rep.Rebuilt, src.Path)
+			rep.Purged = true
 		}
 		if info.skipped {
 			rep.Skipped = append(rep.Skipped, src.Path)
@@ -148,6 +155,7 @@ func (m *Maintainer) Sweep(in Input, sw Sweep) (Report, error) {
 	for p := range m.logs {
 		if next[p] == nil {
 			changed = true // the log left the input
+			rep.Purged = true
 		}
 	}
 	notes, err := m.listNotes(in.Notes, sw.Verify)
@@ -234,6 +242,9 @@ func syncLog(src ChatSource, old *logState, marks []Bookmark, named map[string]b
 			return nil, info, err
 		}
 		info.skipped = true
+		if sw.Strict {
+			old = nil // a restored state that cannot be read is dropped
+		}
 		return old, info, nil
 	}
 	info.rebuilt = forced || pass.Rebuilt

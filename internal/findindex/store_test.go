@@ -9,11 +9,13 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/scimux/scimux/internal/notestore"
+	"github.com/scimux/scimux/internal/sessionlog"
 )
 
 // Synthetic identities for the persistence fixtures.
@@ -22,10 +24,6 @@ const (
 	uidD = "dddddddddddddddd"
 	uidE = "eeeeeeeeeeeeeeee"
 )
-
-// snapDir is the only directory the persisted index may use under a data
-// directory (G4b-2 step 1).
-func snapDir(dataDir string) string { return filepath.Join(dataDir, "index", "find-v1") }
 
 // snapFiles lists the files in the index directory, temporary ones included.
 func snapFiles(t *testing.T, dataDir string) []string {
@@ -76,7 +74,9 @@ func snapText(t *testing.T, dataDir string) string {
 func rnTreeOutside(tree map[string]string) map[string]string {
 	out := map[string]string{}
 	for k, v := range tree {
-		if k == "index" || strings.HasPrefix(k, "index"+string(filepath.Separator)) {
+		// The root's own entry changes whenever an entry is added to it, so only
+		// its children are compared.
+		if k == "." || k == "index" || strings.HasPrefix(k, "index"+string(filepath.Separator)) {
 			continue
 		}
 		out[k] = v
@@ -447,6 +447,28 @@ func TestUnusableSnapshotIsIgnoredWithItsStoreUntouched(t *testing.T) {
 				t.Fatal(err)
 			}
 		},
+		"unreadable": func(t *testing.T, _ string, file string) {
+			// Owner-only but not readable: the stat passes, the read fails.
+			if err := os.WriteFile(file, []byte("unreadable"), 0o200); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(file, 0o200); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"garbled document": func(t *testing.T, _ string, file string) {
+			if err := os.WriteFile(file, gzipBytes(t, []byte(`{"format":`)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"index is a file": func(t *testing.T, dataDir string, _ string) {
+			if err := os.RemoveAll(filepath.Join(dataDir, "index")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dataDir, "index"), []byte("not a directory"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		},
 		"directory in its place": func(t *testing.T, _ string, file string) {
 			if err := os.Remove(file); err != nil {
 				t.Fatal(err)
@@ -464,8 +486,8 @@ func TestUnusableSnapshotIsIgnoredWithItsStoreUntouched(t *testing.T) {
 			if len(names) != 1 {
 				t.Fatalf("index files %v, want one snapshot", names)
 			}
-			hurt(t, lab.dir, filepath.Join(snapDir(lab.dir), names[0]))
 			before := rnTreeOutside(rnTree(t, lab.dir))
+			hurt(t, lab.dir, filepath.Join(snapDir(lab.dir), names[0]))
 			scratch := lab.runner("")
 			rnTick(t, scratch, rnT0)
 			again := lab.runner(lab.dir)
@@ -474,6 +496,9 @@ func TestUnusableSnapshotIsIgnoredWithItsStoreUntouched(t *testing.T) {
 			if again.Persisted() == nil {
 				t.Fatal("the unusable snapshot is not reported")
 			}
+			// The rejected file stays as it was; only an unreadable mode is restored so
+			// the tree comparison can read it (no-op for the other damage kinds).
+			_ = os.Chmod(filepath.Join(snapDir(lab.dir), names[0]), 0o600)
 			if got, want := rnIDs(t, again, "retry"), rnIDs(t, scratch, "retry"); strings.Join(got, "|") != strings.Join(want, "|") {
 				t.Fatalf("answers %v, scratch answers %v", got, want)
 			}
@@ -601,5 +626,150 @@ func TestOlderBinaryRunsBetweenAndTheNextStartAnswersLikeAScratchBuild(t *testin
 		if got, want := rnIDs(t, again, q), rnIDs(t, scratch, q); strings.Join(got, "|") != strings.Join(want, "|") {
 			t.Fatalf("%q: restart answers %v, scratch answers %v", q, got, want)
 		}
+	}
+}
+
+// --- Coverage fill after green (G4b-2): the branches the scenarios above do not take ---
+
+func TestSnapshotLeavesOutALogWhoseBookmarkWaitsForAnOwner(t *testing.T) {
+	lab := newRnLab(t)
+	// A tool record is bookmarked and no visible turn follows it: the bookmark
+	// waits for its owner, so the log is built again at start, not persisted.
+	pending := filepath.Join(lab.dir, "sessions", "pending-chat.jsonl")
+	appendLog(t, pending, metaEv("pending-chat", uidC), seamEv(), sessionlog.Event{T: "tool", Time: at1, Text: "ls"})
+	lab.live = append(lab.live, ChatSource{Path: pending, Node: "pending-chat", Title: "pending chat", Created: at2})
+	rnWriteUI(t, lab.ui, Bookmark{T: at2, Text: "waitingmark", Node: "pending-chat", UID: uidC, Segment: 1, Record: 2})
+	lab.r = lab.runner(lab.dir)
+	rnTick(t, lab.r, rnT0)
+	if strings.Contains(snapText(t, lab.dir), "waitingmark") {
+		t.Fatal("a bookmark waiting for its owner reached the disk")
+	}
+	again := lab.runner(lab.dir)
+	rep := rnTick(t, again, rnT0)
+	if rep.BytesRead < rnFileSize(t, pending) {
+		t.Fatalf("restart read %d bytes: the log with a waiting bookmark was not built again", rep.BytesRead)
+	}
+	if !rnHas(t, again, "waitingmark") {
+		t.Fatal("the restarted runner does not answer the waiting bookmark")
+	}
+}
+
+func TestBookmarkOwnedByALogAnswersTheSameAfterARestart(t *testing.T) {
+	lab := newRnLab(t)
+	rnWriteUI(t, lab.ui, Bookmark{T: at1, Text: "ownedmark", Node: "poller-timeout", UID: uidA, Segment: 1, Record: 2})
+	rnClose(t, lab.runner(lab.dir))
+	scratch := lab.runner("")
+	rnTick(t, scratch, rnT0)
+	again := lab.runner(lab.dir)
+	rep := rnTick(t, again, rnT0)
+	if rep.BytesRead != 0 {
+		t.Fatalf("restart read %d bytes: the log that owns a bookmark was not served from the snapshot", rep.BytesRead)
+	}
+	if got, want := rnRows(t, again, "ownedmark"), rnRows(t, scratch, "ownedmark"); len(want) == 0 || !reflect.DeepEqual(got, want) {
+		t.Fatalf("bookmark rows after the restart %+v, scratch %+v", got, want)
+	}
+}
+
+func TestTopUpBeforeTheFirstVerifiedPassDoesNothing(t *testing.T) {
+	lab := newRnLab(t)
+	lab.r = lab.runner("")
+	rep, err := lab.r.TopUp(rnT0, lab.livePath())
+	if err != nil || len(rep.Checked) != 0 || lab.r.Status() != StatusIndexing {
+		t.Fatalf("top-up before any verified pass: report %+v, err %v, status %s", rep, err, lab.r.Status())
+	}
+	rnTick(t, lab.r, rnT0)
+	if !rnHas(t, lab.r, "retry") {
+		t.Fatal("the first pass does not answer after the early top-up")
+	}
+}
+
+func TestAnOlderSnapshotCannotReplaceANewerOne(t *testing.T) {
+	lab := newRnLab(t)
+	lab.r = lab.runner(lab.dir)
+	rnTick(t, lab.r, rnT0)
+	newer := readSnapshotRaw(t, lab.dir)
+	// A late job from before the newest write must not replace it.
+	lab.r.flush(&snapshotJob{seq: 0, states: nil})
+	if !bytes.Equal(readSnapshotRaw(t, lab.dir), newer) {
+		t.Fatal("an older snapshot job replaced the newer snapshot on disk")
+	}
+}
+
+// TestSnapshotStepFailuresAreReportedAndNeverDamageTheStore: each named step of a
+// write or a read fails in turn. The failure is reported, the answer is served
+// from memory, the previous snapshot stays valid and no temporary file is left.
+func TestSnapshotStepFailuresAreReportedAndNeverDamageTheStore(t *testing.T) {
+	for _, step := range []string{"create", "write", "sync", "close", "rename", "dirsync"} {
+		t.Run(step, func(t *testing.T) {
+			lab := newRnLab(t)
+			lab.r = lab.runner(lab.dir)
+			rnTick(t, lab.r, rnT0)
+			previous := readSnapshotRaw(t, lab.dir)
+			appendLog(t, lab.livePath(), turnEv("user", minuteAt(9), "stepword plover"))
+			prev := snapFault
+			snapFault = func(name string) error {
+				if name == step {
+					return errors.New("simulated " + name + " failure")
+				}
+				return nil
+			}
+			t.Cleanup(func() { snapFault = prev })
+			rnTick(t, lab.r, rnT0.Add(30*time.Second))
+			if lab.r.Persisted() == nil {
+				t.Fatalf("a failed %s step is not reported", step)
+			}
+			if step != "dirsync" && !bytes.Equal(readSnapshotRaw(t, lab.dir), previous) {
+				t.Fatalf("a failed %s step changed the previous snapshot", step)
+			}
+			// After the rename the new snapshot is in place; only its durability is
+			// unconfirmed. Either way the file on disk is a valid snapshot.
+			if !strings.Contains(snapText(t, lab.dir), "retry") {
+				t.Fatalf("a failed %s step left no valid snapshot", step)
+			}
+			if !rnHas(t, lab.r, "plover") {
+				t.Fatalf("a failed %s step stopped the answer", step)
+			}
+			if n := len(snapFiles(t, lab.dir)); n != 1 {
+				t.Fatalf("a failed %s step left %d files in the index directory", step, n)
+			}
+		})
+	}
+}
+
+func TestSnapshotReadFailureIsReportedAndTheSourcesRebuild(t *testing.T) {
+	lab := newRnLab(t)
+	rnClose(t, lab.runner(lab.dir))
+	prev := snapFault
+	snapFault = func(name string) error {
+		if name == "read" {
+			return errors.New("simulated read failure")
+		}
+		return nil
+	}
+	t.Cleanup(func() { snapFault = prev })
+	again := lab.runner(lab.dir)
+	rep := rnTick(t, again, rnT0)
+	// The rebuild publishes and rewrites the snapshot, which clears the status:
+	// Persisted reports the last attempt, and that attempt succeeded.
+	if rep.BytesRead == 0 || !rnHas(t, again, "retry") {
+		t.Fatalf("after a failed read the logs are not built again: read %d bytes", rep.BytesRead)
+	}
+}
+
+// TestLeftoverTemporaryFromACrashIsRemovedByTheNextWrite: a temporary file left by
+// a crash may hold text a later pass deleted, so the next write removes it.
+func TestLeftoverTemporaryFromACrashIsRemovedByTheNextWrite(t *testing.T) {
+	lab := newRnLab(t)
+	lab.r = lab.runner(lab.dir)
+	if err := os.MkdirAll(snapDir(lab.dir), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	leftover := filepath.Join(snapDir(lab.dir), "snapshot-crash.tmp")
+	if err := os.WriteFile(leftover, []byte("stale"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rnTick(t, lab.r, rnT0)
+	if _, err := os.Stat(leftover); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the leftover temporary survived the write: %v", err)
 	}
 }

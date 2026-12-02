@@ -154,6 +154,7 @@ func (a *app) archivedCatalog() []searchSource {
 // the same logs; the live list is in memory, the archived list is read from disk.
 func (a *app) findSources() findindex.Sources {
 	return findindex.Sources{
+		DataDir:  filepath.Dir(a.uiPath), // the data directory holds ui.json
 		Notes:    a.notes,
 		UI:       a.uiPath,
 		ReadUI:   a.searchBookmarks,
