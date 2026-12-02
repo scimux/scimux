@@ -345,3 +345,66 @@ func TestSearchBareFilesBrowseNewestFirst(t *testing.T) {
 		t.Errorf("bare files: status %q rows %v, want newest first %v", res.Status, orderedIDs(res.Rows), want)
 	}
 }
+
+// G10F-2: chat=<candidate key> scopes the answer to that chat's identity, as in:here does
+// for the origin, and overrides any title scope in the query.
+func TestSearchChatKeyScopesToThatChatOnly(t *testing.T) {
+	ix := Build(fxItems())
+	byHere := ix.Search(fxParse("in:here retry", true), Options{Origin: chatA, HasOrigin: true})
+	byKey := ix.Search(fxParse("retry", false), Options{Chat: chatA.Key()})
+	if byKey.Status != StatusOK {
+		t.Fatalf("chat key: status %q, want ok", byKey.Status)
+	}
+	if !reflect.DeepEqual(sortedIDs(byKey.Rows), sortedIDs(byHere.Rows)) {
+		t.Errorf("chat key rows %v, want the in:here rows %v", sortedIDs(byKey.Rows), sortedIDs(byHere.Rows))
+	}
+	if len(byKey.Sections) != 0 {
+		t.Errorf("a scoped answer is flat: got %d sections", len(byKey.Sections))
+	}
+
+	overridden := ix.Search(fxParse(`in:"poller timeout" retry`, false), Options{Chat: chatB.Key()})
+	if overridden.Status != StatusOK || !reflect.DeepEqual(sortedIDs(overridden.Rows), []string{"message|bbbbbbbbbbbbbbbb|0|2"}) {
+		t.Errorf("chat key over a duplicate title: status %q rows %v, want the second chat's message", overridden.Status, sortedIDs(overridden.Rows))
+	}
+
+	gone := ix.Search(fxParse("retry", false), Options{Chat: nowhere.Key()})
+	if gone.Status != StatusUnknownChat || gone.Total != 0 {
+		t.Errorf("chat key no item names: status %q total %d, want unknown_chat", gone.Status, gone.Total)
+	}
+}
+
+// G10F-2: each candidate carries its chat's last activity (RFC 3339 UTC) when the
+// generation has one, and "" when the chat has no message.
+func TestSearchCandidatesCarryLastActivity(t *testing.T) {
+	ix := Build(fxItems())
+	act := map[string]time.Time{chatA.Key(): time.Date(2026, 11, 7, 10, 0, 0, 0, time.UTC)}
+	res, err := searchSegments(context.Background(), 0, false, []*Index{ix}, act, fxParse(`in:"poller timeout" retry`, false), Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, c := range res.Candidates {
+		got[c.Key] = c.LastActivity
+	}
+	want := map[string]string{chatA.Key(): "2026-11-07T10:00:00Z", chatB.Key(): ""}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("candidate last activity %v, want %v", got, want)
+	}
+}
+
+// G10F-2: a cursor names its chat scope; an unscoped query cannot follow a scoped page.
+func TestSearchCursorNamesTheChatScope(t *testing.T) {
+	ix := Build(fxItems())
+	page := ix.Search(fxParse("retry", false), Options{Chat: chatA.Key(), Limit: 1})
+	if page.Next == "" {
+		t.Fatal("chat A has more than one retry row: a first page must name a next cursor")
+	}
+	again := ix.Search(fxParse("retry", false), Options{Cursor: page.Next, Limit: 1})
+	if again.Status != StatusBadCursor {
+		t.Errorf("unscoped query with a scoped cursor: status %q, want bad_cursor", again.Status)
+	}
+	same := ix.Search(fxParse("retry", false), Options{Chat: chatA.Key(), Cursor: page.Next, Limit: 1})
+	if same.Status != StatusOK {
+		t.Errorf("the same scope follows its own cursor: status %q, want ok", same.Status)
+	}
+}

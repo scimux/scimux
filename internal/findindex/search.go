@@ -28,6 +28,9 @@ type Options struct {
 	Before    int
 	After     int
 	Cursor    string
+	// Chat, when set, is a chat key (a candidate's): the answer is scoped to that chat
+	// and any title scope is overridden (G10F-2). "" means no chat key.
+	Chat string
 }
 
 // Status is the state of one answer. Zero matches with StatusOK is a valid
@@ -98,6 +101,8 @@ type Candidate struct {
 	Title    string `json:"title"`
 	Time     string `json:"time"`
 	Archived bool   `json:"archived"`
+	// LastActivity is the chat's newest message time (RFC 3339, UTC), "" when it has none.
+	LastActivity string `json:"last_activity"`
 }
 
 // Result is one page of one answer. Total counts every match after filters and
