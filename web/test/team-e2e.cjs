@@ -1121,7 +1121,15 @@ async function messageEdits(mode,s) {
   };
   /* isVisible() is true for a phone list slid off canvas, so position decides: a card or back button must be inside the viewport. */
   const onScreen=async loc=>{const box=await loc.boundingBox(),vp=loc.page().viewportSize();return !!box&&box.width>0&&box.x>=0&&box.x<vp.width&&box.y>=0&&box.y<vp.height;};
-  const backToList=async(page,card)=>{if(!(await onScreen(card))&&await onScreen(page.locator('#chatback')))await page.locator('#chatback').click();};
+  /* A card scrolled out of a long list is still reachable (open() scrolls to it); go back only when the back button is
+     really on top, not covered by the list sliding over the chat. */
+  const backToList=async(page,card)=>{
+    if(await onScreen(card))return;
+    const back=page.locator('#chatback');if(!(await onScreen(back)))return;
+    /* A trial click waits for a stable button and checks that it would receive the pointer, without clicking. */
+    const backOnTop=await back.click({trial:true,timeout:3000}).then(()=>true,()=>false);
+    if(backOnTop)await back.click();
+  };
   const go=async(page,id)=>{await backToList(page,page.locator('[data-open="'+id+'"]'));await open(page,id);};
   const EDIT_HINT="Earlier text stays in everyone's copy of this chat.";
 
