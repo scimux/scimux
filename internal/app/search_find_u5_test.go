@@ -184,3 +184,48 @@ func TestOriginAcceptsTheChatUIDAndABareNodeID(t *testing.T) {
 		}
 	}
 }
+
+// The Activities Archived list is read defensively: no ui.json path, a missing
+// file or a malformed document all mean no archived chats, never an error.
+func TestActivityArchivedReadsNothingWhenUIIsAbsentOrBroken(t *testing.T) {
+	a := newTestApp(t, &fakeTmux{})
+	a.uiPath = ""
+	if got := a.activityArchived(); len(got) != 0 {
+		t.Fatalf("no ui path: %v, want none", got)
+	}
+	a.uiPath = filepath.Join(t.TempDir(), "missing.json")
+	if got := a.activityArchived(); len(got) != 0 {
+		t.Fatalf("missing ui.json: %v, want none", got)
+	}
+	writeUIState(t, a, `{"archived": 7`)
+	if got := a.activityArchived(); len(got) != 0 {
+		t.Fatalf("malformed ui.json: %v, want none", got)
+	}
+}
+
+// An ambiguous title lists its candidates with the archived flag of each chat, as
+// the rows carry it: the Activities-archived one is flagged.
+func TestAmbiguousCandidatesCarryTheArchivedFlag(t *testing.T) {
+	a := findFixture(t, false)
+	liveNode(a, &Node{ID: "dup-a", Title: "Dup", Agent: "claude", Dir: a.home, CreatedAt: "2026-07-14T00:00:00Z"})
+	liveNode(a, &Node{ID: "dup-b", Title: "Dup", Agent: "claude", Dir: a.home, CreatedAt: "2026-07-14T00:00:00Z"})
+	appendLog(t, a, "dup-a.jsonl", sessionlog.NewMeta("dup-a", "claude", "", "", a.home),
+		sessionlog.Event{T: "user", Text: "retry here", Time: "2026-07-14T05:00:00Z"})
+	appendLog(t, a, "dup-b.jsonl", sessionlog.NewMeta("dup-b", "claude", "", "", a.home),
+		sessionlog.Event{T: "user", Text: "retry there", Time: "2026-07-14T06:00:00Z"})
+	writeUIState(t, a, `{"archived":["dup-b"]}`)
+	publishFindIndex(t, a)
+	out := findGet(t, a, "/api/search?q=in:Dup%20retry")
+	if out.Find.Status != "ambiguous_chat" || len(out.Find.Candidates) != 2 {
+		t.Fatalf("status %q candidates %+v, want an ambiguous title with two candidates", out.Find.Status, out.Find.Candidates)
+	}
+	archived := 0
+	for _, c := range out.Find.Candidates {
+		if flag, _ := c["archived"].(bool); flag {
+			archived++
+		}
+	}
+	if archived != 1 {
+		t.Errorf("candidates %+v, want exactly the Activities-archived chat flagged", out.Find.Candidates)
+	}
+}

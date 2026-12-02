@@ -167,14 +167,8 @@ func (a *app) findSources() findindex.Sources {
 func (a *app) findChats(srcs []searchSource) []findindex.ChatSource {
 	out := make([]findindex.ChatSource, 0, len(srcs))
 	for _, s := range srcs {
-		cs := findindex.ChatSource{Path: s.path, Title: s.title, Created: s.created,
-			LegacyRef: s.legacyRef, Archived: s.kind == "archived"}
-		if s.kind == "live" {
-			cs.Node, cs.AssetsRoot = s.id, a.assetsDir
-		} else {
-			cs.Agent, cs.Forkable = s.agent, s.forkable
-		}
-		out = append(out, cs)
+		out = append(out, findindex.ChatSource{Path: s.path, Title: s.title, Created: s.created,
+			Node: s.id, AssetsRoot: a.assetsDir})
 	}
 	return out
 }
@@ -454,11 +448,7 @@ func markArchivedCandidates(cands []findindex.Candidate, chats []findindex.ChatI
 func chatHeads(cat []searchSource) map[string]searchSource {
 	heads := make(map[string]searchSource, len(cat))
 	for _, s := range cat {
-		if s.kind == "live" {
-			heads["node:"+s.id] = s
-		} else {
-			heads[s.uid] = s
-		}
+		heads["node:"+s.id] = s
 	}
 	return heads
 }

@@ -215,7 +215,7 @@ func chatRefKey(c findindex.ChatRef) string {
 func coldRows(groups []searchGroupJSON) []findRowJSON {
 	out := []findRowJSON{}
 	for _, g := range groups {
-		chat := findChatJSON{Kind: g.Kind, Node: g.ID, UID: g.UID, Title: g.Title, Archived: g.Kind == "archived" || g.archived}
+		chat := findChatJSON{Kind: g.Kind, Node: g.ID, UID: g.UID, Title: g.Title, Archived: g.archived}
 		for _, h := range g.Hits {
 			row := findRowJSON{Kind: "message", Field: "text", Time: h.Time, Chat: chat,
 				Excerpt: findindex.Excerpt{Before: h.Before, Match: h.Match, After: h.After},

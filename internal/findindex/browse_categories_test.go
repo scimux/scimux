@@ -228,3 +228,20 @@ func TestBareKindKeyEqualsTypeKind(t *testing.T) {
 		}
 	}
 }
+
+// A chat's activity is its newest message: a later file or note does not move it,
+// an older message does not move it back, and a message with no readable stamp
+// does not count.
+func TestChatActivityIsTheNewestMessageOnly(t *testing.T) {
+	st := newLogState(ChatSource{Path: "x", Node: "poller-timeout", Created: at0}, Frontier{})
+	st.apply([]Item{fxFile(chatA, 0, 2, "plan.md", "ctx", minuteAt(9), "a1", "v1")}, true)
+	if !st.last.IsZero() {
+		t.Fatalf("a file moved the activity to %v; only messages count", st.last)
+	}
+	st.apply([]Item{fxMsg(chatA, 0, 3, "user", "Ada: later", minuteAt(5))}, false)
+	st.apply([]Item{fxMsg(chatA, 0, 4, "user", "Ada: older", minuteAt(2))}, false)
+	st.apply([]Item{fxMsg(chatA, 0, 5, "user", "Ada: no stamp", "not a time")}, false)
+	if got := st.last.Format(time.RFC3339); got != minuteAt(5) {
+		t.Errorf("activity %s, want the newest message %s", got, minuteAt(5))
+	}
+}
