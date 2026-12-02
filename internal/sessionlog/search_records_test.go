@@ -210,3 +210,22 @@ func TestOwnerRuleOwnsEachRecordLikeReadTurnWindow(t *testing.T) {
 		t.Fatalf("a turn after the seam resolved the dropped record: %v", res)
 	}
 }
+
+// TestReadTurnWindowMissingLogAndNegativeBoundsAreSafe: a log that cannot be
+// opened has no window, and negative context bounds read as zero.
+func TestReadTurnWindowMissingLogAndNegativeBoundsAreSafe(t *testing.T) {
+	if _, _, _, _, ok := ReadTurnWindow(filepath.Join(t.TempDir(), "absent.jsonl"), 0, 0, 0, 0); ok {
+		t.Error("missing log resolved a turn")
+	}
+	path := filepath.Join(t.TempDir(), "log.jsonl")
+	body := `{"t":"user","time":"2026-11-01T08:00:00Z","text":"Ada: one"}` + "\n" +
+		`{"t":"assistant","time":"2026-11-01T08:01:00Z","text":"Agent: two"}` + "\n"
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	win, anchor, beforeTrunc, afterTrunc, ok := ReadTurnWindow(path, 0, 1, -1, -1)
+	// With no context kept, the earlier turn is cut from the front and says so.
+	if !ok || len(win) != 1 || win[anchor].Text != "Agent: two" || !beforeTrunc || afterTrunc {
+		t.Errorf("negative bounds: window %d anchor %d truncated %v/%v ok=%v, want the anchor alone with the front cut", len(win), anchor, beforeTrunc, afterTrunc, ok)
+	}
+}

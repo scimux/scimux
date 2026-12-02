@@ -254,3 +254,38 @@ func TestConflictingLogKeepsTheFirstHeaderUID(t *testing.T) {
 		}
 	}
 }
+
+// TestUnreadableLogIsAnErrorNotAnEmptyLog: a log that exists but cannot be read
+// is an error for the pass that reads it; a missing log is simply empty.
+func TestUnreadableLogIsAnErrorNotAnEmptyLog(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := ProjectFrom(ChatSource{Path: dir}, Frontier{}, nil); err == nil {
+		t.Error("ProjectFrom on a directory: no error")
+	}
+	if _, err := Project(Input{Chats: []ChatSource{{Path: dir}}}); err == nil {
+		t.Error("Project on a directory: no error")
+	}
+	pass, err := ProjectFrom(ChatSource{Path: filepath.Join(dir, "absent.jsonl")}, Frontier{}, nil)
+	if err != nil || len(pass.Items) != 0 || pass.BytesRead != 0 {
+		t.Errorf("missing log: items %d bytes %d err %v, want empty and no error", len(pass.Items), pass.BytesRead, err)
+	}
+}
+
+// TestBookmarkOwnedByTheFirstChatWithItsUID: two logs carry the same identity
+// and both hold the bookmarked record. The first chat in input order owns it.
+func TestBookmarkOwnedByTheFirstChatWithItsUID(t *testing.T) {
+	body := []sessionlog.Event{metaEv("poller-timeout", uidA), seamEv(), turnEv("user", at1, "Ada: poller timeout reply")}
+	first := writeLog(t, body...)
+	second := writeLog(t, body...)
+	items := mustProject(t, Input{
+		Chats: []ChatSource{
+			{Path: first, Node: "poller-timeout", Title: "poller timeout", Created: at0},
+			{Path: second, Node: "poller-copy", Title: "poller timeout copy", Created: at0},
+		},
+		Bookmarks: []Bookmark{{T: at2, Text: "Ada: poller timeout reply", UID: uidA, Segment: 1, Record: 2}},
+	})
+	bms := ofKind(items, KindBookmark)
+	if len(bms) != 1 || bms[0].Chat.Node != "poller-timeout" {
+		t.Fatalf("bookmark owner = %+v, want the first chat with the uid", bms)
+	}
+}
