@@ -2879,3 +2879,15 @@ test("G10F-F6 exactChoice: only the one suggestion that the typed value spells o
   assert.equal(find.exactChoice("poller", 6, { hasOrigin: false, chats }), null, "no key, no choice");
   assert.equal(find.exactChoice("type:image", 3, { hasOrigin: false, chats }), null, "the caret is before the colon");
 });
+
+test("G10F-F1 a plain sentence from the shell stops a bookmark jump and is said; Find stays open", async () => {
+  const h = findFlow({ answers: [findAnswerFixture({ sections: [{ name: "this_chat", total: 1, more: 0, next: "", rows: [g10BookmarkRow()] }], rows: [] })],
+    checkTarget: () => "This bookmark was removed." });
+  await typeQuery(h, "retry plan");
+  key(h, "ArrowDown");
+  key(h, "Enter");
+  await settle();
+  assert.equal(h.jumps.length, 0, "the removed bookmark is not handed over");
+  assert.deepEqual(h.effects.toasts, ["This bookmark was removed."]);
+  assert.equal(h.roots.searchoverlay.hidden, false, "Find reopens with its visit");
+});
