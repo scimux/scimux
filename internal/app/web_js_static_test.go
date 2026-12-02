@@ -24,6 +24,8 @@ var productionJSURLs = []string{
 	"/js/chat.js",
 	"/js/claude-interaction.js",
 	"/js/composer.js",
+	"/js/find-nav.js",
+	"/js/find-query.js",
 	"/js/format.js",
 	"/js/fold.js",
 	"/js/harness.js",

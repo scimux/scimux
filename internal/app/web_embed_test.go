@@ -28,6 +28,8 @@ var productionJSModules = []string{
 	"web/js/chat.js",
 	"web/js/claude-interaction.js",
 	"web/js/composer.js",
+	"web/js/find-nav.js",
+	"web/js/find-query.js",
 	"web/js/format.js",
 	"web/js/fold.js",
 	"web/js/harness.js",

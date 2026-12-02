@@ -125,7 +125,7 @@ func TestRemoteBootstrapManifestAntiVacuityCounts(t *testing.T) {
 	}
 	for kind, want := range map[string]int{
 		"index": 1,
-		"js":    46,
+		"js":    48, // + find-nav.js and find-query.js (G6)
 		"css":   10,
 		"asset": 20,
 	} {
