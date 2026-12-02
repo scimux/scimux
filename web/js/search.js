@@ -51,6 +51,8 @@ export const SEARCH_DEBOUNCE_MS = 180;
 export const RECENTS_KEY = "scimux-search-recents";
 export const RECENTS_CAP = 8;
 export const RECENTS_SHOW = 5;
+/* the results' scroll asks for the next page this many px before its end (G10F-F3) */
+export const FEED_PREFETCH_PX = 240;
 
 /* ---------- pure: query ---------- */
 
@@ -804,12 +806,24 @@ export function createSearchFeature(deps){
     applyEffects(res.effects);
   }
 
-  /* cursorOf is the cursor the list pages next: the answer's own, else the first
-     section that has more (This chat before Other chats). */
+  /* cursorOf is the cursor the list pages next: the answer's own, else the last
+     section that has more. The list grows at its bottom, so Other chats (after This
+     chat) takes the next page once it has more (G10F-F3). */
   function cursorOf(m){
     if (m.next) return m.next;
-    const sec = m.sections.find((s) => s.next);
-    return sec ? sec.next : "";
+    const withMore = m.sections.filter((s) => s.next);
+    const last = withMore[withMore.length - 1];
+    return last ? last.next : "";
+  }
+
+  /* onFeedScroll asks for the next page once the scroll is near the end of the
+     results, as the selection does near the end of the list (G10F-F3). */
+  function onFeedScroll(){
+    const feed = root("searchfeed");
+    if (feed.scrollHeight - feed.scrollTop - feed.clientHeight > FEED_PREFETCH_PX) return;
+    const res = nav.fetchPage(fnav);
+    fnav = res.state;
+    applyEffects(res.effects);
   }
 
   /* pageReply merges one page into the answer. A page names its section by its
@@ -1327,6 +1341,7 @@ export function createSearchFeature(deps){
     on(root("searchinput"), "compositionstart", onComposition);
     on(root("searchinput"), "compositionend", onComposition);
     on(root("searchfeed"), "click", onFeedClick);
+    on(root("searchfeed"), "scroll", onFeedScroll);
     on(root("searchfeed"), "error", onFeedError, true);
     on(root("searchchooser"), "click", onChooserClick);
     on(root("searchtokens"), "click", onTokensClick);

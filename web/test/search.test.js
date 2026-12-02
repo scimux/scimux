@@ -2780,7 +2780,7 @@ test("G10F-F3 a scroll near the end while a page is already on its way asks noth
   h.setFetch(async (url) => {
     h.calls.push({ url, opts: {} });
     if (url.includes("cursor=")) return new Promise((resolve) => pending.push(resolve));
-    return { ok: true, json: async () => g10BothSections() };
+    return { ok: true, json: async () => ({ find: g10BothSections() }) };
   });
   await typeQuery(h, "poller");
   const feed = h.roots.searchfeed;
