@@ -226,8 +226,8 @@ func TestRunnerExaminesLiveLogsEveryTickAndIdleLogsEveryTenSeconds(t *testing.T)
 	// The first pass' change is older than RecentFor, and the archive is due.
 	rnRequireChecked(t, "61 s", rnTick(t, lab.r, rnT0.Add(61*time.Second)).Checked, live, arch)
 	rnRequireChecked(t, "61.5 s", rnTick(t, lab.r, rnT0.Add(61500*time.Millisecond)).Checked, live)
-	rnRequireChecked(t, "71.5 s", rnTick(t, lab.r, rnT0.Add(71500*time.Millisecond)).Checked, live)
 	rnRequireChecked(t, "71 s", rnTick(t, lab.r, rnT0.Add(71*time.Second)).Checked, live, arch)
+	rnRequireChecked(t, "71.5 s", rnTick(t, lab.r, rnT0.Add(71500*time.Millisecond)).Checked, live)
 }
 
 func TestRunnerRecentlyChangedLogIsExaminedOnEveryTick(t *testing.T) {

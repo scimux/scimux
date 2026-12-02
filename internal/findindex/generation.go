@@ -65,10 +65,6 @@ type Sweep struct {
 	Verify bool
 }
 
-// Sweep is Update restricted by sw. Until the schedule lands it examines every
-// log, as Update does.
-func (m *Maintainer) Sweep(in Input, _ Sweep) (Report, error) { return m.Update(in) }
-
 // Maintainer keeps the answer state current. Update is single-writer; Search
 // may run alongside it and reads one published generation. Each log keeps its
 // projection state and its segment; an update rebuilds only the segments of the
@@ -94,6 +90,8 @@ type syncInfo struct {
 	rebuilt       bool
 	skipped       bool
 	changed       bool
+	checked       bool // stat or read by this pass
+	deferred      bool // due, but more than the sweep's bound to read
 }
 
 // Update brings the answer state to in. A log that did not grow costs no read;
@@ -102,7 +100,12 @@ type syncInfo struct {
 // Report.Failed. A log that cannot be read is kept as it was and reported in
 // Report.Skipped, which marks the generation partial. An update that changes
 // nothing visible publishes nothing.
-func (m *Maintainer) Update(in Input) (Report, error) {
+func (m *Maintainer) Update(in Input) (Report, error) { return m.Sweep(in, Sweep{}) }
+
+// Sweep is Update restricted by sw: only the due logs are examined, and the
+// rest keep their state. The catalogue fields of every log (its title, its
+// creation stamp) are taken from in either way.
+func (m *Maintainer) Sweep(in Input, sw Sweep) (Report, error) {
 	var rep Report
 	named, marked := namedLogs(in.Bookmarks, m.marked)
 	marks := bookmarkMarks(in.Bookmarks)
@@ -111,9 +114,19 @@ func (m *Maintainer) Update(in Input) (Report, error) {
 	changed := false
 	for _, src := range in.Chats {
 		old := m.logs[src.Path]
-		st, info, err := syncLog(src, old, marks, named)
+		due := sw.Due == nil || sw.Due(src.Path)
+		st, info, err := syncLog(src, old, marks, named, sw, due)
 		rep.BytesRead += info.bytes
 		rep.VerifyBytes += info.verify
+		if info.checked {
+			rep.Checked = append(rep.Checked, src.Path)
+		}
+		if info.changed {
+			rep.Changed = append(rep.Changed, src.Path)
+		}
+		if info.deferred {
+			rep.Deferred = append(rep.Deferred, src.Path)
+		}
 		if info.rebuilt {
 			rep.Rebuilt = append(rep.Rebuilt, src.Path)
 		}
@@ -136,7 +149,7 @@ func (m *Maintainer) Update(in Input) (Report, error) {
 			changed = true // the log left the input
 		}
 	}
-	notes, err := m.listNotes(in.Notes)
+	notes, err := m.listNotes(in.Notes, sw.Verify)
 	if err != nil {
 		return rep, err
 	}
@@ -168,34 +181,51 @@ func (m *Maintainer) Update(in Input) (Report, error) {
 	return rep, nil
 }
 
-// syncLog brings one log's state to its file. It returns the state to keep: a
-// new one, the old one when the log is skipped, or nil when the log is new and
-// unreadable. A rebuild is forced when a new bookmark names the log's identity
-// or the log is shorter than its frontier; a read error on a forced rebuild, or
-// on a frontier restart, is an error, and any other read error skips the log.
-func syncLog(src ChatSource, old *logState, marks []Bookmark, named map[string]bool) (*logState, syncInfo, error) {
+// syncLog brings one log's state to its file when the sweep makes it due. It
+// returns the state to keep: a new one, the old one when the log is skipped or
+// deferred, or nil when the log is new and not examined or unreadable. A log
+// that is not due keeps its state without being opened. A rebuild is forced
+// when a new bookmark names the log's identity or the log is shorter than its
+// frontier; a read error on a forced rebuild, or on a frontier restart, is an
+// error, and any other read error skips the log.
+func syncLog(src ChatSource, old *logState, marks []Bookmark, named map[string]bool, sw Sweep, due bool) (*logState, syncInfo, error) {
 	var info syncInfo
+	if old == nil && !due {
+		return nil, info, nil
+	}
+	if old != nil && !due && src == old.src {
+		return old, info, nil
+	}
 	from := Frontier{}
 	if old != nil {
 		from = old.fr
 	}
-	forced := old != nil && (from.uid != "" && named[from.uid])
-	fi, serr := os.Stat(src.Path)
-	if old != nil && serr == nil && fi.Size() < from.offset {
-		forced = true
-	}
-	if forced {
-		from = Frontier{}
-	}
 	var pass Pass
 	var err error
-	if old != nil && !forced && serr == nil && fi.Size() == from.offset {
-		if src == old.src {
-			return old, info, nil // same size and source: the state stands, not opened (G0-2)
-		}
-		pass = Pass{Next: from}
+	forced := false
+	if old != nil && !due {
+		pass = Pass{Next: from} // not examined: the state stands with the catalogue's fields
 	} else {
-		pass, err = ProjectFrom(src, from, marks)
+		info.checked = true
+		fi, serr := os.Stat(src.Path)
+		forced = old != nil && (from.uid != "" && named[from.uid] || serr == nil && fi.Size() < from.offset)
+		if forced {
+			from = Frontier{}
+		}
+		if serr == nil && sw.Bound > 0 && fi.Size()-from.offset > sw.Bound {
+			info.deferred = true
+			if old == nil {
+				return nil, info, nil
+			}
+			pass = Pass{Next: old.fr}
+		} else if old != nil && !forced && !sw.Verify && serr == nil && fi.Size() == from.offset {
+			if src == old.src {
+				return old, info, nil // same size and source: the state stands, not reopened (G0-2)
+			}
+			pass = Pass{Next: from}
+		} else {
+			pass, err = ProjectFrom(src, from, marks)
+		}
 	}
 	info.bytes, info.verify = pass.BytesRead, pass.VerifyBytes
 	if err != nil {
@@ -263,7 +293,7 @@ type noteFile struct {
 // file whose size and modification time are unchanged is not read again (the
 // stat gate, G0-2); a note that cannot be read is left out until its file
 // changes. A store that cannot be listed is an error, and the cache is kept.
-func (m *Maintainer) listNotes(s *notestore.Store) ([]notestore.Note, error) {
+func (m *Maintainer) listNotes(s *notestore.Store, full bool) ([]notestore.Note, error) {
 	if s == nil {
 		m.notes = nil
 		return nil, nil
@@ -288,7 +318,7 @@ func (m *Maintainer) listNotes(s *notestore.Store) ([]notestore.Note, error) {
 			continue
 		}
 		nf := noteFile{size: fi.Size(), mtime: fi.ModTime().UnixNano()}
-		if old, ok := m.notes[id]; ok && old.size == nf.size && old.mtime == nf.mtime {
+		if old, ok := m.notes[id]; ok && !full && old.size == nf.size && old.mtime == nf.mtime {
 			nf.note, nf.ok = old.note, old.ok
 		} else if nf.note, err = s.Get(id); err == nil {
 			nf.ok = true
