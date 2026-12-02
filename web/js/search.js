@@ -529,6 +529,8 @@ export function createSearchFeature(deps){
   const zoneName = d.zone || "UTC";
 
   let searchReturnFocus = null;
+  /* the selection of that element when Find opened, given back on close (G10F-F5) */
+  let searchReturnSel = null;
   let searchSeq = 0;
   let searchAbort = null;
   let searchDebounce = null;
@@ -631,6 +633,13 @@ export function createSearchFeature(deps){
     feed.innerHTML = searchFeedHTML(resp, htmlDeps());
   }
 
+  /* selectionOf is a text field's selection, so the composer keeps its caret through
+     a visit of Find (G10F-F5); null for anything that has no selection. */
+  function selectionOf(target){
+    if (!target || typeof target.selectionStart !== "number") return null;
+    return { start: target.selectionStart, end: target.selectionEnd };
+  }
+
   function focusInput(){
     const input = root("searchinput");
     if (input && typeof input.focus === "function") input.focus();
@@ -650,6 +659,7 @@ export function createSearchFeature(deps){
   function open(opts){
     if (isOpen()){ focusInput(); return; }
     searchReturnFocus = activeEl();
+    searchReturnSel = selectionOf(searchReturnFocus);
     const quiet = !!(opts && opts.nopop);
     for (const name of ["searchpanel", "searchscrim"]){
       const el = root(name);
@@ -726,9 +736,13 @@ export function createSearchFeature(deps){
     const ov = root("searchoverlay");
     if (ov) ov.hidden = true;
     const back = searchReturnFocus;
+    const sel = searchReturnSel;
     searchReturnFocus = null;
-    if (back && docContains(back) && typeof back.focus === "function") back.focus();
-    else {
+    searchReturnSel = null;
+    if (back && docContains(back) && typeof back.focus === "function"){
+      back.focus();
+      if (sel && typeof back.setSelectionRange === "function") back.setSelectionRange(sel.start, sel.end);
+    } else {
       const btn = root("searchbtn");
       if (btn && typeof btn.focus === "function") btn.focus();
     }
