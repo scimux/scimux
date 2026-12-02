@@ -50,6 +50,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -1742,16 +1743,27 @@ func TestFindCorpusIndexParity(t *testing.T) {
 	root := findIndexCorpusRoot(t)
 	oracle := loadFindQueryOracle(t, root)
 	a := newFindCorpusApp(t, findCorpusWorkCopy(t, root))
-	items, err := findindex.Project(findCorpusProjectionInput(a))
+	in := findCorpusProjectionInput(a)
+	items, err := findindex.Project(in)
 	if err != nil {
 		t.Fatal(err)
 	}
 	ix := findindex.Build(items)
-	for _, c := range findIndexClasses {
+	// The resolvable title scope (G4a-14) is picked as the speed checkpoint picks
+	// it, from an incremental state built on the same input.
+	m := findindex.NewMaintainer()
+	if _, err := m.Update(in); err != nil {
+		t.Fatal(err)
+	}
+	classes := append(slices.Clip(findIndexClasses), findUniqueTitleClass(t, m, in))
+	for _, c := range classes {
 		q := findIndexQuery(c.text, c.origin)
 		opt := findindex.Options{Origin: chatRefOf(findOriginUID), HasOrigin: c.origin, Limit: findindex.MaxLimit}
 		res := ix.Search(q, opt)
 		wantStatus, want := oracle.answer(q, findOriginUID, c.origin)
+		if c.class == "title-scope" && res.Status != findindex.StatusOK {
+			t.Errorf("class %s is not resolvable: status %q", c.class, res.Status)
+		}
 		got := findIndexIdentities(findIndexAllRows(t, ix, q, opt))
 		t.Logf("class %-17s %-32q status %s (oracle %s) matches %d (oracle %d) total %d",
 			c.class, c.text, res.Status, wantStatus, len(got), len(want), res.Total)
