@@ -174,6 +174,8 @@
 .findrow:hover { background: color-mix(in srgb, var(--ink) 4%, transparent); }
 .findrow.selected { background: color-mix(in srgb, var(--work) 8%, transparent); }
 .findrow.selected::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--work); }
+.findactions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+#searchpanel kbd { font: inherit; font-size: 11px; opacity: .65; margin-left: 4px; }
 #searchpanel[data-zone="list"] .findrow.selected { outline: 2px solid var(--work); outline-offset: -2px; }
 #searchpanel[data-zone="preview"] .findrow.previewed { color: var(--dim); background: none; }
 .findlabel { display: block; font-size: 11px; color: var(--dim); }

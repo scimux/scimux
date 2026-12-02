@@ -21,7 +21,7 @@ export const PREFETCH = 5;
 
 const NAV_EFFECT = Object.freeze({ focus: "focus", show: "show", jump: "jump", preview: "preview",
   download: "download", close: "close", append: "append", caret: "caret", search: "search",
-  page: "page", chooser: "chooser" });
+  page: "page", chooser: "chooser", copy: "copy", viewer: "viewer" });
 
 export function createNav({ wide = false } = {}) {
   return {
@@ -141,13 +141,26 @@ function listKey(state, ev) {
     case "ArrowUp":
       if (state.selected > 0) return moveTo(state, state.selected - 1, []);
       return { state: setZone(state, ZONE_FIELD), effects: [eff(NAV_EFFECT.focus, { zone: ZONE_FIELD }), eff(NAV_EFFECT.caret, { at: "end" })] };
-    case "Enter": return state.rows.length ? { state, effects: [eff(NAV_EFFECT.jump, { row: state.selected })] } : none(state);
+    case "Enter": return state.rows.length ? enterRow(state, ev) : none(state);
     case "ArrowRight":
       if (!state.wide || !state.rows.length) return none(state);
       return { state: setZone(state, ZONE_PREVIEW), effects: [eff(NAV_EFFECT.focus, { zone: ZONE_PREVIEW }), eff(NAV_EFFECT.preview, { row: state.selected })] };
     case "Escape": return { state, effects: [eff(NAV_EFFECT.close)] };
     default: return none(state);
   }
+}
+
+/* enterRow is Enter on the selected row (U-13b): plain Enter jumps; ⌘/Ctrl+Enter downloads a file;
+   ⌥/Alt+Enter copies a message's, bookmark's or note's text; ⇧Enter opens the read-only preview
+   viewer. A modifier that does nothing for the row's kind does nothing. */
+const COPYABLE = new Set(["message", "bookmark", "note"]);
+function enterRow(state, ev) {
+  const row = state.selected;
+  const kind = state.rows[row].kind;
+  if (ev.metaKey || ev.ctrlKey) return kind === "file" ? { state, effects: [eff(NAV_EFFECT.download, { row })] } : none(state);
+  if (ev.altKey) return COPYABLE.has(kind) ? { state, effects: [eff(NAV_EFFECT.copy, { row })] } : none(state);
+  if (ev.shiftKey) return { state, effects: [eff(NAV_EFFECT.viewer, { row })] };
+  return { state, effects: [eff(NAV_EFFECT.jump, { row })] };
 }
 
 function previewKey(state, ev) {
@@ -162,6 +175,7 @@ function previewKey(state, ev) {
     }
     case "Enter": {
       if (!state.rows.length) return none(state);
+      if (ev.metaKey || ev.ctrlKey || ev.altKey || ev.shiftKey) return enterRow(state, ev);
       const row = state.selected;
       const type = state.rows[row].kind === "file" ? NAV_EFFECT.download : NAV_EFFECT.jump;
       return { state, effects: [eff(type, { row })] };

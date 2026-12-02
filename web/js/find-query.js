@@ -494,7 +494,15 @@ export function correctionText(code) {
 /* The filter keys in the order their first letters are offered (U-10): where a prefix fits
    more than one key, the earlier one is the completion (f → files:, but fr → from:). */
 export const COMPLETION_KEYS = Object.freeze(["files:", "from:", "chats:", "messages:", "notes:",
-  "bookmarks:", "type:", "kind:", "in:", "until:"]);
+  "new:", "bookmarks:", "type:", "kind:", "in:", "until:"]);
+
+/* newCommand reads the `new:` command (U-11): the field begins with the key, and the rest is
+   the first prompt of a new activity. It is browser-only: the server never sees it as a
+   search. Null for any other text. */
+export function newCommand(input) {
+  const m = /^\s*new:(.*)$/is.exec(String(input ?? ""));
+  return m ? { text: m[1].trim() } : null;
+}
 
 /* keyCompletion is the ghost text of the word the field ends with (U-10): the first key that
    starts with that word, case-insensitively, for a word at the start of the text or after

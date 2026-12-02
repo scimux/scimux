@@ -521,3 +521,18 @@ test("G10F3-U10 coverage: no text at all is no completion (the empty fallback)",
   assert.equal(fq.keyCompletion(null), null);
   assert.equal(fq.keyCompletion(undefined), null);
 });
+
+/* ---------- G10F4 U-11: the new: command and its completion ---------- */
+test("G10F4 U-11: newCommand reads the new: key at the start of the field, case-insensitively, and keeps its text", () => {
+
+  assert.deepEqual(fq.newCommand("NEW:"), { text: "" });
+  assert.deepEqual(fq.newCommand("  new:x"), { text: "x" });
+  assert.equal(fq.newCommand("poller new: x"), null, "not at the start: a plain search");
+  assert.equal(fq.newCommand("newer"), null);
+  assert.equal(fq.newCommand(undefined), null);
+});
+
+test("G10F4 U-11: ne completes to new:; a bare n stays notes:", () => {
+  assert.deepEqual(fq.keyCompletion("ne"), { key: "new:", ghost: "w:" });
+  assert.deepEqual(fq.keyCompletion("n"), { key: "notes:", ghost: "otes:" });
+});

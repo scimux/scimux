@@ -101,4 +101,5 @@ type Item struct {
 	Context   string    // file: visible text of the turn the asset belongs to
 	Address   Address   // where the item lives
 	File      *FileInfo // files only
+	Owner     *Address  // files: the turn that owns the file (F9); nil until resolved
 }

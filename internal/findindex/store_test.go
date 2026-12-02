@@ -854,3 +854,37 @@ func TestTopUpThatFailsCapturesNothing(t *testing.T) {
 		t.Fatal("a failed top-up changed the snapshot")
 	}
 }
+
+// G10F4 F9: a file's owner turn is persisted with the file, so a restart answers
+// the owner exactly as a scratch build does, and reads nothing unchanged.
+func TestAFileOwnerIsPersistedAndAnswersAfterARestart(t *testing.T) {
+	lab := newRnLab(t)
+	owned := filepath.Join(lab.dir, "sessions", "owned-file.jsonl")
+	appendLog(t, owned, metaEv("owned-file", uidC), seamEv(),
+		sessionlog.Event{T: "user", Time: at1, Text: "pending attachment"},
+		sessionlog.Event{T: "asset", Time: at1, Asset: &sessionlog.AssetEvent{ID: "f-2", Name: "pending-owned.txt",
+			Storage: "blob", BlobPath: "f-2.bin", SHA256: strings.Repeat("b", 64)}},
+		sessionlog.Event{T: "assistant", Time: at2, Text: "attached"})
+	lab.live = append(lab.live, ChatSource{Path: owned, Node: "owned-file", Title: "owned file", Created: at2})
+	rnClose(t, lab.runner(lab.dir))
+	scratch := lab.runner("")
+	rnTick(t, scratch, rnT0)
+	again := lab.runner(lab.dir)
+	rep := rnTick(t, again, rnT0)
+	if rep.BytesRead != 0 {
+		t.Fatalf("restart read %d bytes: the owned file was not served from the snapshot", rep.BytesRead)
+	}
+	got, want := rnRows(t, again, "pending"), rnRows(t, scratch, "pending")
+	if len(want) == 0 || !reflect.DeepEqual(got, want) {
+		t.Fatalf("rows after the restart %+v, scratch %+v", got, want)
+	}
+	owners := 0
+	for _, r := range want {
+		if r.Kind == KindFile && r.Owner != nil {
+			owners++
+		}
+	}
+	if owners != 1 {
+		t.Fatalf("file rows with an owner = %d, want 1: %+v", owners, want)
+	}
+}

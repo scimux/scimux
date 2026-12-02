@@ -459,7 +459,10 @@ Parameters (all optional):
   per-kind time), and `bookmarked`. Additive (G7): `title` (the chat's, note's or
   file's own name; a bare browse of a message shows its text in `excerpt`
   instead), `section` (a note section's title), and `activity` (a chat row's
-  newest message time, RFC 3339 UTC, when it has one). `excerpt` keeps the
+  newest message time, RFC 3339 UTC, when it has one). Additive (G10F4, F9): `owner`
+  (`segment`, `record`) on a file row, the address of the visible turn that owns the file
+  (the owner rule of the transcript view); absent while no turn owns the file yet. The
+  file's own `address` is unchanged. `excerpt` keeps the
   spaces that face the match: `before` ends with a space when a word precedes the
   match, `after` starts with one when a word follows it.
 - `next`: the cursor of the next flat page; a section's own `next` pages it.

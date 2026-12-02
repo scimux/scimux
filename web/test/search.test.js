@@ -1177,7 +1177,7 @@ function findFlow(overrides = {}){
       assetURL: overrides.assetURL,
       focusJump: overrides.focusJump || ((plan, t) => focusJumps.push({ plan, kind: t.kind, via: t.via })),
       download: t => downloads.push(t),
-      copyText: overrides.copyText || (t => copies.push(t)),
+      copyText: "copyText" in overrides ? overrides.copyText : (t => copies.push(t)),
       startNewActivity: overrides.startNewActivity || (t => newActivity.push(t)),
       checkTarget: overrides.checkTarget,
       chats: () => [{ title: "poller timeout", uid: "aaaaaaaaaaaaaaaa", node: "poller-timeout" },
@@ -3764,4 +3764,146 @@ test("G10F4 U-13b: the preview pane lists copy and window with their shortcuts; 
   key(f, "ArrowDown");
   key(f, "ArrowRight");
   assert.match(f.roots.searchpreview.innerHTML, /data-action="download"[\s\S]*⌘Enter/);
+});
+
+/* ---------- G10F4 coverage fill: every new arm is taken and named ---------- */
+
+test("G10F4 rowText copies the excerpt it shows, else the title, else nothing", () => {
+  assert.equal(find.rowText({ excerpt: { before: "a ", match: "b", after: " c" } }), "a b c");
+  assert.equal(find.rowText({ excerpt: {}, title: "the title" }), "the title");
+  assert.equal(find.rowText({}), "");
+});
+
+test("G10F4 the command row with no text reads Start a new activity alone", () => {
+  assert.equal(find.newCommandHTML("", esc).includes("Start a new activity</span>"), true);
+  assert.equal(find.newCommandHTML("ben's <b>", esc).includes("ben's &lt;b&gt;"), true, "its text is escaped");
+});
+
+test("G10F4 U-11: Enter in the field starts the command without a ↓ first", async () => {
+  const h = findFlow();
+  await typeQuery(h, "new: poller timeout");
+  key(h, "Enter");
+  assert.deepEqual(h.newActivity, ["poller timeout"]);
+});
+
+test("G10F4 U-11: a command typed over a search in flight aborts that search", async () => {
+  const h = findFlow();
+  typeRaw(h, "poller");
+  h.flush(SEARCH_DEBOUNCE_MS);
+  const inFlight = h.controllers.at(-1);
+  typeRaw(h, "new: x");
+  h.flush(SEARCH_DEBOUNCE_MS);
+  assert.equal(inFlight.signal.aborted, true);
+  assert.deepEqual(h.newActivity, []);
+});
+
+test("G10F4 U-11: a tap on the command row starts it", async () => {
+  const h = findFlow();
+  await typeQuery(h, "new: poller timeout");
+  h.roots.searchfeed.dispatch("click", { target: { closest: sel => sel === "[data-row]" ? { dataset: { row: "0" } } : null } });
+  assert.deepEqual(h.newActivity, ["poller timeout"]);
+});
+
+test("G10F4 U-11: a bare new: has no text to prefill", async () => {
+  const h = findFlow();
+  await typeQuery(h, "new:");
+  key(h, "Enter");
+  assert.deepEqual(h.newActivity, [""]);
+});
+
+test("G10F4 R1: a row that held the focus keeps it on the rebuilt list", async () => {
+  const h = findFlow();
+  await typeQuery(h, "poller");
+  let focusedRow = "";
+  h.document.activeElement = { id: "find-row-0" };
+  h.document.getElementById = (id) => (id.startsWith("find-row-") ? { focus(){ focusedRow = id; } } : null);
+  key(h, "ArrowDown");
+  assert.equal(focusedRow, "find-row-0", "the list keeps the focus after the rebuild");
+});
+
+test("G10F4 U-13b: with no clipboard the copy key confirms nothing and jumps nowhere", async () => {
+  const h = createFeature();
+  h.feature.bind();
+  h.feature.open();
+  h.feature.close();
+  const bare = findFlow({ copyText: undefined });
+  await typeQuery(bare, "poller");
+  key(bare, "ArrowDown");
+  key(bare, "Enter", { altKey: true });
+  assert.equal(bare.jumps.length, 0);
+});
+
+test("G10F4 U-13b: a copy the clipboard refuses says so; one it accepts confirms", async () => {
+  const refused = findFlow({ copyText: () => Promise.reject(new Error("denied")) });
+  await typeQuery(refused, "poller");
+  key(refused, "ArrowDown");
+  key(refused, "Enter", { altKey: true });
+  await settle();
+  assert.equal(refused.effects.toasts.at(-1), "Could not copy.");
+  const accepted = findFlow({ copyText: () => Promise.resolve() });
+  await typeQuery(accepted, "poller");
+  key(accepted, "ArrowDown");
+  key(accepted, "Enter", { altKey: true });
+  await settle();
+  assert.equal(accepted.effects.toasts.at(-1), "Copied.");
+});
+
+test("G10F4 U-13b: ⇧Enter on a chat or a note says it has no preview; a message opens its turn", async () => {
+  const chatRow = { kind: "chat", id: "chat|aaaa", field: "title", title: "poller timeout", time: "2026-09-20T12:00:00Z",
+    excerpt: { before: "", match: "", after: "" }, chat: { kind: "live", node: "poller-timeout", uid: "aaaaaaaaaaaaaaaa", title: "poller timeout" },
+    address: { segment: 0, record: 0 }, bookmarked: false };
+  const h = findFlow({ answers: [findAnswerFixture({ sections: [{ name: "this_chat", total: 1, more: 0, next: "", rows: [chatRow] }] })] });
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  key(h, "Enter", { shiftKey: true });
+  assert.equal(h.effects.toasts.at(-1), "This item has no preview.");
+  assert.equal(h.effects.preview.length, 0);
+  const noteRow = { kind: "note", id: "note|nnnn", field: "title", title: "poller notes", time: "", excerpt: { before: "", match: "", after: "" },
+    chat: { kind: "live", node: "", uid: "", title: "" }, address: { note_id: "nnnn", section_id: "ssss" }, bookmarked: false };
+  const n = findFlow({ answers: [findAnswerFixture({ sections: [{ name: "other_chats", total: 1, more: 0, next: "", rows: [noteRow] }] })] });
+  await typeQuery(n, "poller");
+  key(n, "ArrowDown");
+  key(n, "Enter", { shiftKey: true });
+  assert.equal(n.effects.toasts.at(-1), "This item has no preview.");
+  const m = findFlow();
+  await typeQuery(m, "poller");
+  key(m, "ArrowDown");
+  key(m, "Enter", { shiftKey: true });
+  assert.equal(m.effects.preview.length, 1, "a message's turn opens in the preview window");
+});
+
+test("G10F4 U-13b: the preview pane's copy and window buttons act on the previewed row", async () => {
+  const h = findFlow();
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  key(h, "ArrowRight");
+  h.roots.searchpreview.dispatch("click", { target: { closest: sel => sel === "[data-action]" ? { dataset: { action: "copy" } } : null } });
+  assert.equal(h.copies.length, 1);
+  h.roots.searchpreview.dispatch("click", { target: { closest: sel => sel === "[data-action]" ? { dataset: { action: "window" } } : null } });
+  assert.equal(h.effects.preview.length, 1);
+});
+
+test("G10F4 U-13b: ⌘Enter in the preview on a message does nothing; plain Enter there still jumps", async () => {
+  const h = findFlow();
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  key(h, "ArrowRight");
+  key(h, "Enter", { metaKey: true });
+  assert.equal(h.downloads.length, 0);
+  assert.equal(h.jumps.length, 0);
+  key(h, "Enter");
+  assert.equal(h.jumps.length, 1);
+});
+
+test("G10F4 F9 a file row without an owner still reads its turn by time", async () => {
+  const h = findFlow({ answers: [g10FileAnswer(g10FileRow())] });
+  await typeQuery(h, "release");
+  key(h, "ArrowDown");
+  key(h, "Enter");
+  assert.equal(h.jumps.length, 1);
+  assert.equal(h.jumps[0].record, 4, "the file's own record, as before");
+});
+
+test("G10F4 R2 jumpLanding reads a missing host as an editable-less chat: the title", () => {
+  assert.equal(find.jumpLanding("composer"), "title");
 });

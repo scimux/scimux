@@ -38,7 +38,7 @@
 import { esc as escDefault, fmtWhen } from "./format.js";
 import {
   lexFind, categoryOf, chooserOptions, chooserRequest, chooserReplace, correctionText, intervalLabel,
-  closeTokens, MAX_INPUT, keyCompletion, completionKeyAction,
+  closeTokens, MAX_INPUT, keyCompletion, completionKeyAction, newCommand,
 } from "./find-query.js";
 import * as nav from "./find-nav.js";
 import { assetInlineHTML, isImageName, isTextName, fileFormatLabel } from "./asset-preview.js";
@@ -264,6 +264,8 @@ export function findTarget(row) {
     assetId: row.file ? row.file.asset_id : "", availability: row.file ? row.file.availability : "",
   };
   if (addr.source_uid) t.sourceUid = addr.source_uid;
+  /* a file names the turn that owns it (F9): the jump goes to that turn by its address */
+  if (row.owner){ t.segment = row.owner.segment; t.record = row.owner.record; t.owned = true; }
   return t;
 }
 
@@ -386,7 +388,7 @@ export function findRowHTML(row, opts = {}) {
     : `<button class="findrowpv" type="button" data-preview="${i}" aria-label="Preview ${e(title || kind)}">Preview</button>`;
   const sel = !!opts.selected;
   return `<div class="findrow${sel ? " selected" : ""}${opts.previewed ? " previewed" : ""}" role="option" ` +
-    `id="find-row-${i}" data-row="${i}" data-kind="${e(kind)}" data-id="${e(row.id)}" aria-selected="${sel}">` +
+    `id="find-row-${i}" tabindex="-1" data-row="${i}" data-kind="${e(kind)}" data-id="${e(row.id)}" aria-selected="${sel}">` +
     head + `<span class="findex">${primary}</span>` +
     (snippet ? `<span class="findsnippet">${snippet}</span>` : "") +
     (meta.length ? `<span class="findmeta">${meta.join(`<span class="findsep" aria-hidden="true"> · </span>`)}</span>` : "") +
@@ -513,7 +515,15 @@ export function findPreviewHTML(row, opts = {}) {
     body = `<p class="findpreviewturn">${e(ex.before || "")}<mark>${e(ex.match || "")}</mark>${e(ex.after || "")}</p>` +
       `<button class="findprimary" type="button" data-action="jump">Open</button>`;
   }
-  return head + body;
+  return head + body + (row.kind === "chat" ? "" : rowActionsHTML());
+}
+
+/* rowActionsHTML lists a message's, bookmark's or note's keyboard actions as buttons, each with
+   its shortcut (U-13b), so the pane shows them to a pointer and touch user too. */
+function rowActionsHTML() {
+  return `<div class="findactions">` +
+    `<button type="button" data-action="copy">Copy text <kbd>⌥Enter</kbd></button>` +
+    `<button type="button" data-action="window">Preview <kbd>⇧Enter</kbd></button></div>`;
 }
 
 /* filePreviewHTML is a file's pane (F8): its filename and format as the heading, the chat
@@ -537,7 +547,8 @@ function filePreviewHTML(row, opts, e) {
   else body = `<div class="findasset"><span class="findassetname">${e(name)}</span>` +
     `<span class="findstatus">No preview for this file type.</span></div>`;
   return head + `<div class="findpreviewfile">${body}</div>` +
-    (present ? `<button class="findprimary" type="button" data-action="download">Download</button>` : "");
+    (present ? `<button class="findprimary" type="button" data-action="download">Download <kbd>⌘Enter</kbd></button>` : "") +
+    `<div class="findactions"><button type="button" data-action="window">Preview <kbd>⇧Enter</kbd></button></div>`;
 }
 
 /* assetPath is the asset route of a file row: the bytes of one version, from its chat. */
@@ -563,6 +574,28 @@ function textPreviewHTML(file, e) {
 export function jumpFocusPlan(t) {
   if (!t || t.via !== "key") return null;
   return t.kind === "note" ? "section" : "composer";
+}
+
+/* newCommandHTML is the one row of the `new:` command (U-11): it starts a new activity with the
+   text as its first message. */
+export function newCommandHTML(text, e = escDefault) {
+  const label = text ? `Start a new activity: ${e(text)}` : "Start a new activity";
+  return `<div class="findrow findcommand selected" role="option" tabindex="-1" id="find-row-0" ` +
+    `data-row="0" data-kind="command" aria-selected="true"><span class="findex">${label}</span></div>`;
+}
+
+/* rowText is the text a row copies (U-13b): the excerpt it shows, else its title. */
+export function rowText(row) {
+  const ex = row.excerpt || {};
+  return `${ex.before || ""}${ex.match || ""}${ex.after || ""}`.trim() || row.title || "";
+}
+
+/* jumpLanding says which element takes the keyboard after a keyboard jump (R2): a note's
+   section; else the chat's composer when it is editable (the caret goes to the end of its
+   draft); else the chat title. The body never takes it. */
+export function jumpLanding(plan, host = {}) {
+  if (plan === "section") return "section";
+  return host.composerEditable ? "composer" : "title";
 }
 
 /* captureEditableCaret reads the caret of a contenteditable host (the composer) as text
@@ -714,6 +747,10 @@ export function createSearchFeature(deps){
   let ftKey = "";
   let ftState = null;
   let ftAbort = null;
+  /* command: the `new:` command the field holds (U-11), or null. recentAt: the recent search
+     the field shows while ↑/↓ cycle them (U-13a), -1 for none. */
+  let command = null;
+  let recentAt = -1;
 
   function root(name){
     if (roots[name]) return roots[name];
@@ -850,6 +887,7 @@ export function createSearchFeature(deps){
     chips = [];
     localTokens = [];
     root("searchinput").value = "";
+    recentAt = -1;
     model = null;
     flat = [];
     fnav = { ...nav.reRows(fnav, []).state, query: "", chooser: null };
@@ -934,6 +972,8 @@ export function createSearchFeature(deps){
 
   async function runFind(raw, isBare, visit = null){
     const q = queryKey(raw);
+    command = newCommand(q);
+    if (command) return showCommand();
     if (!isBare && normalizeSearchQuery(q).length < SEARCH_MIN){
       searchSeq++;
       if (searchAbort){ searchAbort.abort(); searchAbort = null; }
@@ -1319,6 +1359,7 @@ export function createSearchFeature(deps){
   /* renderAll paints the state: the zone on the panel, the token strip, the chooser,
      the result list with its selection and preview mark, and the preview pane. */
   function renderAll(){
+    const keepRow = fnav.zone === nav.ZONE_LIST && isOpen() && rowFocused();
     syncWide();
     const panel = root("searchpanel");
     if (panel) panel.dataset.zone = fnav.zone;
@@ -1326,7 +1367,8 @@ export function createSearchFeature(deps){
     renderChooser();
     renderGhost();
     const feed = root("searchfeed");
-    if (feed && model){
+    if (feed && command) feed.innerHTML = newCommandHTML(command.text, esc);
+    else if (feed && model){
       const previewed = fnav.zone === nav.ZONE_PREVIEW ? fnav.selected : -1;
       feed.innerHTML = findSectionsHTML(model, { esc, bound: boundOf(), browse: bare, compact: !fnav.wide,
         selected: fnav.zone === nav.ZONE_LIST || fnav.zone === nav.ZONE_PREVIEW ? fnav.selected : -1,
@@ -1336,17 +1378,89 @@ export function createSearchFeature(deps){
     if (input && input.setAttribute && flat.length)
       input.setAttribute("aria-activedescendant", "find-row-" + fnav.selected);
     renderPreview();
+    /* the rows are rebuilt above: a row that had the focus gets it back on the new row (R1) */
+    if (keepRow) focusZone();
   }
 
+  /* rowFocused: the focus is on a result row of the list (R1). */
+  function rowFocused(){
+    const a = activeEl();
+    return !!(a && typeof a.id === "string" && a.id.indexOf("find-row-") === 0);
+  }
+
+  /* focusZone moves the focus to the zone's element: the selected row of the list (a row that
+     is not on the page yet takes the field instead, so the focus never leaves Find), the
+     field, or the preview's action. */
   function focusZone(){
     if (fnav.zone === nav.ZONE_FIELD) return focusInput();
     if (fnav.zone === nav.ZONE_LIST){
       const row = doc.getElementById("find-row-" + fnav.selected);
-      if (row) row.focus();
+      if (row && typeof row.focus === "function") row.focus({ preventScroll: true });
+      else focusInput();
       return;
     }
     const act = root("searchpreview");
     if (act && typeof act.focus === "function") act.focus();
+  }
+
+  /* showCommand shows the `new:` command as its one row. No search is asked (U-11). */
+  function showCommand(){
+    searchSeq++;
+    if (searchAbort){ searchAbort.abort(); searchAbort = null; }
+    model = null;
+    flat = [{ kind: "command", text: command.text }];
+    fnav = nav.reRows(fnav, ["command"]).state;
+    renderAll();
+  }
+
+  /* startNew opens the New Activity dialog with the text as its first message (U-11). Nothing
+     starts until the dialog's Start; Find closes, as the command is spent. */
+  function startNew(text){
+    close(true);
+    if (typeof d.startNewActivity === "function") d.startNewActivity(text);
+  }
+
+  /* copyRow copies a row's text and confirms it; a clipboard that refuses says so (U-13b). */
+  function copyRow(i){
+    const row = flat[i];
+    if (typeof d.copyText !== "function") return;
+    const copied = () => d.toast("Copied.");
+    const refused = () => d.toast("Could not copy.");
+    const r = d.copyText(rowText(row));
+    if (r && typeof r.then === "function") return r.then(copied, refused);
+    copied();
+  }
+
+  /* viewRow opens a message's, file's or bookmark's turn in the read-only preview window (U-13b).
+     Find's visit is kept, as for any other preview. A chat or a note has no turn to show. */
+  function viewRow(i){
+    const row = flat[i];
+    const t = findTarget(row);
+    if (!t.uid || row.kind === "chat"){ d.toast("This item has no preview."); return; }
+    close();
+    d.openPreview(t.uid, t.segment, t.record, t.time);
+  }
+
+  /* recentCycling: ↑/↓ cycle the recent searches while the field is empty or still shows the
+     recent search the cycle put there (U-13a). Nothing is cycled when there is no recent search. */
+  function recentCycling(){
+    const list = loadRecents(storage);
+    if (!list.length) return false;
+    return fieldText() === "" || (recentAt >= 0 && list[recentAt] === fieldText());
+  }
+
+  /* recentStep moves the cycle: ↑ to an older recent search, ↓ to a newer one; past the newest
+     the field is empty again. The text is asked at once, as a recent is chosen (U-13a). */
+  function recentStep(dir){
+    const list = loadRecents(storage);
+    recentAt = Math.max(-1, Math.min(recentAt + dir, list.length - 1));
+    const q = recentAt < 0 ? "" : list[recentAt];
+    pin = null;
+    chips = [];
+    const input = root("searchinput");
+    input.value = q;
+    setCaretEnd(input);
+    fieldEdited(q.length, true, { closeAll: true });
   }
 
   /* jumpRow opens a row. via is "key" for Enter (list or preview) and "tap" for a click: only
@@ -1354,6 +1468,7 @@ export function createSearchFeature(deps){
   function jumpRow(i, via){
     const row = flat[i];
     if (!row) return;
+    if (row.kind === "command") return startNew(row.text);
     recordRecent(sent, storage);
     close();
     const t = findTarget(row);
@@ -1375,6 +1490,8 @@ export function createSearchFeature(deps){
      when it is read. A failed read names nothing, and the jump stays where it landed. */
   function handOffFile(target){
     const r = handOff(target);
+    /* an owner address already names the turn (F9): nothing more to read */
+    if (target.owned) return r;
     ownerOf(target).then((owner) => {
       if (owner !== target && typeof d.onOwnerTurn === "function") d.onOwnerTurn(owner);
     });
@@ -1442,6 +1559,8 @@ export function createSearchFeature(deps){
         case "focus": focusZone(); break;
         case "jump": jumpRow(ef.row, "key"); break;
         case "download": downloadRow(ef.row); break;
+        case "copy": copyRow(ef.row); break;
+        case "viewer": viewRow(ef.row); break;
         case "close": close(true); break;
         case "append": {
           const input = root("searchinput");
@@ -1480,7 +1599,14 @@ export function createSearchFeature(deps){
     if (e.key === "Backspace" && fnav.zone === nav.ZONE_FIELD && chips.length && fieldText() === ""){
       e.preventDefault(); restoreChip(chips.length - 1); return;
     }
-    const ev = { key: e.key, isComposing: !!e.isComposing, ctrlKey: !!e.ctrlKey, metaKey: !!e.metaKey, altKey: !!e.altKey };
+    if (e.key === "Enter" && !e.isComposing && command && fnav.zone === nav.ZONE_FIELD && !fnav.chooser){
+      e.preventDefault(); return startNew(command.text);
+    }
+    if ((e.key === "ArrowUp" || e.key === "ArrowDown") && fnav.zone === nav.ZONE_FIELD && !fnav.chooser && recentCycling()){
+      e.preventDefault(); return recentStep(e.key === "ArrowUp" ? 1 : -1);
+    }
+    const ev = { key: e.key, isComposing: !!e.isComposing, ctrlKey: !!e.ctrlKey, metaKey: !!e.metaKey,
+      altKey: !!e.altKey, shiftKey: !!e.shiftKey };
     if (e.key === "Escape") e.stopPropagation();
     dispatch(nav.onKey(fnav, ev), e);
   }
@@ -1492,6 +1618,7 @@ export function createSearchFeature(deps){
 
   function onInput(e){
     pin = null;
+    recentAt = -1;
     const input = root("searchinput");
     fieldEdited(caretOf(input), false, { closeAll: isPaste(e) });
   }
@@ -1517,7 +1644,10 @@ export function createSearchFeature(deps){
     if (x){ toggleTurn(Number(x.dataset.expand)); return; }
     const a = closest(e.target, "[data-action]");
     if (!a) return;
-    if (a.dataset.action === "download") downloadRow(fnav.selected);
+    const act = a.dataset.action;
+    if (act === "download") downloadRow(fnav.selected);
+    else if (act === "copy") copyRow(fnav.selected);
+    else if (act === "window") viewRow(fnav.selected);
     else jumpRow(fnav.selected);
   }
 

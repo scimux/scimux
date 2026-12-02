@@ -503,3 +503,21 @@ test("anchorScrollTop brings a turn above the pane to its middle and never goes 
 test("anchorScrollTop shows the top of a turn taller than the pane", () => {
   assert.equal(anchorScrollTop({ top: 1000, height: 500, view: 400, current: 0 }), 1000);
 });
+
+/* ---------- G10F4 U-13b: modifier actions on Enter (list and preview) ---------- */
+test("G10F4 U-13b: Enter with a modifier acts on the selected row by its kind, in the list and the preview", () => {
+  const rows = [{ kind: "file" }, { kind: "message" }, { kind: "chat" }];
+  const at = (zone, selected, ev) => navModule.onKey({ ...navModule.createNav({ wide: true }), zone, rows, selected }, { key: "Enter", ...ev });
+  const kinds = (r) => r.effects.map((e) => e.type);
+  assert.deepEqual(kinds(at(navModule.ZONE_LIST, 0, { metaKey: true })), ["download"]);
+  assert.deepEqual(kinds(at(navModule.ZONE_LIST, 1, { metaKey: true })), [], "⌘Enter does nothing for a message");
+  assert.deepEqual(kinds(at(navModule.ZONE_LIST, 0, { ctrlKey: true })), ["download"], "Ctrl+Enter is ⌘Enter");
+  assert.deepEqual(kinds(at(navModule.ZONE_LIST, 1, { altKey: true })), ["copy"]);
+  assert.deepEqual(kinds(at(navModule.ZONE_LIST, 2, { altKey: true })), [], "⌥Enter does nothing for a chat");
+  assert.deepEqual(kinds(at(navModule.ZONE_LIST, 1, { shiftKey: true })), ["viewer"]);
+  assert.deepEqual(kinds(at(navModule.ZONE_LIST, 1, {})), ["jump"], "plain Enter still jumps");
+  assert.deepEqual(kinds(at(navModule.ZONE_PREVIEW, 1, { altKey: true })), ["copy"], "the preview takes the same keys");
+  assert.deepEqual(kinds(at(navModule.ZONE_PREVIEW, 0, { metaKey: true })), ["download"]);
+  assert.deepEqual(kinds(at(navModule.ZONE_PREVIEW, 1, {})), ["jump"]);
+  assert.deepEqual(kinds(at(navModule.ZONE_LIST, 0, { metaKey: true, shiftKey: true })), ["download"], "⌘ outranks ⇧");
+});

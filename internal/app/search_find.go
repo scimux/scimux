@@ -53,6 +53,7 @@ type findRowJSON struct {
 	Chat       findChatJSON        `json:"chat"`
 	Address    findindex.Address   `json:"address"`
 	File       *findindex.FileInfo `json:"file,omitempty"`
+	Owner      *findindex.Address  `json:"owner,omitempty"`
 	Time       string              `json:"time"`
 	Activity   string              `json:"activity,omitempty"`
 	Bookmarked bool                `json:"bookmarked"`
@@ -193,7 +194,7 @@ func rowsJSON(rows []findindex.Row, heads map[string]searchSource, act map[strin
 	for _, r := range rows {
 		out = append(out, findRowJSON{Kind: string(r.Kind), ID: r.ID, Field: r.Field, Title: r.Title,
 			Section: r.Section, Excerpt: r.Excerpt, Chat: findChatOf(r.Chat, heads), Address: r.Address,
-			File: r.File, Time: r.Time, Activity: activityOf(r, act), Bookmarked: r.Bookmarked})
+			File: r.File, Owner: r.Owner, Time: r.Time, Activity: activityOf(r, act), Bookmarked: r.Bookmarked})
 	}
 	return out
 }

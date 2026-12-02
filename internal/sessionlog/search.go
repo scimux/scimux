@@ -438,8 +438,10 @@ func CollapseWS(r []rune) string {
 // Owner is the turn that owns a record: its ordinal among the log's visible
 // turns, and its text.
 type Owner struct {
-	Turn int
-	Text string
+	Turn    int
+	Text    string
+	Segment int // the owning turn's segment and record (F9); zero unless At named them
+	Record  int
 }
 
 // OwnerRule is the owner rule of ReadTurnWindow as a state machine, fed one
@@ -453,7 +455,13 @@ type OwnerRule struct {
 	last     Owner // newest visible turn of the current segment, when haveLast
 	haveLast bool
 	waiting  []int // keys waiting for the segment's next visible turn
+	seg, rec int   // the address of the record Step is about to take (see At)
 }
+
+// At names the segment and record of the record the next Step takes, so an owner
+// turn carries its own address (F9). It is not persisted: a caller that needs
+// owner addresses names each record before its Step.
+func (r *OwnerRule) At(seg, rec int) { r.seg, r.rec = seg, rec }
 
 // RuleState is the owner rule's state as a persisted snapshot carries it.
 type RuleState struct {
@@ -493,7 +501,7 @@ func (r *OwnerRule) Step(ev Event, targets []int) (resolved []Resolved, dropped 
 		}
 	}
 	if turn {
-		owner := Owner{Turn: r.turns, Text: ev.Text}
+		owner := Owner{Turn: r.turns, Text: ev.Text, Segment: r.seg, Record: r.rec}
 		for _, k := range r.waiting {
 			resolved = append(resolved, Resolved{Key: k, Owner: owner})
 		}

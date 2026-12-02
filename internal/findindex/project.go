@@ -265,6 +265,7 @@ func (p *projector) record(ev sessionlog.Event) {
 		}
 	}
 
+	fr.rule.At(seg, rec)
 	resolved, dropped := fr.rule.Step(ev, targets)
 	for _, r := range resolved {
 		e := fr.waiting[r.Key]
@@ -272,7 +273,9 @@ func (p *projector) record(ev sessionlog.Event) {
 		if e.Item.Kind == KindBookmark {
 			e.Item.Chat = ref
 		} else {
+			/* only a file waits here besides a bookmark: it takes its owner turn's address (F9) */
 			e.Item.Context = r.Owner.Text
+			e.Item.Owner = &Address{Segment: r.Owner.Segment, Record: r.Owner.Record}
 		}
 		fr.waiting[r.Key] = e
 		p.out = append(p.out, e.Item)

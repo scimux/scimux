@@ -80,6 +80,7 @@ type Row struct {
 	Excerpt    Excerpt
 	Address    Address
 	File       *FileInfo
+	Owner      *Address // files: the owning turn's address (F9)
 	Bookmarked bool
 	Tier       int
 	Role       string // messages: user | assistant
@@ -624,7 +625,7 @@ func rowOf(h hit, bookmarked bool, terms string, opt Options) Row {
 	e := h.e
 	it := e.item
 	r := Row{Kind: it.Kind, ID: it.ID, Chat: it.Chat, Time: it.Time, Title: it.Title, Role: it.Role,
-		Address: it.Address, File: it.File, Bookmarked: bookmarked, Tier: h.tier,
+		Address: it.Address, File: it.File, Owner: it.Owner, Bookmarked: bookmarked, Tier: h.tier,
 		Section: it.Heading}
 	if h.field >= 0 {
 		r.Field = e.fieldName(h.field)

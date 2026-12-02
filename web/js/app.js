@@ -118,7 +118,7 @@ import {
 } from "./harness.js";
 import { createMenuReleaseView } from "./burger-menu.js";
 import { createAssetPreview, bindAssetPreviewLinks, assetDownload } from "./asset-preview.js";
-import { createSearchFeature, buildPendingJump, bookmarkGoneMessage, noteGoneMessage } from "./search.js";
+import { createSearchFeature, buildPendingJump, bookmarkGoneMessage, noteGoneMessage, jumpLanding } from "./search.js";
 import {
   makeReturnContext, returnAfterSelection, chatBackState, returnPillState,
   mapJumpReturnKind,
@@ -1219,22 +1219,25 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, document, win
     onOwnerTurn: o => findOwnerTurn(o),
     assetURL: p => assetURL(p),
     focusJump: (plan, t) => findFocusJump(plan, t),
+    /* U-13b: copy a row's text through the app's clipboard path; U-11: the `new:` command opens
+       the existing New Activity dialog with the text as its first message (nothing starts there) */
+    copyText: s => copyText(s),
+    startNewActivity: t => sheetsFeature.openNewActivity({ prompt: t }),
   }));
-  /* findFocusJump puts the keyboard where a keyboard jump leaves it (U-8): the chat's composer,
-     at the end of its draft, when the chat takes a message; a note's matching section. A tap
+  /* findFocusJump puts the keyboard where a keyboard jump leaves it (U-8, R2): the chat's
+     composer at the end of its draft when it is editable, else the chat title; a note's matching
+     section. The choice is search.js's jumpLanding; the body never takes the keyboard. A tap
      never gets here (search.js decides). */
   function findFocusJump(plan, t){
-    if (plan === "section"){
-      requestAnimationFrame(() => requestAnimationFrame(() => {
-        const sec = [...document.querySelectorAll("#wssections .wssec")].find(x => x.dataset.sec === t.sectionId);
-        if (sec){ sec.setAttribute("tabindex", "-1"); sec.focus({ preventScroll: true }); }
-      }));
-      return;
-    }
-    requestAnimationFrame(() => {
+    requestAnimationFrame(() => requestAnimationFrame(() => {
       const prompt = $("#prompt");
-      if (prompt && prompt.getAttribute("contenteditable") === "true") focusAtEnd(prompt);
-    });
+      const where = jumpLanding(plan, { composerEditable: !!prompt && prompt.getAttribute("contenteditable") === "true" });
+      if (where === "composer") return focusAtEnd(prompt);
+      const sec = where === "section" ? [...document.querySelectorAll("#wssections .wssec")].find(x => x.dataset.sec === t.sectionId) : null;
+      if (sec){ sec.setAttribute("tabindex", "-1"); sec.focus({ preventScroll: true }); return; }
+      const title = $("#chattitle");
+      if (title) title.focus({ preventScroll: true });
+    }));
   }
   /* findOwnerTurn moves a chat opened from a file to the turn that owns the file, once the
      owner is read (F9): the pending jump a message row makes, if the chat is still that one. */

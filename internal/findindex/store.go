@@ -26,7 +26,7 @@ import (
 // never reaches the disk.
 const (
 	snapFormat = 1
-	snapSchema = 1
+	snapSchema = 2 // 2: items carry the owning turn's address (F9)
 	snapName   = "snapshot.json.gz"
 	// FlushEvery bounds how often a dirty index is written (plan D2, G4b2-3): a
 	// write costs about 1.3 s CPU, so an active chat is saved every 5 min. The
