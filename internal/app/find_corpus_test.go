@@ -53,9 +53,11 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 
 	"github.com/scimux/scimux/internal/asset"
 	"github.com/scimux/scimux/internal/findindex"
+	"github.com/scimux/scimux/internal/findquery"
 	"github.com/scimux/scimux/internal/notestore"
 	"github.com/scimux/scimux/internal/sessionlog"
 	"github.com/scimux/scimux/internal/tmuxsession"
@@ -1137,7 +1139,30 @@ func TestFindCorpusProjectionParity(t *testing.T) {
 	findCorpusSkip(t)
 	root := t.TempDir()
 	findCorpusGenerate(t, root, findProfiles["small"])
-	a := newFindCorpusApp(t, root)
+	findProjectionParity(t, root)
+}
+
+// TestFindCorpusProjectionParityOnCorpus runs the same parity against an
+// existing corpus root named by SCIMUX_FIND_BUILD_CORPUS (for example the
+// read-only bulk corpus). The app opens a scratch copy, so the corpus is not
+// written.
+func TestFindCorpusProjectionParityOnCorpus(t *testing.T) {
+	root := os.Getenv(findBuildCorpusEnv)
+	if root == "" {
+		t.Skipf("set %s to an existing corpus root to check the projection parity", findBuildCorpusEnv)
+	}
+	abs, err := filepath.Abs(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	findProjectionParity(t, abs)
+}
+
+// findProjectionParity projects the corpus at root and compares the identity
+// set with its truth.jsonl item for item.
+func findProjectionParity(t *testing.T, root string) {
+	t.Helper()
+	a := newFindCorpusApp(t, findCorpusWorkCopy(t, root))
 	items, err := findindex.Project(findCorpusProjectionInput(a))
 	if err != nil {
 		t.Fatalf("project: %v", err)
@@ -1291,4 +1316,452 @@ func TestFindCorpusProjectionBuildCost(t *testing.T) {
 	if filesBefore != filesAfter || bytesBefore != bytesAfter {
 		t.Errorf("the corpus changed during the measurement: files %d->%d, bytes %d->%d", filesBefore, filesAfter, bytesBefore, bytesAfter)
 	}
+}
+
+// findIndexCorpusEnv names an existing corpus root for the index parity
+// (TestFindCorpusIndexParity) and the speed checkpoint (find_perf_test.go). The
+// app opens a scratch copy, so the corpus is never written.
+const findIndexCorpusEnv = "SCIMUX_FIND_INDEX_CORPUS"
+
+// findIndexNow is the clock the corpus queries are parsed with. Relative time is
+// not used by any class, so the value only has to be fixed.
+var findIndexNow = time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC)
+
+// findOriginUID is the chat the timed queries are asked from: chat-000, the deep
+// chat titled "poller timeout" (live).
+var findOriginUID = fmt.Sprintf("%016x", 0x5c000000)
+
+// findIndexClass is one query class of the G4a checkpoint, asked from the origin
+// chat when origin is set.
+type findIndexClass struct {
+	class, text string
+	origin      bool
+}
+
+// findIndexClasses are the query classes of the checkpoint. The scope class
+// names a title that two chats carry, so it resolves to ambiguous_chat (the
+// duplicate-title rule); the here class is the resolvable scope.
+var findIndexClasses = []findIndexClass{
+	{"rare-body", findRareTerm, true},
+	{"common-3plus", "retry", true},
+	{"two-rune", "re", true},
+	{"title", findTitleTerm, true},
+	{"filename", findFileTerm, true},
+	{"absent", findAbsentTerm, true},
+	{"deep-token", findDeepToken, true},
+	{"deep-token-48mib", findDeep48Token, true},
+	{"type-file", "type:file", true},
+	{"files-browse", "files:", true},
+	{"scope-title-term", `in:"poller timeout" retry`, true},
+	{"scope-here-term", "in:here retry", true},
+	{"from-until-term", "from:2026-10-01 until:2026-11-15 retry", true},
+}
+
+// findIndexQuery parses a class text the way the product does.
+func findIndexQuery(text string, origin bool) findquery.Query {
+	return findquery.Parse(text, findquery.Env{Now: findIndexNow, Loc: time.UTC, HasOrigin: origin})
+}
+
+// findIndexCorpusRoot returns the corpus named by findIndexCorpusEnv, absolute.
+func findIndexCorpusRoot(t *testing.T) string {
+	t.Helper()
+	root := os.Getenv(findIndexCorpusEnv)
+	if root == "" {
+		t.Skipf("set %s to an existing corpus root for the index parity and checkpoint", findIndexCorpusEnv)
+	}
+	abs, err := filepath.Abs(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return abs
+}
+
+// findOracleItem is one searchable unit as the brute force sees it: its truth
+// identity, kind, owning chat uid, note relation uids, its searchable texts and
+// its stamp. A bookmark names the message it marks, for the merge rule.
+type findOracleItem struct {
+	id, kind, chat string
+	rels           []string
+	fields         []string
+	time           string
+	name           string
+	bmSource       string
+}
+
+// findQueryOracle answers a parsed query by brute force over the corpus files. It
+// reads truth.jsonl, the note documents and ui.json, and shares no code with
+// findindex or sessionlog. A file's context is its owner turn, read off the
+// record order: the nearest visible turn before it in its segment, else the
+// next one.
+type findQueryOracle struct {
+	items []findOracleItem
+	chats []findOracleItem
+}
+
+func loadFindQueryOracle(t *testing.T, root string) *findQueryOracle {
+	t.Helper()
+	data := filepath.Join(root, "data")
+	o := &findQueryOracle{}
+	archived := archiveTitles(t, filepath.Join(data, "sessions", "archive"))
+	turnsByChat := map[string][]findTruth{}
+	var files []findTruth
+	f, err := os.Open(filepath.Join(root, "truth.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 0, 64*1024), 1<<20)
+	for sc.Scan() {
+		var tr findTruth
+		if err := json.Unmarshal(sc.Bytes(), &tr); err != nil {
+			t.Fatal(err)
+		}
+		switch tr.Kind {
+		case "message":
+			turnsByChat[tr.Chat] = append(turnsByChat[tr.Chat], tr)
+			o.items = append(o.items, findOracleItem{id: tr.identity(), kind: "message", chat: tr.Chat,
+				fields: []string{tr.Text}, time: tr.Time})
+		case "file":
+			files = append(files, tr)
+		case "chat":
+			// An archived chat's title is what the search catalogue shows: its
+			// meta node, not the generator's title, which no log records.
+			title := tr.Text
+			if a, ok := archived[tr.Chat]; ok {
+				title = a
+			}
+			it := findOracleItem{id: tr.identity(), kind: "chat", chat: tr.Chat, fields: []string{title}, time: tr.Time}
+			o.items = append(o.items, it)
+			o.chats = append(o.chats, it)
+		}
+	}
+	if err := sc.Err(); err != nil {
+		t.Fatal(err)
+	}
+	for _, tr := range files {
+		ctx := findOwnerText(turnsByChat[tr.Chat], tr.Segment, tr.Record)
+		o.items = append(o.items, findOracleItem{id: tr.identity(), kind: "file", chat: tr.Chat,
+			fields: []string{tr.Text, ctx}, time: tr.Time, name: tr.Text})
+	}
+	o.addNotes(t, filepath.Join(data, "notes"))
+	o.addBookmarks(t, filepath.Join(data, "ui.json"), turnsByChat)
+	return o
+}
+
+// archiveTitles maps each archived chat's uid to the title the search catalogue
+// shows for it: the meta node, or the file name without .jsonl for a header-less
+// log (the legacy:<file> identity).
+func archiveTitles(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]string{}
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".jsonl") {
+			continue
+		}
+		f, err := os.Open(filepath.Join(dir, e.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		first, _ := bufio.NewReader(f).ReadBytes('\n')
+		f.Close()
+		var rec struct {
+			T    string `json:"t"`
+			Meta *struct {
+				Node string `json:"node"`
+				UID  string `json:"uid"`
+			} `json:"meta"`
+		}
+		title := strings.TrimSuffix(e.Name(), ".jsonl")
+		if json.Unmarshal(first, &rec) == nil && rec.T == "meta" && rec.Meta != nil {
+			if rec.Meta.Node != "" {
+				title = rec.Meta.Node
+			}
+			out[rec.Meta.UID] = title
+			continue
+		}
+		out["legacy:"+e.Name()] = title
+	}
+	return out
+}
+
+// findOwnerText is the text of the owner turn of the record at (seg, rec): the
+// nearest visible turn before it in its segment, else the next one.
+func findOwnerText(turns []findTruth, seg, rec int) string {
+	var prev, next *findTruth
+	for i := range turns {
+		tr := &turns[i]
+		if tr.Segment != seg {
+			continue
+		}
+		if tr.Record < rec {
+			prev = tr
+		} else if tr.Record > rec && next == nil {
+			next = tr
+		}
+	}
+	switch {
+	case prev != nil:
+		return prev.Text
+	case next != nil:
+		return next.Text
+	}
+	return ""
+}
+
+// addNotes reads the current note documents. Each section is one oracle item
+// under its note's identity, with the note's title and the section's title and
+// body; its relations are the chats its references name.
+func (o *findQueryOracle) addNotes(t *testing.T, dir string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		b, err := os.ReadFile(filepath.Join(dir, e.Name(), "note.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var n notestore.Note
+		if err := json.Unmarshal(b, &n); err != nil {
+			t.Fatal(err)
+		}
+		id := "note|" + n.ID
+		if len(n.Sections) == 0 {
+			o.items = append(o.items, findOracleItem{id: id, kind: "note", fields: []string{n.Title}, time: n.Edited})
+			continue
+		}
+		for _, sec := range n.Sections {
+			var rels []string
+			for _, r := range sec.References {
+				rels = append(rels, r.Source.UID)
+			}
+			o.items = append(o.items, findOracleItem{id: id, kind: "note", rels: rels,
+				fields: []string{n.Title, sec.Title, sec.Body}, time: n.Edited})
+		}
+	}
+}
+
+// addBookmarks reads ui.json. A bookmark belongs to the chat its uid names when
+// its address is a visible turn of that chat; otherwise it has no owner.
+func (o *findQueryOracle) addBookmarks(t *testing.T, path string, turnsByChat map[string][]findTruth) {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ui struct {
+		Bookmarks []struct {
+			T       string `json:"t"`
+			Text    string `json:"text"`
+			UID     string `json:"uid"`
+			Segment int    `json:"segment"`
+			Record  int    `json:"record"`
+		} `json:"bookmarks"`
+	}
+	if err := json.Unmarshal(b, &ui); err != nil {
+		t.Fatal(err)
+	}
+	for _, bm := range ui.Bookmarks {
+		it := findOracleItem{id: "bookmark|" + bm.T, kind: "bookmark", fields: []string{bm.Text}, time: bm.T}
+		for _, tr := range turnsByChat[bm.UID] {
+			if tr.Segment == bm.Segment && tr.Record == bm.Record {
+				it.chat = bm.UID
+				it.bmSource = tr.identity()
+			}
+		}
+		o.items = append(o.items, it)
+	}
+}
+
+// answer returns the status and the sorted identities a query must give. The
+// bookmark merge applies to unscoped answers, as it does in findindex.
+func (o *findQueryOracle) answer(q findquery.Query, origin string, hasOrigin bool) (string, []string) {
+	scope := ""
+	switch q.Scope.Kind {
+	case findquery.ScopeHere:
+		if !hasOrigin {
+			return string(findindex.StatusNoCurrentChat), nil
+		}
+		scope = origin
+	case findquery.ScopeTitle:
+		var uids []string
+		for _, c := range o.chats {
+			if strings.EqualFold(c.fields[0], q.Scope.Title) {
+				uids = append(uids, c.chat)
+			}
+		}
+		switch len(uids) {
+		case 0:
+			return string(findindex.StatusUnknownChat), nil
+		case 1:
+			scope = uids[0]
+		default:
+			return string(findindex.StatusAmbiguousChat), nil
+		}
+	}
+	if q.Terms == "" && scope == "" && len(q.Kinds) == 0 && len(q.Formats) == 0 && !q.From.Set && !q.Until.Set {
+		return string(findindex.StatusEmpty), nil
+	}
+	hit := map[string]bool{}
+	for _, it := range o.items {
+		if o.passes(it, q, scope) && (q.Terms == "" || oracleContains(it.fields, q.Terms)) {
+			hit[it.id] = true
+		}
+	}
+	if scope == "" {
+		for _, it := range o.items {
+			if it.kind == "bookmark" && it.bmSource != "" && hit[it.bmSource] {
+				delete(hit, it.id)
+			}
+		}
+	}
+	return string(findindex.StatusOK), sortedFindKeys(hit)
+}
+
+// passes applies the kind, format, scope and stamp filters to one item.
+func (o *findQueryOracle) passes(it findOracleItem, q findquery.Query, scope string) bool {
+	if len(q.Kinds) > 0 {
+		ok := false
+		for _, k := range q.Kinds {
+			ok = ok || string(k) == it.kind
+		}
+		if !ok {
+			return false
+		}
+	}
+	if len(q.Formats) > 0 {
+		ok := false
+		for _, f := range q.Formats {
+			ok = ok || (it.kind == "file" && oracleFormat(it.name) == f)
+		}
+		if !ok {
+			return false
+		}
+	}
+	if scope != "" {
+		inScope := it.chat == scope
+		if it.kind == "note" {
+			inScope = false
+			for _, r := range it.rels {
+				inScope = inScope || r == scope
+			}
+		}
+		if !inScope {
+			return false
+		}
+	}
+	if q.From.Set || q.Until.Set {
+		at, err := time.Parse(time.RFC3339, it.time)
+		if err != nil {
+			return false
+		}
+		if q.From.Set && at.Before(q.From.Time) {
+			return false
+		}
+		if q.Until.Set && !at.Before(q.Until.Time) {
+			return false
+		}
+	}
+	return true
+}
+
+// oracleContains reports whether any text contains needle, rune for rune and
+// case-insensitively, by the legacy rule.
+func oracleContains(texts []string, needle string) bool {
+	n := []rune(needle)
+	for i, r := range n {
+		n[i] = unicode.ToLower(r)
+	}
+	for _, text := range texts {
+		h := []rune(text)
+		for i, r := range h {
+			h[i] = unicode.ToLower(r)
+		}
+		for i := 0; i+len(n) <= len(h); i++ {
+			if string(h[i:i+len(n)]) == string(n) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// oracleFormat is the file subset of a name, by its extension.
+func oracleFormat(name string) findquery.Format {
+	ext := strings.ToLower(filepath.Ext(name))
+	switch ext {
+	case ".pdf":
+		return findquery.FormatPDF
+	case ".png", ".jpg", ".jpeg", ".gif", ".webp":
+		return findquery.FormatImage
+	case ".md", ".markdown":
+		return findquery.FormatMarkdown
+	case ".csv":
+		return findquery.FormatCSV
+	}
+	return ""
+}
+
+// findIndexIdentities maps index rows onto truth identities, unique and sorted.
+func findIndexIdentities(rows []findindex.Row) []string {
+	set := map[string]bool{}
+	for _, r := range rows {
+		set[findIndexTruthID(r.ID)] = true
+	}
+	return sortedFindKeys(set)
+}
+
+// TestFindCorpusIndexParity checks the in-memory index against the brute-force
+// oracle for every checkpoint class. The full answer (every match, not a page)
+// must hold the oracle's identity set and status. It is the correctness witness
+// for the timed checkpoint.
+func TestFindCorpusIndexParity(t *testing.T) {
+	root := findIndexCorpusRoot(t)
+	oracle := loadFindQueryOracle(t, root)
+	a := newFindCorpusApp(t, findCorpusWorkCopy(t, root))
+	items, err := findindex.Project(findCorpusProjectionInput(a))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ix := findindex.Build(items)
+	for _, c := range findIndexClasses {
+		q := findIndexQuery(c.text, c.origin)
+		res := ix.Search(q, findindex.Options{Origin: chatRefOf(findOriginUID), HasOrigin: c.origin, Full: true})
+		wantStatus, want := oracle.answer(q, findOriginUID, c.origin)
+		got := findIndexIdentities(res.All)
+		t.Logf("class %-17s %-32q status %s (oracle %s) matches %d (oracle %d) total %d",
+			c.class, c.text, res.Status, wantStatus, len(got), len(want), res.Total)
+		if string(res.Status) != wantStatus {
+			t.Errorf("class %s: status %q, oracle %q", c.class, res.Status, wantStatus)
+		}
+		missing := findSetDiff(want, got)
+		extra := findSetDiff(got, want)
+		if len(missing) == 0 && len(extra) == 0 {
+			continue
+		}
+		t.Errorf("class %s (%q): missing %d, extra %d", c.class, c.text, len(missing), len(extra))
+		for i, id := range missing {
+			if i == findReportLimit {
+				break
+			}
+			t.Errorf("  missing %s", id)
+		}
+		for i, id := range extra {
+			if i == findReportLimit {
+				break
+			}
+			t.Errorf("  extra   %s", id)
+		}
+	}
+}
+
+// chatRefOf names the chat of a uid the way the projection does: by its UID.
+func chatRefOf(uid string) findindex.ChatRef {
+	return findindex.ChatRef{UID: uid}
 }
