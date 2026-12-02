@@ -542,7 +542,8 @@ func newLogState(src ChatSource, fr Frontier) *logState {
 func (st *logState) clone() *logState {
 	c := &logState{src: st.src, fr: st.fr, chat: st.chat, segs: append([]*Index(nil), st.segs...),
 		items: append([]Item(nil), st.items...), pos: make(map[string]int, len(st.pos)),
-		owned: make(map[string]Item, len(st.owned)), cuts: append([]int(nil), st.cuts...), open: st.open}
+		owned: make(map[string]Item, len(st.owned)), cuts: append([]int(nil), st.cuts...), open: st.open,
+		last: st.last}
 	maps.Copy(c.pos, st.pos)
 	maps.Copy(c.owned, st.owned)
 	return c
