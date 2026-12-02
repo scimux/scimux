@@ -417,6 +417,17 @@ export function peopleEmojiReplacement(text, caret, trigger){
   return null;
 }
 
+/** Applies the People emoji rule to a textarea's token before the caret; execCommand keeps it undoable. */
+export function applyFieldEmoji(field, trigger, doc){
+  if (!field || field.selectionStart !== field.selectionEnd) return false;
+  const edit = peopleEmojiReplacement(field.value, field.selectionStart, trigger);
+  if (!edit) return false;
+  field.setSelectionRange(edit.start, edit.end);
+  if (doc?.execCommand?.("insertText", false, edit.text)) return true;
+  field.setRangeText(edit.text, edit.start, edit.end, "end");
+  return true;
+}
+
 /** Plain-text map of a contenteditable prompt. Offsets match promptText(). */
 export function peoplePromptMap(root){
   if (!root) return null;

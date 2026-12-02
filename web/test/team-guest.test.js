@@ -575,7 +575,7 @@ test("native reader teardown drops pending data and removes native listeners", a
   const held = deferred();
   const f = nativeViewFixture(async path => path === "/api/team/subscriptions" ? list([base]) : held.promise);
   f.feature.tick(); await f.feature.settled(); f.open();
-  assert.deepEqual([...f.get("msgs").listeners.keys()].sort(), ["click", "input", "keydown", "keyup", "pointerdown", "pointermove", "select"], "the editor adds the input, keyup and select listeners the bubbles delegate to");
+  assert.deepEqual([...f.get("msgs").listeners.keys()].sort(), ["beforeinput", "click", "input", "keydown", "keyup", "pointerdown", "pointermove", "select"], "the editor adds the beforeinput, input, keyup and select listeners the bubbles delegate to");
   assert.equal(f.get("guestmore").listeners.size, 1);
   assert.equal(f.doc.querySelector("#guestremove"), null, "the header button is gone");
   f.feature.destroy();
@@ -6771,7 +6771,14 @@ function editStub(entry, gkey) {
   let html = initial, labelHTML = "";
   const bubble = { focused:0, focus() { this.focused++; }, insertAdjacentHTML() {},
     closest: sel => sel === ".bubble" ? bubble : (sel === "[data-cseq]" || sel === "[data-seq], [data-cseq]") ? turn : null };
-  const field = { value:entry.text, focused:0, focus() { this.focused++; }, setSelectionRange() {},
+  /* A textarea-like field. No caret is reported until a test sets one (the rebuild test relies on that), setSelectionRange
+     really moves it, and setRangeText replaces a span. */
+  const field = { value:entry.text, focused:0, focus() { this.focused++; },
+    setSelectionRange(start, end) { this.selectionStart = start; this.selectionEnd = end; },
+    setRangeText(text, start, end, mode) {
+      this.value = this.value.slice(0, start) + text + this.value.slice(end);
+      if (mode === "end") this.selectionStart = this.selectionEnd = start + text.length;
+    },
     closest: sel => sel === ".message-editor" ? field : null };
   const save = { disabled:false, dataset:{editAct:"save"} };
   const body = { dataset:{}, get innerHTML() { return html; }, set innerHTML(value) { html = value; writes.body.push(value); } };
@@ -6786,7 +6793,7 @@ function editStub(entry, gkey) {
 
 /* The relay model: appended records get the next sequence number. `hold` keeps a POST's record out of the reads
    until `release`, which is how a 200 that is not yet visible to a read is modelled. */
-function editHarness({ owner = false, entries = [editOwn(1)], over = {}, extra = {} } = {}) {
+function editHarness({ owner = false, entries = [editOwn(1)], over = {}, extra = {}, noExec = false } = {}) {
   const model = { entries:[...entries], edits:[], reactions:[], held:[], hold:false, posts:[], failures:[],
     last:Math.max(...entries.map(entry => entry.seq)) };
   model.visible = model.last;
@@ -6821,6 +6828,14 @@ function editHarness({ owner = false, entries = [editOwn(1)], over = {}, extra =
   const f = nativeViewFixture(api, commentsApi, n => Uint8Array.from({length:n}, (_, i) => (++counter + i) & 255), {
     get reactionTurns() { return turns.list; }, reactionsApi, selectedNode:() => node, selectedUID:() => "c",
     panel:{penIcon:"<i>pen</i>"}, bookmarks:() => [], uiMutate() {}, openSendTo() {}, ...extra });
+  /* The browser's undoable insert: it replaces the selection of the field that holds focus (the open editor). */
+  if (!noExec) f.doc.execCommand = (name, _ui, text) => {
+    const field = stubs.map(stub => stub.field).find(candidate => candidate.focused > 0);
+    if (name !== "insertText" || !field) return false;
+    field.value = field.value.slice(0, field.selectionStart) + text + field.value.slice(field.selectionEnd);
+    field.selectionStart = field.selectionEnd = field.selectionStart + text.length;
+    return true;
+  };
   return { f, model, stubs, v, server, owner,
     rebuild: (next = entries) => {
       /* #msgs is rewritten wholesale: the chip markup of the old timeline goes with it. */
@@ -7277,6 +7292,8 @@ editTest("a rebuild with no caret reported restores focus only", async owner => 
   const h = editHarness({owner});
   await editStart(h);
   await editOpen(h);
+  /* Opening the editor places the caret through focusAtEnd; this case reports none, as an editor without one would. */
+  Object.assign(h.stubs[0].field, {selectionStart:undefined, selectionEnd:undefined});
   editType(h, 0, "draft v2");
   const placed = [];
   const next = h.rebuild()[0];
@@ -7535,4 +7552,174 @@ test("a tick after destroy starts no read", async () => {
   f.feature.destroy();
   f.feature.tick(); await f.feature.settled();
   assert.equal(reads, 0);
+});
+
+/* Emoji conversion in the open editor (plan §6 G3). The beforeinput and keydown events are dispatched to the chat's
+   listeners as the browser would, and every case runs against the open view and the owner copy. */
+function editBeforeInputEvent(target, data, mods = {}) {
+  const event = {target, inputType:"insertText", data, isComposing:false, ...mods, prevented:false,
+    preventDefault() { event.prevented = true; }};
+  return event;
+}
+function editBeforeInput(h, event) {
+  const listen = h.f.get("msgs").listeners.get("beforeinput");
+  assert.equal(typeof listen, "function", "the editor listens for beforeinput on the chat");
+  listen(event);
+}
+/* The state the field is in just before the typed key: the value and caret the user has produced, through the input listener. */
+function editSetField(h, value, { start = value.length, end = start } = {}) {
+  const field = h.stubs[0].field;
+  Object.assign(field, { value, selectionStart:start, selectionEnd:end });
+  h.f.get("msgs").listeners.get("input")({target:field});
+}
+const editPostedText = h => JSON.parse(h.model.posts.at(-1).body).text;
+
+editTest("a closing colon after a shortcode converts it in the open editor, and Save follows the converted text", async owner => {
+  const h = editHarness({owner});
+  await editStart(h); await editOpen(h);
+  editSetField(h, "draft v1 :smile");
+  const field = h.stubs[0].field;
+  const event = editBeforeInputEvent(field, ":");
+  editBeforeInput(h, event);
+  assert.equal(field.value, "draft v1 😄");
+  assert.equal(event.prevented, true);
+  assert.equal(h.stubs[0].save.disabled, false);
+  editActClick(h, 0, "save");
+  await h.f.feature.settled();
+  assert.equal(editPostedText(h), "draft v1 😄", "the saved draft is the converted text");
+  h.f.feature.destroy();
+});
+
+editTest("a space after an emoticon converts it and keeps the space", async owner => {
+  const h = editHarness({owner});
+  await editStart(h); await editOpen(h);
+  editSetField(h, "draft v1 :)");
+  const event = editBeforeInputEvent(h.stubs[0].field, " ", {data:" "});
+  editBeforeInput(h, event);
+  assert.equal(h.stubs[0].field.value, "draft v1 😄 ");
+  assert.equal(event.prevented, true);
+  h.f.feature.destroy();
+});
+
+editTest("desktop Enter after a heart emoticon converts it first, so the save sends the converted text", async owner => {
+  const h = editHarness({owner});
+  await editStart(h); await editOpen(h);
+  editSetField(h, "draft v1 <3");
+  const field = h.stubs[0].field;
+  editKeydown(h, editKeyEvent(field, "Enter"));
+  await h.f.feature.settled();
+  assert.equal(h.model.posts.length, 1);
+  assert.equal(editPostedText(h), "draft v1 ❤️");
+  assert.equal(field.value, "draft v1 ❤️");
+  h.f.feature.destroy();
+});
+
+editTest("Shift+Enter after a smile emoticon converts it and does not save", async owner => {
+  const h = editHarness({owner});
+  await editStart(h); await editOpen(h);
+  editSetField(h, "draft v1 :D");
+  const event = editKeyEvent(h.stubs[0].field, "Enter", {shiftKey:true});
+  editKeydown(h, event);
+  await h.f.feature.settled();
+  assert.equal(h.stubs[0].field.value, "draft v1 😁");
+  assert.equal(h.model.posts.length, 0);
+  assert.equal(event.prevented, false, "the newline is left to the browser");
+  h.f.feature.destroy();
+});
+
+editTest("text being composed by an input method is left alone, both beforeinput and a keydown with keyCode 229", async owner => {
+  const h = editHarness({owner});
+  await editStart(h); await editOpen(h);
+  editSetField(h, "draft v1 :smile");
+  const composing = editBeforeInputEvent(h.stubs[0].field, ":", {isComposing:true});
+  editBeforeInput(h, composing);
+  assert.equal(h.stubs[0].field.value, "draft v1 :smile");
+  assert.equal(composing.prevented, false);
+  editSetField(h, "draft v1 <3");
+  const keyEvent = editKeyEvent(h.stubs[0].field, "Enter", {keyCode:229});
+  editKeydown(h, keyEvent);
+  await h.f.feature.settled();
+  assert.equal(h.stubs[0].field.value, "draft v1 <3");
+  assert.equal(keyEvent.prevented, false);
+  assert.equal(h.model.posts.length, 0);
+  h.f.feature.destroy();
+});
+
+editTest("a selected range is not converted, and the default is not prevented", async owner => {
+  const h = editHarness({owner});
+  await editStart(h); await editOpen(h);
+  editSetField(h, "draft v1 :smile", {start:9, end:15});
+  const event = editBeforeInputEvent(h.stubs[0].field, ":");
+  editBeforeInput(h, event);
+  assert.equal(h.stubs[0].field.value, "draft v1 :smile");
+  assert.equal(event.prevented, false);
+  h.f.feature.destroy();
+});
+
+editTest("paste and text that is not a trigger are not converted", async owner => {
+  const h = editHarness({owner});
+  await editStart(h); await editOpen(h);
+  editSetField(h, "draft v1 :smile");
+  for (const mods of [{inputType:"insertFromPaste"}, {inputType:"insertText", data:"a"}]) {
+    const event = editBeforeInputEvent(h.stubs[0].field, mods.data ?? ":", mods);
+    editBeforeInput(h, event);
+    assert.equal(h.stubs[0].field.value, "draft v1 :smile", JSON.stringify(mods));
+    assert.equal(event.prevented, false, JSON.stringify(mods));
+  }
+  h.f.feature.destroy();
+});
+
+editTest("a beforeinput on another field, or with no editor open, is ignored", async owner => {
+  const h = editHarness({owner});
+  await editStart(h); await editOpen(h);
+  const rename = h.f.get("roomrename");
+  rename.value = "draft v1 :smile";
+  const other = editBeforeInputEvent(rename, ":");
+  editBeforeInput(h, other);
+  assert.equal(rename.value, "draft v1 :smile");
+  assert.equal(other.prevented, false);
+  h.f.feature.destroy();
+
+  const closed = editHarness({owner});
+  await editStart(closed);
+  closed.stubs[0].field.value = "draft v1 :smile";
+  const idle = editBeforeInputEvent(closed.stubs[0].field, ":");
+  editBeforeInput(closed, idle);
+  assert.equal(closed.stubs[0].field.value, "draft v1 :smile");
+  assert.equal(idle.prevented, false);
+  closed.f.feature.destroy();
+});
+
+editTest("a literal shortcode saved before the editor opens stays literal, and Save stays disabled", async owner => {
+  const h = editHarness({owner, entries:[editOwn(1, {text:":smile:"})]});
+  await editStart(h); await editOpen(h);
+  assert.equal(h.stubs[0].field.value, ":smile:");
+  assert.equal(h.stubs[0].writes.body.at(-1), editorHTML({text:":smile:", disabled:true}), "Save is rendered disabled");
+  assert.equal(h.model.posts.length, 0);
+  h.f.feature.destroy();
+});
+
+editTest("teardown removes the beforeinput listener together with input", async owner => {
+  const h = editHarness({owner});
+  await editStart(h);
+  assert.equal(typeof h.f.get("msgs").listeners.get("beforeinput"), "function", "the editor listens for beforeinput on the chat");
+  h.f.feature.destroy();
+  assert.equal(h.f.get("msgs").listeners.has("beforeinput"), false);
+  assert.equal(h.f.get("msgs").listeners.has("input"), false);
+  assert.equal(h.f.get("msgs").listeners.size, 0);
+});
+
+editTest("without execCommand, the conversion writes the field directly and the draft and Save still follow", async owner => {
+  const h = editHarness({owner, noExec:true});
+  await editStart(h); await editOpen(h);
+  editSetField(h, "draft v1 :smile");
+  const event = editBeforeInputEvent(h.stubs[0].field, ":");
+  editBeforeInput(h, event);
+  assert.equal(h.stubs[0].field.value, "draft v1 😄");
+  assert.equal(event.prevented, true);
+  assert.equal(h.stubs[0].save.disabled, false);
+  editActClick(h, 0, "save");
+  await h.f.feature.settled();
+  assert.equal(editPostedText(h), "draft v1 😄");
+  h.f.feature.destroy();
 });
