@@ -164,3 +164,13 @@ func TestFindSourcesReadTheSameLogsAsSearch(t *testing.T) {
 		t.Fatalf("search reads %v, want the live and archived logs", catalogue)
 	}
 }
+
+// A runtime composed without an index (a partial test composition) stops nothing.
+func TestFindRuntimeStopsNothingWhenNoIndexWasStarted(t *testing.T) {
+	if err := (&splitRuntime{}).QuiesceForExec(); err != nil {
+		t.Fatal(err)
+	}
+	if err := (&splitRuntime{}).Close(); err != nil {
+		t.Fatal(err)
+	}
+}
