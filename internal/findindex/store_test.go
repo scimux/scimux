@@ -317,7 +317,7 @@ func TestCrashBeforeRenameLeavesThePreviousSnapshotValid(t *testing.T) {
 	rnTick(t, lab.r, rnT0)
 	appendLog(t, lab.livePath(), turnEv("user", minuteAt(9), "crashword halyard"))
 	failRename(t)
-	rnTick(t, lab.r, rnT0.Add(30*time.Second))
+	rnTick(t, lab.r, rnT0.Add(FlushEvery))
 	if lab.r.Persisted() == nil {
 		t.Fatal("the failed write is not reported")
 	}
@@ -331,7 +331,7 @@ func TestCrashBeforeRenameLeavesThePreviousSnapshotValid(t *testing.T) {
 		t.Fatal("memory does not serve the new turn")
 	}
 	renameSnapshot = os.Rename
-	rnTick(t, lab.r, rnT0.Add(60*time.Second))
+	rnTick(t, lab.r, rnT0.Add(2*FlushEvery))
 	if !strings.Contains(snapText(t, lab.dir), "crashword") {
 		t.Fatal("the next successful write did not publish the new turn")
 	}
@@ -733,7 +733,7 @@ func TestSnapshotStepFailuresAreReportedAndNeverDamageTheStore(t *testing.T) {
 				return nil
 			}
 			t.Cleanup(func() { snapFault = prev })
-			rnTick(t, lab.r, rnT0.Add(30*time.Second))
+			rnTick(t, lab.r, rnT0.Add(FlushEvery))
 			if lab.r.Persisted() == nil {
 				t.Fatalf("a failed %s step is not reported", step)
 			}

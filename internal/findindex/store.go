@@ -28,8 +28,10 @@ const (
 	snapFormat = 1
 	snapSchema = 1
 	snapName   = "snapshot.json.gz"
-	// FlushEvery bounds how often a dirty index is written (plan D2).
-	FlushEvery = 30 * time.Second
+	// FlushEvery bounds how often a dirty index is written (plan D2, G4b2-3): a
+	// write costs about 1.3 s CPU, so an active chat is saved every 5 min. The
+	// start-up catch-up covers the gap; removals still flush at once.
+	FlushEvery = 5 * time.Minute
 )
 
 // errNotPrivate refuses a snapshot file that is not an owner-only regular file.
@@ -149,8 +151,8 @@ func encodeSnapshot(states []*logState, marked map[string]bool) []byte {
 	}
 	raw, _ := json.Marshal(doc) // every field is plain data: Marshal cannot fail
 	var buf bytes.Buffer
-	zw := gzip.NewWriter(&buf)
-	_, _ = zw.Write(raw) // a write to a bytes.Buffer cannot fail
+	zw, _ := gzip.NewWriterLevel(&buf, gzip.BestSpeed) // a valid level cannot fail
+	_, _ = zw.Write(raw)                               // a write to a bytes.Buffer cannot fail
 	_ = zw.Close()
 	return buf.Bytes()
 }
