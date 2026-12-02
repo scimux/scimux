@@ -123,9 +123,9 @@ func ScanLogCtx(ctx context.Context, path, query string, opt ScanOptions) ScanRe
 		}
 
 		// This is parsed record `rec`, in segment `seg`.
-		role, text := searchable(ev)
+		role, text := Searchable(ev)
 		if role != "" {
-			if b, m, a, ok := excerpt(text, q, opt.Before, opt.After); ok {
+			if b, m, a, ok := Excerpt(text, q, opt.Before, opt.After); ok {
 				// An asset hit reports the owning turn's time (the turn it belongs
 				// to), never the asset record's own time — that is a private,
 				// unrendered record; anchoring on it would never match a turn.
@@ -315,15 +315,15 @@ func ScanString(text, query string, before, after int) StringMatch {
 	for i, r := range q {
 		q[i] = unicode.ToLower(r)
 	}
-	b, m, a, ok := excerpt(text, q, before, after)
+	b, m, a, ok := Excerpt(text, q, before, after)
 	return StringMatch{Before: b, Match: m, After: a, OK: ok}
 }
 
-// searchable returns the role and text a record contributes to the corpus, or
+// Searchable returns the role and text a record contributes to the corpus, or
 // ("", "") for record types that are counted in the ordinal but never matched
 // (meta, source, tool, usage, mark, stop, error). Asset records contribute their
 // filename only — never SourcePath (a private local path).
-func searchable(ev Event) (role, text string) {
+func Searchable(ev Event) (role, text string) {
 	switch ev.T {
 	case "user", "assistant":
 		if strings.TrimSpace(ev.Text) != "" {
@@ -337,19 +337,19 @@ func searchable(ev Event) (role, text string) {
 	return "", ""
 }
 
-// excerpt finds the first case-insensitive occurrence of the already-lowered
+// Excerpt finds the first case-insensitive occurrence of the already-lowered
 // query in text and returns a bounded rune window around it. Case folding is
 // per-rune on the original rune slice so indices stay 1:1 (ToLower on the whole
 // string can change rune counts, e.g. 'İ'). Match preserves the original casing;
 // context is trimmed to a word boundary when it was cut mid-word and whitespace
 // is collapsed for display. Spans are raw — the caller escapes them.
-func excerpt(text string, qLower []rune, before, after int) (b, m, a string, ok bool) {
+func Excerpt(text string, qLower []rune, before, after int) (b, m, a string, ok bool) {
 	orig := []rune(text)
 	low := make([]rune, len(orig))
 	for i, r := range orig {
 		low[i] = unicode.ToLower(r)
 	}
-	idx := indexRunes(low, qLower)
+	idx := IndexRunes(low, qLower)
 	if idx < 0 {
 		return "", "", "", false
 	}
@@ -371,11 +371,11 @@ func excerpt(text string, qLower []rune, before, after int) (b, m, a string, ok 
 	if as < len(orig) {
 		aRunes = trimTrailingPartialWord(aRunes)
 	}
-	return collapseWS(bRunes), collapseWS(orig[idx:end]), collapseWS(aRunes), true
+	return CollapseWS(bRunes), CollapseWS(orig[idx:end]), CollapseWS(aRunes), true
 }
 
-// indexRunes returns the index of the first occurrence of needle in hay, or -1.
-func indexRunes(hay, needle []rune) int {
+// IndexRunes returns the index of the first occurrence of needle in hay, or -1.
+func IndexRunes(hay, needle []rune) int {
 	if len(needle) == 0 || len(needle) > len(hay) {
 		return -1
 	}
@@ -416,9 +416,9 @@ func trimTrailingPartialWord(r []rune) []rune {
 	return r
 }
 
-// collapseWS collapses runs of whitespace to a single space and trims the ends,
+// CollapseWS collapses runs of whitespace to a single space and trims the ends,
 // so a multi-line excerpt reads as one line.
-func collapseWS(r []rune) string {
+func CollapseWS(r []rune) string {
 	var sb strings.Builder
 	space := false
 	for _, c := range r {
