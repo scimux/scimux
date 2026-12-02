@@ -1,7 +1,11 @@
 package findindex
 
 import (
+	"context"
+	"fmt"
+	"hash/fnv"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -11,15 +15,14 @@ import (
 )
 
 // Options shapes one answer. Origin is the frozen chat of the Find visit when
-// HasOrigin is set. Limit bounds the rows of the flat list, or of the Other
-// chats section; Limit <= 0 returns every row. Full also fills Result.All with
-// every match in rank order, without excerpts (the parity witness reads it).
-// Before and After bound an excerpt's context in runes.
+// HasOrigin is set. Limit is the page size: zero or less means DefaultLimit and
+// more than MaxLimit is MaxLimit. Cursor continues an earlier answer; it names
+// the generation, the section and the position, and must come from the same
+// query and origin. Before and After bound an excerpt's context in runes.
 type Options struct {
 	Origin    ChatRef
 	HasOrigin bool
 	Limit     int
-	Full      bool
 	Before    int
 	After     int
 	Cursor    string
@@ -75,7 +78,8 @@ type Row struct {
 	Tier       int
 }
 
-// Section is one group of the grouped view.
+// Section is one group of the grouped view: its rows, its total and the cursor
+// of its next page ("" when the page is the last).
 type Section struct {
 	Name  string
 	Rows  []Row
@@ -91,51 +95,202 @@ type Candidate struct {
 	Archived bool
 }
 
-// Result is one answer. Total counts every match after filters and the
-// bookmark merge; Rows (flat) or Sections (grouped) hold the page.
+// Result is one page of one answer. Total counts every match after filters and
+// the bookmark merge. Rows (flat) or Sections (grouped) hold the page; Next is
+// the cursor of the next flat page. Gen names the generation that answered.
 type Result struct {
 	Status     Status
 	Candidates []Candidate
 	Total      int
 	Sections   []Section
 	Rows       []Row
-	All        []Row
 	Gen        uint64
 	Partial    bool
 	Next       string
 }
 
 // thisChatShown is how many of This chat's strongest rows the grouped view
-// shows; the rest are counted, not listed.
+// shows first; the rest come by its cursor.
 const thisChatShown = 3
 
-// Search answers q against the snapshot. Nothing in ix changes.
+// cancelEvery is how many entries matching visits between two context checks.
+const cancelEvery = 1024
+
+// Search answers q from this one segment, as generation 0. It is SearchCtx with
+// a background context.
 func (ix *Index) Search(q findquery.Query, opt Options) Result {
-	scope, status, cands := ix.resolveScope(q.Scope, opt)
+	res, _ := ix.SearchCtx(context.Background(), q, opt)
+	return res
+}
+
+// SearchCtx answers q from this one segment. A cancelled context stops the
+// matching and returns its error with no rows.
+func (ix *Index) SearchCtx(ctx context.Context, q findquery.Query, opt Options) (Result, error) {
+	return searchSegments(ctx, 0, false, []*Index{ix}, q, opt)
+}
+
+// pageSize bounds a page: a missing or non-positive size is the default.
+func pageSize(limit int) int {
+	switch {
+	case limit <= 0:
+		return DefaultLimit
+	case limit > MaxLimit:
+		return MaxLimit
+	}
+	return limit
+}
+
+// searchSegments answers q from the segments of one generation. It reads only
+// those segments, so a publish that happens meanwhile does not change it.
+func searchSegments(ctx context.Context, gen uint64, partial bool, segs []*Index, q findquery.Query, opt Options) (Result, error) {
+	res := Result{Gen: gen, Partial: partial}
+	qh := queryHash(q, opt)
+	grouped := opt.HasOrigin && q.Scope.Kind == findquery.ScopeNone
+	var c cursor
+	if opt.Cursor != "" {
+		var ok bool
+		if c, ok = decodeCursor(opt.Cursor); !ok || c.gen != gen || c.qh != qh || grouped != (c.section != "") ||
+			(grouped && c.section != SectionThisChat && c.section != SectionOtherChats) {
+			return Result{Status: StatusBadCursor, Gen: gen, Partial: partial}, nil
+		}
+	}
+	scope, status, cands := resolveScope(segs, q.Scope, opt)
 	if status != StatusOK {
-		return Result{Status: status, Candidates: cands}
+		return Result{Status: status, Candidates: cands, Gen: gen, Partial: partial}, nil
 	}
 	terms := lowerString(q.Terms)
 	if terms == "" && scope == "" && !filtered(q) {
-		return Result{Status: StatusEmpty}
+		return Result{Status: StatusEmpty, Gen: gen, Partial: partial}, nil
 	}
-	hits := ix.matches(terms, q, scope)
-	var merged map[int32]bool
+	hits, err := matches(ctx, segs, terms, q, scope)
+	if err != nil {
+		return Result{}, err
+	}
+	var merged map[*entry]bool
 	if q.Scope.Kind == findquery.ScopeNone {
-		hits, merged = ix.mergeBookmarks(hits)
+		hits, merged = mergeBookmarks(hits)
 	}
-	res := Result{Status: StatusOK, Total: len(hits)}
-	if opt.Full {
-		for _, h := range hits {
-			res.All = append(res.All, ix.row(h, merged[h.i], terms, opt, false))
+	res.Status, res.Total = StatusOK, len(hits)
+	if grouped {
+		res.Sections = groupedPages(hits, merged, terms, opt, gen, qh, c, opt.Cursor != "")
+		return res, nil
+	}
+	start, end := window(len(hits), c.off, pageSize(opt.Limit))
+	res.Rows = rowsOf(hits[start:end], merged, terms, opt, true)
+	if end < len(hits) {
+		res.Next = encodeCursor(gen, "", end, qh)
+	}
+	return res, nil
+}
+
+// window returns the half-open range of a page of size rows from off.
+func window(n, off, size int) (int, int) {
+	start := off
+	if start > n {
+		start = n
+	}
+	end := start + size
+	if end > n {
+		end = n
+	}
+	return start, end
+}
+
+// groupedPages returns the grouped view. Without a cursor it is each section's
+// first page; with one, only the section the cursor names, from its position.
+// An empty section is omitted.
+func groupedPages(hits []hit, merged map[*entry]bool, terms string, opt Options, gen uint64, qh string, c cursor, paged bool) []Section {
+	key := opt.Origin.Key()
+	var this, other []hit
+	for _, h := range hits {
+		if h.e.owner == key || (h.e.item.Kind == KindNote && hasString(h.e.rel, key)) {
+			this = append(this, h)
+		} else {
+			other = append(other, h)
 		}
 	}
-	if opt.HasOrigin && q.Scope.Kind == findquery.ScopeNone {
-		res.Sections = ix.sections(hits, merged, terms, opt)
-		return res
+	var out []Section
+	for _, s := range []struct {
+		name string
+		hits []hit
+	}{{SectionThisChat, this}, {SectionOtherChats, other}} {
+		if paged && s.name != c.section {
+			continue
+		}
+		off := 0
+		if paged {
+			off = c.off
+		}
+		if sec, ok := sectionPage(s.name, s.hits, merged, terms, opt, gen, qh, off); ok {
+			out = append(out, sec)
+		}
 	}
-	res.Rows = ix.page(hits, merged, terms, opt, opt.Limit)
-	return res
+	return out
+}
+
+// sectionPage is one page of a grouped section from position off. The first
+// page of This chat shows thisChatShown rows; every other page shows the size.
+func sectionPage(name string, hits []hit, merged map[*entry]bool, terms string, opt Options, gen uint64, qh string, off int) (Section, bool) {
+	if len(hits) == 0 {
+		return Section{}, false
+	}
+	size := pageSize(opt.Limit)
+	if name == SectionThisChat && off == 0 {
+		size = thisChatShown
+	}
+	start, end := window(len(hits), off, size)
+	sec := Section{Name: name, Total: len(hits), Rows: rowsOf(hits[start:end], merged, terms, opt, true)}
+	if end < len(hits) {
+		sec.Next = encodeCursor(gen, name, end, qh)
+	}
+	return sec, true
+}
+
+// rowsOf presents each hit of a page.
+func rowsOf(hits []hit, merged map[*entry]bool, terms string, opt Options, withExcerpt bool) []Row {
+	rows := make([]Row, 0, len(hits))
+	for _, h := range hits {
+		rows = append(rows, rowOf(h, merged[h.e], terms, opt, withExcerpt))
+	}
+	return rows
+}
+
+// cursor is a decoded page position.
+type cursor struct {
+	gen     uint64
+	section string
+	off     int
+	qh      string
+}
+
+// encodeCursor writes a cursor as "gen.section.offset.queryhash".
+func encodeCursor(gen uint64, section string, off int, qh string) string {
+	return fmt.Sprintf("%d.%s.%d.%s", gen, section, off, qh)
+}
+
+// decodeCursor reads a cursor written by encodeCursor.
+func decodeCursor(s string) (cursor, bool) {
+	parts := strings.Split(s, ".")
+	if len(parts) != 4 {
+		return cursor{}, false
+	}
+	gen, err := strconv.ParseUint(parts[0], 10, 64)
+	if err != nil {
+		return cursor{}, false
+	}
+	off, err := strconv.Atoi(parts[2])
+	if err != nil || off < 0 {
+		return cursor{}, false
+	}
+	return cursor{gen: gen, section: parts[1], off: off, qh: parts[3]}, true
+}
+
+// queryHash binds a cursor to its query, origin and view, so a cursor cannot
+// page a different answer.
+func queryHash(q findquery.Query, opt Options) string {
+	h := fnv.New32a()
+	h.Write([]byte(q.Canonical() + "\x00" + opt.Origin.Key() + strconv.FormatBool(opt.HasOrigin)))
+	return fmt.Sprintf("%08x", h.Sum32())
 }
 
 // filtered reports whether q narrows the items by anything but text and scope.
@@ -145,25 +300,29 @@ func filtered(q findquery.Query) bool {
 
 // resolveScope returns the chat key a scope names (empty when there is none),
 // or the status that stops the answer, with the candidates of an ambiguous title.
-func (ix *Index) resolveScope(sc findquery.Scope, opt Options) (string, Status, []Candidate) {
+func resolveScope(segs []*Index, sc findquery.Scope, opt Options) (string, Status, []Candidate) {
 	switch sc.Kind {
 	case findquery.ScopeHere:
 		if !opt.HasOrigin {
 			return "", StatusNoCurrentChat, nil
 		}
 		key := opt.Origin.Key()
-		if !ix.chatKeys[key] {
-			return "", StatusUnknownChat, nil
+		for _, ix := range segs {
+			if ix.chatKeys[key] {
+				return key, StatusOK, nil
+			}
 		}
-		return key, StatusOK, nil
+		return "", StatusUnknownChat, nil
 	case findquery.ScopeTitle:
 		want := lowerString(sc.Title)
 		var cands []Candidate
-		for i := range ix.entries {
-			e := &ix.entries[i]
-			if e.item.Kind == KindChat && e.fields[0] == want {
-				cands = append(cands, Candidate{Key: e.owner, Title: e.item.Title,
-					Time: e.item.Time, Archived: e.item.Archived})
+		for _, ix := range segs {
+			for i := range ix.entries {
+				e := &ix.entries[i]
+				if e.item.Kind == KindChat && e.fields[0] == want {
+					cands = append(cands, Candidate{Key: e.owner, Title: e.item.Title,
+						Time: e.item.Time, Archived: e.item.Archived})
+				}
 			}
 		}
 		sort.Slice(cands, func(a, b int) bool { return cands[a].Key < cands[b].Key })
@@ -182,38 +341,64 @@ func (ix *Index) resolveScope(sc findquery.Scope, opt Options) (string, Status, 
 // word or prefix in a title or heading, 2 body or context) and the field that
 // matched best, an index into entry.fields (-1 for a browse with no terms).
 type hit struct {
-	i     int32
+	e     *entry
 	tier  int
 	field int
 }
 
-// matches returns the items that pass the filters and contain the lowered
-// terms (every item when terms is empty), in rank order: tier, then recency.
-func (ix *Index) matches(terms string, q findquery.Query, scope string) []hit {
-	list, all := ix.candidates(terms)
+// newer reports whether a sorts before b in recency: stamped items first,
+// newest first, then by ID, so equal stamps keep a stable order.
+func newer(a, b *entry) bool {
+	if a.hasTS != b.hasTS {
+		return a.hasTS
+	}
+	if a.hasTS && !a.ts.Equal(b.ts) {
+		return b.ts.Before(a.ts)
+	}
+	return a.item.ID < b.item.ID
+}
+
+// matches returns the items of every segment that pass the filters and contain
+// the lowered terms (every item when terms is empty), in rank order: tier, then
+// recency. It checks ctx before the first entry and every cancelEvery entries.
+func matches(ctx context.Context, segs []*Index, terms string, q findquery.Query, scope string) ([]hit, error) {
 	var hits []hit
-	visit := func(i int32) {
-		e := &ix.entries[i]
-		if !passes(e, q, scope) {
-			return
+	n := 0
+	visit := func(e *entry) error {
+		if n%cancelEvery == 0 {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 		}
-		h := hit{i: i, tier: 2, field: -1}
+		n++
+		if !passes(e, q, scope) {
+			return nil
+		}
+		h := hit{e: e, tier: 2, field: -1}
 		if terms != "" {
 			f, tier, ok := e.best(terms)
 			if !ok {
-				return
+				return nil
 			}
 			h.field, h.tier = f, tier
 		}
 		hits = append(hits, h)
+		return nil
 	}
-	if all {
-		for i := range ix.entries {
-			visit(int32(i))
+	for _, ix := range segs {
+		list, all := ix.candidates(terms)
+		if all {
+			for i := range ix.entries {
+				if err := visit(&ix.entries[i]); err != nil {
+					return nil, err
+				}
+			}
+			continue
 		}
-	} else {
 		for _, i := range list {
-			visit(i)
+			if err := visit(&ix.entries[i]); err != nil {
+				return nil, err
+			}
 		}
 	}
 	sort.Slice(hits, func(a, b int) bool {
@@ -221,9 +406,9 @@ func (ix *Index) matches(terms string, q findquery.Query, scope string) []hit {
 		if ha.tier != hb.tier {
 			return ha.tier < hb.tier
 		}
-		return ix.entries[ha.i].ord < ix.entries[hb.i].ord
+		return newer(ha.e, hb.e)
 	})
-	return hits
+	return hits, nil
 }
 
 // passes applies the kind, format, scope and time filters.
@@ -358,19 +543,18 @@ type addrKey struct {
 
 // mergeBookmarks drops each bookmark whose source message is also a hit: the
 // pair is one row. merged names the messages that absorbed a bookmark.
-func (ix *Index) mergeBookmarks(hits []hit) ([]hit, map[int32]bool) {
-	msgs := map[addrKey]int32{}
+func mergeBookmarks(hits []hit) ([]hit, map[*entry]bool) {
+	msgs := map[addrKey]*entry{}
 	for _, h := range hits {
-		if e := &ix.entries[h.i]; e.item.Kind == KindMessage {
-			a := e.item.Address
-			msgs[addrKey{e.owner, a.Segment, a.Record}] = h.i
+		if h.e.item.Kind == KindMessage {
+			a := h.e.item.Address
+			msgs[addrKey{h.e.owner, a.Segment, a.Record}] = h.e
 		}
 	}
-	merged := map[int32]bool{}
+	merged := map[*entry]bool{}
 	kept := make([]hit, 0, len(hits))
 	for _, h := range hits {
-		e := &ix.entries[h.i]
-		if a := e.item.Address; e.item.Kind == KindBookmark && a.SourceUID != "" {
+		if a := h.e.item.Address; h.e.item.Kind == KindBookmark && a.SourceUID != "" {
 			if m, ok := msgs[addrKey{a.SourceUID, a.Segment, a.Record}]; ok {
 				merged[m] = true
 				continue
@@ -381,49 +565,10 @@ func (ix *Index) mergeBookmarks(hits []hit) ([]hit, map[int32]bool) {
 	return kept, merged
 }
 
-// sections splits the answer into This chat (the origin's own items, the
-// strongest thisChatShown listed) and Other chats (by rank, up to Limit). An
-// empty section is omitted.
-func (ix *Index) sections(hits []hit, merged map[int32]bool, terms string, opt Options) []Section {
-	key := opt.Origin.Key()
-	var this, other []hit
-	for _, h := range hits {
-		if ix.entries[h.i].owner == key {
-			this = append(this, h)
-		} else {
-			other = append(other, h)
-		}
-	}
-	var out []Section
-	if len(this) > 0 {
-		out = append(out, Section{Name: SectionThisChat, Total: len(this),
-			Rows: ix.page(this, merged, terms, opt, thisChatShown)})
-	}
-	if len(other) > 0 {
-		out = append(out, Section{Name: SectionOtherChats, Total: len(other),
-			Rows: ix.page(other, merged, terms, opt, opt.Limit)})
-	}
-	return out
-}
-
-// page returns the first limit rows of hits (every row when limit <= 0), with
-// their excerpts.
-func (ix *Index) page(hits []hit, merged map[int32]bool, terms string, opt Options, limit int) []Row {
-	n := len(hits)
-	if limit > 0 && limit < n {
-		n = limit
-	}
-	rows := make([]Row, 0, n)
-	for _, h := range hits[:n] {
-		rows = append(rows, ix.row(h, merged[h.i], terms, opt, true))
-	}
-	return rows
-}
-
-// row is the presentation of one hit. The excerpt is the raw text around the
+// rowOf is the presentation of one hit. The excerpt is the raw text around the
 // match in the matched field; it is filled only for page rows.
-func (ix *Index) row(h hit, bookmarked bool, terms string, opt Options, withExcerpt bool) Row {
-	e := &ix.entries[h.i]
+func rowOf(h hit, bookmarked bool, terms string, opt Options, withExcerpt bool) Row {
+	e := h.e
 	it := e.item
 	r := Row{Kind: it.Kind, ID: it.ID, Chat: it.Chat, Time: it.Time, Title: it.Title,
 		Address: it.Address, File: it.File, Archived: it.Archived, Bookmarked: bookmarked, Tier: h.tier}

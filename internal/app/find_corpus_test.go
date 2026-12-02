@@ -37,6 +37,7 @@ package app
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -1732,9 +1733,10 @@ func TestFindCorpusIndexParity(t *testing.T) {
 	ix := findindex.Build(items)
 	for _, c := range findIndexClasses {
 		q := findIndexQuery(c.text, c.origin)
-		res := ix.Search(q, findindex.Options{Origin: chatRefOf(findOriginUID), HasOrigin: c.origin, Full: true})
+		opt := findindex.Options{Origin: chatRefOf(findOriginUID), HasOrigin: c.origin, Limit: findindex.MaxLimit}
+		res := ix.Search(q, opt)
 		wantStatus, want := oracle.answer(q, findOriginUID, c.origin)
-		got := findIndexIdentities(res.All)
+		got := findIndexIdentities(findIndexAllRows(t, ix, q, opt))
 		t.Logf("class %-17s %-32q status %s (oracle %s) matches %d (oracle %d) total %d",
 			c.class, c.text, res.Status, wantStatus, len(got), len(want), res.Total)
 		if string(res.Status) != wantStatus {
@@ -1759,6 +1761,44 @@ func TestFindCorpusIndexParity(t *testing.T) {
 			t.Errorf("  extra   %s", id)
 		}
 	}
+}
+
+// findIndexAllRows is the union of every page of one answer (DECISIONS G1-1):
+// the flat rows, or every section's rows with its continuation followed.
+func findIndexAllRows(t *testing.T, ix *findindex.Index, q findquery.Query, opt findindex.Options) []findindex.Row {
+	t.Helper()
+	page := func(cursor string) findindex.Result {
+		o := opt
+		o.Cursor = cursor
+		res, err := ix.SearchCtx(context.Background(), q, o)
+		if err != nil {
+			t.Fatalf("page %q: %v", cursor, err)
+		}
+		if res.Status == findindex.StatusBadCursor {
+			t.Fatalf("page %q refused as a bad cursor", cursor)
+		}
+		return res
+	}
+	res := page("")
+	var rows []findindex.Row
+	if len(res.Sections) == 0 {
+		rows = append(rows, res.Rows...)
+		for next := res.Next; next != ""; {
+			r := page(next)
+			rows = append(rows, r.Rows...)
+			next = r.Next
+		}
+		return rows
+	}
+	for _, sec := range res.Sections {
+		rows = append(rows, sec.Rows...)
+		for next := sec.Next; next != ""; {
+			r := page(next)
+			rows = append(rows, r.Sections[0].Rows...)
+			next = r.Sections[0].Next
+		}
+	}
+	return rows
 }
 
 // chatRefOf names the chat of a uid the way the projection does: by its UID.

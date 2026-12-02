@@ -88,10 +88,11 @@ func TestFindIndexSpeedCheckpoint(t *testing.T) {
 		}
 		res, _ := run() // warm-up, not a sample
 		// Parity, untimed: the full answer's identities against the oracle.
-		full := ix.Search(findIndexQuery(c.text, c.origin), findindex.Options{Origin: origin,
-			HasOrigin: c.origin, Full: true})
-		wantStatus, want := oracle.answer(findIndexQuery(c.text, c.origin), findOriginUID, c.origin)
-		got := findIndexIdentities(full.All)
+		fq := findIndexQuery(c.text, c.origin)
+		fopt := findindex.Options{Origin: origin, HasOrigin: c.origin, Limit: findindex.MaxLimit}
+		full := ix.Search(fq, fopt)
+		wantStatus, want := oracle.answer(fq, findOriginUID, c.origin)
+		got := findIndexIdentities(findIndexAllRows(t, ix, fq, fopt))
 		if string(full.Status) != wantStatus || strings.Join(got, "\n") != strings.Join(want, "\n") {
 			t.Errorf("class %s: status %q identities %d, oracle %q identities %d", c.class, full.Status,
 				len(got), wantStatus, len(want))

@@ -1,6 +1,7 @@
 package findindex
 
 import (
+	"context"
 	"reflect"
 	"testing"
 
@@ -130,21 +131,22 @@ func TestSearchGroupsThisChatThenOtherChats(t *testing.T) {
 		t.Fatalf("sections %+v, want this chat and other chats", res.Sections)
 	}
 	this, other := res.Sections[0], res.Sections[1]
-	if this.Name != SectionThisChat || this.Total != 4 {
-		t.Errorf("this chat: name %q total %d, want this_chat with 4 matches", this.Name, this.Total)
+	// G4a-4: the note section related to chat A belongs to This chat.
+	if this.Name != SectionThisChat || this.Total != 5 {
+		t.Errorf("this chat: name %q total %d, want this_chat with 5 matches", this.Name, this.Total)
 	}
 	wantThis := []string{"message|aaaaaaaaaaaaaaaa|0|5", "message|aaaaaaaaaaaaaaaa|0|3", "file|aaaaaaaaaaaaaaaa|0|4"}
 	if !reflect.DeepEqual(orderedIDs(this.Rows), wantThis) {
 		t.Errorf("this chat rows %v, want the three strongest %v", orderedIDs(this.Rows), wantThis)
 	}
-	wantOther := []string{"message|bbbbbbbbbbbbbbbb|0|2", "note|20260905T090000-aaaaaaaa|20260905T090100-s1", "message|cccccccccccccccc|0|3"}
-	if other.Name != SectionOtherChats || other.Total != 3 || !reflect.DeepEqual(orderedIDs(other.Rows), wantOther) {
+	wantOther := []string{"message|bbbbbbbbbbbbbbbb|0|2", "message|cccccccccccccccc|0|3"}
+	if other.Name != SectionOtherChats || other.Total != 2 || !reflect.DeepEqual(orderedIDs(other.Rows), wantOther) {
 		t.Errorf("other chats: name %q total %d rows %v, want %v", other.Name, other.Total, orderedIDs(other.Rows), wantOther)
 	}
 
-	limited := ix.Search(findquery.Query{Terms: "retry"}, Options{Origin: chatA, HasOrigin: true, Limit: 2})
-	if got := limited.Sections[1]; len(got.Rows) != 2 || got.Total != 3 {
-		t.Errorf("limit 2: other chats rows %d total %d, want 2 of 3", len(got.Rows), got.Total)
+	limited := ix.Search(findquery.Query{Terms: "retry"}, Options{Origin: chatA, HasOrigin: true, Limit: 1})
+	if got := limited.Sections[1]; len(got.Rows) != 1 || got.Total != 2 || got.Next == "" {
+		t.Errorf("limit 1: other chats rows %d total %d next %q, want 1 of 2 and a cursor", len(got.Rows), got.Total, got.Next)
 	}
 }
 
@@ -170,22 +172,24 @@ func TestSearchPagesAndFullListAreBounded(t *testing.T) {
 	want := []string{"message|aaaaaaaaaaaaaaaa|0|5", "message|aaaaaaaaaaaaaaaa|0|3", "file|aaaaaaaaaaaaaaaa|0|4",
 		"message|aaaaaaaaaaaaaaaa|0|2", "message|bbbbbbbbbbbbbbbb|0|2",
 		"note|20260905T090000-aaaaaaaa|20260905T090100-s1", "message|cccccccccccccccc|0|3"}
+	q := findquery.Query{Terms: "retry"}
 
-	page := ix.Search(findquery.Query{Terms: "retry"}, Options{Limit: 2, Full: true})
-	if page.Total != 7 || len(page.Rows) != 2 {
-		t.Errorf("limit 2: total %d rows %d, want 7 and 2", page.Total, len(page.Rows))
+	page := ix.Search(q, Options{Limit: 2})
+	if page.Total != 7 || len(page.Rows) != 2 || page.Next == "" {
+		t.Errorf("limit 2: total %d rows %d next %q, want 7, 2 and a cursor", page.Total, len(page.Rows), page.Next)
 	}
-	if !reflect.DeepEqual(orderedIDs(page.All), want) {
-		t.Errorf("full list %v, want every match in rank order %v", orderedIDs(page.All), want)
+	if len(page.Rows) > 0 && page.Rows[0].Excerpt.Match != "retry" {
+		t.Errorf("page row %s excerpt = %+v, want the match", page.Rows[0].ID, page.Rows[0].Excerpt)
 	}
-	for _, r := range page.All {
-		if r.Excerpt != (Excerpt{}) {
-			t.Errorf("full list row %s carries an excerpt; only page rows do", r.ID)
-		}
+	all := pageAll(t, func(o Options) (Result, error) {
+		return ix.SearchCtx(context.Background(), q, o)
+	}, Options{Limit: 2})
+	if !reflect.DeepEqual(orderedIDs(all), want) {
+		t.Errorf("every page together %v, want every match in rank order %v", orderedIDs(all), want)
 	}
 
-	unpaged := ix.Search(findquery.Query{Terms: "retry"}, Options{})
-	if len(unpaged.Rows) != 7 || unpaged.Total != 7 {
-		t.Errorf("no limit: rows %d total %d, want 7 and 7", len(unpaged.Rows), unpaged.Total)
+	unpaged := ix.Search(q, Options{})
+	if len(unpaged.Rows) != 7 || unpaged.Total != 7 || unpaged.Next != "" {
+		t.Errorf("no limit: rows %d total %d next %q, want 7, 7 and no cursor", len(unpaged.Rows), unpaged.Total, unpaged.Next)
 	}
 }

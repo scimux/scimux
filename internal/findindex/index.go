@@ -2,7 +2,6 @@ package findindex
 
 import (
 	"path"
-	"sort"
 	"strings"
 	"time"
 	"unicode"
@@ -10,8 +9,9 @@ import (
 	"github.com/scimux/scimux/internal/findquery"
 )
 
-// Index is one immutable snapshot of projected items, built once by Build and
-// only read by Search. Postings map a lowered rune trigram (or bigram, for
+// Index is one immutable segment of projected items, built once by Build and
+// only read by Search. A generation is a set of segments, one per log plus one
+// for notes and bookmarks, so a publish rebuilds only what changed. Postings map a lowered rune trigram (or bigram, for
 // two-rune terms) to the items that contain it, in item order, once per item.
 // A query takes the shortest posting of its terms and verifies each candidate
 // by substring, so no match is missed and no answer is approximate.
@@ -29,7 +29,6 @@ type entry struct {
 	fields [4]string // lowered Title, Heading, Body, Context
 	ts     time.Time
 	hasTS  bool
-	ord    int32 // recency rank: 0 is the newest; ties fall back to the ID
 	owner  string
 	rel    []string
 	format findquery.Format
@@ -49,7 +48,6 @@ func Build(items []Item) *Index {
 			ix.chatKeys[ix.entries[i].owner] = true
 		}
 	}
-	ix.rank()
 	for i := range ix.entries {
 		ix.post(int32(i))
 	}
@@ -73,28 +71,6 @@ func newEntry(it Item) entry {
 		e.format = formatOf(it.Title)
 	}
 	return e
-}
-
-// rank sets each entry's recency rank: stamped items first, newest first, then
-// by ID, so equal stamps keep a stable order.
-func (ix *Index) rank() {
-	order := make([]int32, len(ix.entries))
-	for i := range order {
-		order[i] = int32(i)
-	}
-	sort.Slice(order, func(a, b int) bool {
-		ea, eb := &ix.entries[order[a]], &ix.entries[order[b]]
-		if ea.hasTS != eb.hasTS {
-			return ea.hasTS
-		}
-		if ea.hasTS && !ea.ts.Equal(eb.ts) {
-			return eb.ts.Before(ea.ts)
-		}
-		return ea.item.ID < eb.item.ID
-	})
-	for pos, i := range order {
-		ix.entries[i].ord = int32(pos)
-	}
 }
 
 // post adds item i to the trigram and bigram postings of each of its fields.
