@@ -198,6 +198,23 @@ const EVIDENCE = {
 };
 const KIND_LABEL = { chat: "Chat", message: "Message", note: "Note", bookmark: "Bookmark", file: "File" };
 
+/* bookmarkGoneMessage: the sentence to say when a bookmark that Find lists is no longer
+   among the saved bookmarks, "" while it is or when the row names no source to match
+   (G9, G8-4). Other kinds are never gone by this test. */
+export function bookmarkGoneMessage(t, bookmarks) {
+  if (t.kind !== "bookmark" || !t.sourceUid) return "";
+  const here = (bookmarks || []).some((b) => b.uid === t.sourceUid && b.segment === t.segment && b.record === t.record);
+  if (here) return "";
+  return "This bookmark was removed.";
+}
+
+/* noteGoneMessage: a note whose read answered 404 is removed; any other failure is no
+   verdict, so the open goes on as it did before (G9, G8-4). */
+export function noteGoneMessage(status) {
+  if (status === 404) return "This note was removed.";
+  return "";
+}
+
 /* CLAMP_CHARS: a neighbour turn longer than this is clamped to three lines and offers
    Show more (G9). The matched turn is never clamped. */
 export const CLAMP_CHARS = 200;
@@ -980,7 +997,8 @@ export function createSearchFeature(deps){
 
   /* toggleTurn expands or clamps one neighbour turn of the pane in place (G9). */
   function toggleTurn(i){
-    if (pvOpen.has(i)) pvOpen.delete(i); else pvOpen.add(i);
+    if (pvOpen.has(i)) pvOpen.delete(i);
+    else pvOpen.add(i);
     renderPreview();
   }
 
@@ -1002,7 +1020,8 @@ export function createSearchFeature(deps){
     if (id !== pvShown){ pvShown = id; el.scrollTop = 0; }
     if (!row || !pvWin || pvWin === pvAnchored) return;
     pvAnchored = pvWin;
-    const a = el.querySelector ? el.querySelector(".findpreviewturn.anchor") : null;
+    let a = null;
+    if (el.querySelector) a = el.querySelector(".findpreviewturn.anchor");
     if (a) el.scrollTop = nav.anchorScrollTop({ top: a.offsetTop, height: a.offsetHeight, view: el.clientHeight, current: el.scrollTop });
   }
 

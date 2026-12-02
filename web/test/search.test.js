@@ -2635,3 +2635,63 @@ test("G9 removed target: a removed bookmark's preview names the removal and asks
   assert.match(h.roots.searchpreview.innerHTML, /This bookmark was removed\./);
   assert.equal(h.calls.filter(c => c.url.startsWith("/api/preview")).length, 0, "no turn window is asked for a removed bookmark");
 });
+
+test("G9 removed target: a shell check that answers after the reader moved on is ignored", async () => {
+  const noteRow = { kind: "note", id: "note|n1|sec-1", field: "text", time: "2026-11-01T08:00:00Z",
+    excerpt: { before: "", match: "retry plan", after: "" }, chat: {}, address: { note_id: "note-a", section_id: "sec-1" }, bookmarked: false };
+  const fileRow = { kind: "file", id: "file|aaaa|0|4", field: "filename", time: "2026-11-01T08:05:00Z",
+    excerpt: { before: "", match: "plan.md", after: "" }, chat: { kind: "live", node: "poller-timeout", uid: "aaaaaaaaaaaaaaaa", title: "poller timeout", archived: false },
+    address: { segment: 0, record: 4 }, file: { asset_id: "asset-1", availability: "present" }, bookmarked: false };
+  const answers = [findAnswerFixture({ sections: [{ name: "other_chats", total: 2, more: 0, next: "", rows: [noteRow, fileRow] }], rows: [] })];
+  let answer;
+  const h = findFlow({ answers, wide: true, checkTarget: () => new Promise(r => { answer = r; }) });
+  await typeQuery(h, "retry plan");
+  key(h, "ArrowDown");
+  key(h, "ArrowRight");
+  key(h, "ArrowDown");
+  await settle();
+  assert.match(h.roots.searchpreview.innerHTML, /plan\.md/, "the file row is previewed");
+  answer("This note was removed.");
+  await settle();
+  assert.doesNotMatch(h.roots.searchpreview.innerHTML, /This note was removed\./, "the stale answer writes nothing");
+  assert.match(h.roots.searchpreview.innerHTML, /plan\.md/);
+});
+
+test("G9 preview: a second Show less clamps the neighbour again", async () => {
+  const h = previewFlow();
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  key(h, "ArrowRight");
+  await settle();
+  const toggle = { target: { closest: sel => sel === "[data-expand]" ? { dataset: { expand: "1" } } : null } };
+  h.roots.searchpreview.dispatch("click", toggle);
+  assert.match(h.roots.searchpreview.innerHTML, /aria-expanded="true">Show less</);
+  h.roots.searchpreview.dispatch("click", toggle);
+  assert.match(h.roots.searchpreview.innerHTML, /class="findpreviewturn dim clamp"/);
+  assert.match(h.roots.searchpreview.innerHTML, /aria-expanded="false">Show more</);
+});
+
+test("G9 preview: the pane's markup clamps a long neighbour unless the reader opened it", () => {
+  const row = { kind: "message", id: "message|aaaa|0|2", field: "text", time: "", excerpt: { before: "", match: "retry", after: "" },
+    chat: { node: "poller-timeout", uid: "aaaaaaaaaaaaaaaa", title: "poller timeout" }, address: { segment: 0, record: 2 } };
+  const win = longWindow();
+  const clamped = find.findPreviewHTML(row, { win });
+  assert.match(clamped, /class="findpreviewturn dim clamp"/, "no expanded set: clamped");
+  const opened = find.findPreviewHTML(row, { win, expanded: new Set([1]) });
+  assert.doesNotMatch(opened, /clamp"/, "an opened neighbour is not clamped");
+  assert.match(opened, /aria-expanded="true">Show less</);
+  assert.match(find.findPreviewHTML(row, { win: previewWindow() }), /class="findpreviewturn dim"/, "a short neighbour is not clamped");
+});
+
+test("G9 removed target: the bookmark and note rules say what is gone, and nothing else", () => {
+  const b = { kind: "bookmark", sourceUid: "aaaaaaaaaaaaaaaa", segment: 0, record: 2 };
+  const saved = [{ uid: "aaaaaaaaaaaaaaaa", segment: 0, record: 2 }];
+  assert.equal(find.bookmarkGoneMessage(b, saved), "", "still saved");
+  assert.equal(find.bookmarkGoneMessage(b, []), "This bookmark was removed.", "removed");
+  assert.equal(find.bookmarkGoneMessage(b, null), "This bookmark was removed.", "no bookmark list at all");
+  assert.equal(find.bookmarkGoneMessage({ kind: "bookmark", segment: 0, record: 2 }, []), "", "an unaddressed bookmark has no source to check");
+  assert.equal(find.bookmarkGoneMessage({ kind: "note", sourceUid: "aaaaaaaaaaaaaaaa" }, []), "", "other kinds are not checked here");
+  assert.equal(find.noteGoneMessage(404), "This note was removed.");
+  assert.equal(find.noteGoneMessage(500), "", "a failed read is no verdict");
+  assert.equal(find.noteGoneMessage(undefined), "");
+});

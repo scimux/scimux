@@ -118,7 +118,7 @@ import {
 } from "./harness.js";
 import { createMenuReleaseView } from "./burger-menu.js";
 import { createAssetPreview, bindAssetPreviewLinks, assetDownload } from "./asset-preview.js";
-import { createSearchFeature, buildPendingJump } from "./search.js";
+import { createSearchFeature, buildPendingJump, bookmarkGoneMessage, noteGoneMessage } from "./search.js";
 import {
   makeReturnContext, returnAfterSelection, chatBackState, returnPillState,
   mapJumpReturnKind,
@@ -1234,18 +1234,10 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, document, win
     toast("This chat is unavailable.");
   }
   /* findTargetGone answers "" while a note or a bookmark that Find lists is still
-     there, else the sentence to say (G9, G8-4). It never rejects: a check that cannot
-     tell says nothing and the open goes on as before. */
-  async function findTargetGone(t){
-    if (t.kind === "note"){
-      try { await api("/api/notes/" + encodeURIComponent(t.noteId)); return ""; }
-      catch (err) { return err && err.status === 404 ? "This note was removed." : ""; }
-    }
-    if (t.kind === "bookmark" && t.sourceUid){
-      const here = (getUI().bookmarks || []).some(b => b.uid === t.sourceUid && b.segment === t.segment && b.record === t.record);
-      return here ? "" : "This bookmark was removed.";
-    }
-    return "";
+     there, else the sentence to say (G9, G8-4; the rules are search.js's). */
+  function findTargetGone(t){
+    if (t.kind === "note") return api("/api/notes/" + encodeURIComponent(t.noteId)).then(() => "", err => noteGoneMessage(err && err.status));
+    return bookmarkGoneMessage(t, getUI().bookmarks);
   }
   /* findDownload fetches a present file's bytes through the asset route, as a link. */
   function findDownload(t){
