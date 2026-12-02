@@ -562,3 +562,29 @@ func rnTopUp(t *testing.T, r *Runner, now time.Time, origin string) Report {
 	}
 	return rep
 }
+
+func TestRunnerWithoutItsOptionalSourcesIndexesItsLogs(t *testing.T) {
+	lab := newRnLab(t)
+	r := NewRunner(Sources{Live: func() []ChatSource { return lab.live }})
+	rnTick(t, r, rnT0)
+	if got := r.Status(); got != StatusOK {
+		t.Fatalf("status %q, want %q", got, StatusOK)
+	}
+	if !rnHas(t, r, "retry") {
+		t.Fatal("a runner without notes, bookmarks or an archive does not index its live log")
+	}
+	rnTopUp(t, r, rnT0.Add(time.Second), lab.livePath())
+}
+
+func TestRunnerStartUsesARealTickerAndStops(t *testing.T) {
+	lab := newRnLab(t)
+	lab.r.clock = func() time.Time { return rnT0 }
+	stop := lab.r.Start(context.Background())
+	if !lab.r.Running() || ActiveTickers() != 1 {
+		t.Fatal("a started runner with the real ticker is not running")
+	}
+	stop()
+	if lab.r.Running() || ActiveTickers() != 0 {
+		t.Fatal("a stopped runner with the real ticker is still running")
+	}
+}

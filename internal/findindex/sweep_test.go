@@ -167,3 +167,20 @@ func TestSweepReportsWhichLogsChangedAndWhichWereExamined(t *testing.T) {
 	rnRequireChecked(t, "examined", rep.Checked, in.Chats[0].Path, in.Chats[1].Path)
 	rnRequireChecked(t, "changed", rep.Changed, b)
 }
+
+func TestSweepDefersANewLogBeyondItsBound(t *testing.T) {
+	m := NewMaintainer()
+	in, _, _ := swLogs(t)
+	big := writeLog(t, metaEv("chat-big", uidA+"g"), seamEv(), turnEv("user", minuteAt(2), strings.Repeat("z", TopUpBytes+64<<10)+" newborn"))
+	in.Chats = append(in.Chats, ChatSource{Path: big, Node: "chat-big", Title: "big chat", Created: at0})
+	rep, err := m.Sweep(in, Sweep{Bound: TopUpBytes})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Deferred) != 1 || rep.Deferred[0] != big || len(rep.Skipped) != 0 {
+		t.Fatalf("bounded sweep: deferred %q skipped %q, want only the big new log deferred", rep.Deferred, rep.Skipped)
+	}
+	if swHas(t, m, "newborn") || !swHas(t, m, "retry") {
+		t.Fatal("a deferred new log is in the answer, or the examined logs are not")
+	}
+}
