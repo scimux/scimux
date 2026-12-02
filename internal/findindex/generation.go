@@ -42,7 +42,9 @@ type ChatInfo struct {
 }
 
 // Chats returns the chats of this generation, in input order.
-func (g *Generation) Chats() []ChatInfo { return g.chats }
+func (g *Generation) Chats() []ChatInfo {
+	return g.chats
+}
 
 // chatInfos is the chat table of the given log states.
 func chatInfos(states []*logState) []ChatInfo {

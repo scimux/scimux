@@ -211,7 +211,9 @@ func (r *Runner) Search(ctx context.Context, q findquery.Query, opt Options) (Re
 
 // Chats is the chat table of the published generation: what a query names its
 // chats by, read without the runner's lock, so a request never waits for a pass.
-func (r *Runner) Chats() []ChatInfo { return r.m.Current().Chats() }
+func (r *Runner) Chats() []ChatInfo {
+	return r.m.Current().Chats()
+}
 
 // Status is StatusIndexing until the first generation is published, then StatusOK.
 func (r *Runner) Status() Status {

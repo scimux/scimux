@@ -32,3 +32,21 @@ func TestBrowseThisChatListsEveryOriginRow(t *testing.T) {
 		t.Errorf("other chats browse: %+v, want its 2 rows", other)
 	}
 }
+
+// The chat table of a published generation names each log by its path, its
+// identity and its title; a runner that has published nothing names no chats.
+func TestChatTableNamesEachPublishedLog(t *testing.T) {
+	m := NewMaintainer()
+	in := retryInput(t, 2)
+	if _, err := m.Update(in); err != nil {
+		t.Fatal(err)
+	}
+	chats := m.Current().Chats()
+	if len(chats) != 1 || chats[0].Path != in.Chats[0].Path || chats[0].Title != "poller timeout" ||
+		chats[0].Ref.Node != "poller-timeout" || chats[0].Ref.Archived {
+		t.Errorf("chat table %+v, want the one live chat of the input", chats)
+	}
+	if got := NewRunner(Sources{}).Chats(); len(got) != 0 {
+		t.Errorf("a runner that has published nothing names %+v, want no chats", got)
+	}
+}
