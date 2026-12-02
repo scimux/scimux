@@ -101,6 +101,11 @@ func startSplitRuntime(ctx context.Context, a *app, cmd *Command, executable str
 		return nil, err
 	}
 
+	// The index starts after the listener and ownership are published, and its
+	// first pass runs in the background, so Listen is never delayed by it.
+	r.find = findindex.NewRunner(a.findSources())
+	r.stopFind = r.find.Start(ctx)
+
 	recoverCtx, stopRecover := context.WithCancel(ctx)
 	r.stopRecover = stopRecover
 	go web.Recover(recoverCtx, executable, opts.report)
@@ -127,6 +132,9 @@ func (r *splitRuntime) QuiesceForExec() error {
 	r.closeOnce.Do(func() {
 		if r.stopRecover != nil {
 			r.stopRecover()
+		}
+		if r.stopFind != nil {
+			r.stopFind()
 		}
 		if r.muxer != nil && r.muxer.app != nil {
 			r.muxer.app.prepareWebUpdate = nil
@@ -161,6 +169,9 @@ func (r *splitRuntime) Close() error {
 	r.closeOnce.Do(func() {
 		if r.stopRecover != nil {
 			r.stopRecover()
+		}
+		if r.stopFind != nil {
+			r.stopFind()
 		}
 		if err := r.web.Close(); err != nil {
 			r.closeErr = err

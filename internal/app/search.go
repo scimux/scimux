@@ -84,6 +84,7 @@ type searchSource struct {
 	laneID    string
 	agent     string
 	forkable  bool
+	created   string // creation stamp: the node's CreatedAt, or the archived meta's Created
 }
 
 // searchCatalog enumerates every log the corpus can match this request: the live
@@ -91,9 +92,14 @@ type searchSource struct {
 // in later, in handleSearch. It does not touch nodes.jsonl — dead nodes live as
 // their archived log file, self-described by its meta header.
 func (a *app) searchCatalog() []searchSource {
-	var out []searchSource
+	return append(a.liveCatalog(), a.archivedCatalog()...)
+}
 
+// liveCatalog lists the live nodes held in memory: no disk access.
+func (a *app) liveCatalog() []searchSource {
 	a.mu.Lock()
+	defer a.mu.Unlock()
+	var out []searchSource
 	for _, n := range a.nodes {
 		out = append(out, searchSource{
 			kind:     "live",
@@ -103,18 +109,23 @@ func (a *app) searchCatalog() []searchSource {
 			laneID:   n.LaneID,
 			agent:    n.Agent,
 			forkable: n.Dir != "" && dirExists(n.Dir),
+			created:  n.CreatedAt,
 		})
 	}
-	a.mu.Unlock()
+	return out
+}
 
+// archivedCatalog lists the archived logs on disk, each named by its meta header.
+func (a *app) archivedCatalog() []searchSource {
 	if a.sessionsDir == "" {
-		return out
+		return nil
 	}
 	archiveDir := filepath.Join(a.sessionsDir, "archive")
 	entries, err := os.ReadDir(archiveDir)
 	if err != nil {
-		return out
+		return nil
 	}
+	var out []searchSource
 	for _, e := range entries {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".jsonl") {
 			continue
@@ -122,6 +133,9 @@ func (a *app) searchCatalog() []searchSource {
 		path := filepath.Join(archiveDir, e.Name())
 		meta := readLogMeta(path)
 		src := searchSource{kind: "archived", path: path, legacyRef: e.Name()}
+		if meta != nil {
+			src.created = meta.Created
+		}
 		if meta != nil && meta.UID != "" {
 			src.title = meta.Node
 			src.agent = meta.Agent
@@ -135,9 +149,32 @@ func (a *app) searchCatalog() []searchSource {
 	return out
 }
 
-// findSources is the catalogue the index maintainer reads (stub until the
-// wiring lands).
-func (a *app) findSources() findindex.Sources { return findindex.Sources{} }
+// findSources is the catalogue the index maintainer reads. The live and archived
+// readers are the ones /api/search scans, so the index and the legacy scan name
+// the same logs; the live list is in memory, the archived list is read from disk.
+func (a *app) findSources() findindex.Sources {
+	return findindex.Sources{
+		Notes:    a.notes,
+		UI:       a.uiPath,
+		ReadUI:   a.searchBookmarks,
+		Live:     func() []findindex.ChatSource { return a.findChats(a.liveCatalog()) },
+		Archived: func() []findindex.ChatSource { return a.findChats(a.archivedCatalog()) },
+	}
+}
+
+// findChats converts catalogue sources into the chat sources the index reads.
+func (a *app) findChats(srcs []searchSource) []findindex.ChatSource {
+	out := make([]findindex.ChatSource, 0, len(srcs))
+	for _, s := range srcs {
+		cs := findindex.ChatSource{Path: s.path, Title: s.title, Created: s.created,
+			LegacyRef: s.legacyRef, Archived: s.kind == "archived"}
+		if s.kind == "live" {
+			cs.Node, cs.AssetsRoot = s.id, a.assetsDir
+		}
+		out = append(out, cs)
+	}
+	return out
+}
 
 // readLogMeta returns a log's meta header, or nil for a header-less/unreadable
 // log. It streams only the leading lines — the header is the first record by

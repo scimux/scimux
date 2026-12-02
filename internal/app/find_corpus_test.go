@@ -1103,22 +1103,8 @@ func TestFindCorpusNoteWriterMatchesSave(t *testing.T) {
 // disk, notes from the store, bookmarks from ui.json. Each chat's creation
 // stamp comes from its node record or its archived meta header.
 func findCorpusProjectionInput(a *app) findindex.Input {
-	in := findindex.Input{Notes: a.notes, Bookmarks: a.searchBookmarks()}
-	for _, src := range a.searchCatalog() {
-		cs := findindex.ChatSource{Path: src.path, Title: src.title, LegacyRef: src.legacyRef, Archived: src.kind == "archived"}
-		if src.kind == "live" {
-			cs.Node, cs.AssetsRoot = src.id, a.assetsDir
-			for _, n := range a.nodes {
-				if n.ID == src.id {
-					cs.Created = n.CreatedAt
-				}
-			}
-		} else if m := readLogMeta(src.path); m != nil {
-			cs.Created = m.Created
-		}
-		in.Chats = append(in.Chats, cs)
-	}
-	return in
+	src := a.findSources()
+	return findindex.Input{Notes: src.Notes, Bookmarks: src.ReadUI(), Chats: append(src.Live(), src.Archived()...)}
 }
 
 // findIndexTruthID maps a projected item identity onto the truth identity of

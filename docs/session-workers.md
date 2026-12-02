@@ -178,3 +178,34 @@ muxer reconstructs its projection by polling `State` and does not write the
 worker's `perm/generation.json` from that snapshot. For Claude, the worker's
 fixed two-second supervision lane produces that snapshot. Browser reads return
 the last snapshot and never trigger pane polling or append audit records.
+
+## Find index ownership
+
+The muxer owns the Find index (`internal/findindex`) as derived, in-memory state.
+Workers never read or write it, and it never writes to the data directory:
+until the persisted copy is decided, a restart rebuilds it from the logs, notes
+and `ui.json`. `startSplitRuntime` starts one `findindex.Runner` after the
+public listener and the ownership claim are published. `Start` returns at once
+and the first full pass runs in the background, so `backend.Listen` is never
+delayed. Until that first generation is published, the index reports
+`indexing`.
+
+- **Schedule.** One ticker per runner, every 500 ms. A log is examined on a tick
+  when it belongs to a live node or changed within the last minute; other logs,
+  including archived ones, are examined every 10 s. Every 5 minutes the whole
+  state is verified: every due log's fingerprint windows are re-read, even at
+  the same size, and every note file is re-read. Notes and `ui.json` are
+  stat-gated on every tick and re-read only when their size or time changed; a
+  changed bookmark set makes the next tick examine every log.
+- **Query-time top-up.** `Runner.TopUp` examines the frozen origin chat's log
+  before a query, reading at most 256 KiB of new bytes, and the notes and
+  bookmarks as they are now. Growth beyond that is left to the next tick and
+  marks nothing partial.
+- **Updates.** A self-update and a web update both finish in the muxer's
+  restart path: the new web child is activated, then `QuiesceForExec` runs and
+  the muxer execs. `QuiesceForExec` stops the runner before the exec, and the
+  replacement process starts a new runner that builds from zero. If the exec
+  fails, the same process restarts the runtime after the old runner has
+  stopped, so exactly one schedule runs.
+- **Shutdown.** `Close` stops the runner, which waits for a pass in progress,
+  before the listener and the ownership claim are released.
