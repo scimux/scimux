@@ -442,7 +442,12 @@ Parameters (all optional):
   `node` or `uid`, `title`, `archived`), the `address` (`segment`, `record`;
   `note_id` and `section_id` for notes; `source_uid` and `source_node` for
   bookmarks), `file` (`asset_id`, `version`, `availability`) for files, `time` (the
-  per-kind time), and `bookmarked`.
+  per-kind time), and `bookmarked`. Additive (G7): `title` (the chat's, note's or
+  file's own name; a bare browse of a message shows its text in `excerpt`
+  instead), `section` (a note section's title), and `activity` (a chat row's
+  newest message time, RFC 3339 UTC, when it has one). `excerpt` keeps the
+  spaces that face the match: `before` ends with a space when a word precedes the
+  match, `after` starts with one when a word follows it.
 - `next`: the cursor of the next flat page; a section's own `next` pages it.
   A page is at most 50 rows (default 20).
 
