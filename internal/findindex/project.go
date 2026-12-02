@@ -153,12 +153,8 @@ func ProjectFrom(src ChatSource, from Frontier, marks []Bookmark) (Pass, error) 
 		return Pass{Next: from}, err
 	}
 	defer f.Close()
-	st, err := f.Stat()
-	if err != nil {
+	if _, err := f.Stat(); err != nil {
 		return Pass{Next: from}, err
-	}
-	if from.offset > 0 && st.Size() == from.offset {
-		return Pass{Next: from}, nil
 	}
 	pass, err := passFrom(f, f, src, from, marks)
 	if errors.Is(err, errRestart) {

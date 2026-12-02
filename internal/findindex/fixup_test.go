@@ -118,3 +118,62 @@ func TestLargeTurnsAreChunkedByTheirText(t *testing.T) {
 		}
 	}
 }
+
+// TestRetitledChatIsUpdatedWithoutReadingItsLog: a chat whose title changed,
+// with its log the same size, takes the new title without a read of the log.
+func TestRetitledChatIsUpdatedWithoutReadingItsLog(t *testing.T) {
+	m := NewMaintainer()
+	in := retryInput(t, 2)
+	mustUpdate(t, m, in)
+	opens := countLogOpens(t)
+	in.Chats[0].Title = "poller timeout, renamed"
+	mustUpdate(t, m, in)
+	if *opens != 0 {
+		t.Errorf("a retitled chat opened its log %d times, want none", *opens)
+	}
+	if got := answerIDs(t, m, findquery.Query{Terms: "renamed"}); len(got) != 1 {
+		t.Errorf("the new title answers %v, want the chat", got)
+	}
+	requireSameAnswer(t, m, in, "after a retitle")
+}
+
+// TestNotesStoreEdgesAreNoNotesOrSkipped: a notes directory that does not exist
+// holds no notes, and a note directory without a note file is skipped.
+func TestNotesStoreEdgesAreNoNotesOrSkipped(t *testing.T) {
+	m := NewMaintainer()
+	in := Input{Notes: notestore.New(filepath.Join(t.TempDir(), "absent"))}
+	mustUpdate(t, m, in)
+	if len(m.central) != 0 {
+		t.Errorf("a missing notes directory gave %d items, want none", len(m.central))
+	}
+
+	dir := filepath.Join(t.TempDir(), "notes")
+	if err := os.MkdirAll(filepath.Join(dir, noteC), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeNoteDoc(t, dir, noteDoc(noteA, "retry the lane"))
+	in = Input{Notes: notestore.New(dir)}
+	mustUpdate(t, m, in)
+	if got := answerIDs(t, m, findquery.Query{Terms: "retry"}); len(got) != 1 {
+		t.Errorf("the note beside an empty note directory answers %v, want one", got)
+	}
+	requireSameAnswer(t, m, in, "beside a note directory without a note file")
+}
+
+// TestMaintainerKeepsTheNotesListOrder: the notes come in the order the store
+// lists them, by stored order and then by ID.
+func TestMaintainerKeepsTheNotesListOrder(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "notes")
+	first := noteDoc(noteB, "quiet harbor")
+	first.Order = 1
+	second := noteDoc(noteA, "retry the lane")
+	second.Order = 2
+	writeNoteDoc(t, dir, second)
+	writeNoteDoc(t, dir, first)
+	m := NewMaintainer()
+	in := Input{Notes: notestore.New(dir)}
+	mustUpdate(t, m, in)
+	if len(m.central) < 2 || m.central[0].ID != "note|"+noteB+"|s1" || m.central[1].ID != "note|"+noteA+"|s1" {
+		t.Errorf("the notes come as %v, want the stored order", []string{m.central[0].ID, m.central[1].ID})
+	}
+}
