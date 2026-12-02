@@ -1153,6 +1153,9 @@ function findFlow(overrides = {}){
     if (url.startsWith("/api/preview")){
       return overrides.previewFn ? overrides.previewFn(url, opts) : { ok: true, status: 200, json: async () => previewWindow() };
     }
+    if (url.startsWith("/api/nodes/")){
+      return overrides.assetFn ? overrides.assetFn(url, opts) : { ok: false, status: 404 };
+    }
     requests.push(url);
       const body = answers[Math.min(turn++, answers.length - 1)];
     /* the server's envelope: a find object rides in `find`; a legacy body is as is */
@@ -3205,4 +3208,169 @@ test("G10F3-F5b a host with no text nodes restores its caret after its last chil
   const r = fx.doc.getSelection().getRangeAt(0);
   assert.equal(r.startContainer, fx.prompt, "the host itself holds the caret");
   assert.equal(r.startOffset, 1, "after its only child");
+});
+
+/* ---------- G10F3-F8: the wide file preview ---------- */
+function g10FileRow(extra = {}){
+  return { kind: "file", id: "file|aaaa|0|4", field: "filename", title: "release-plan.md", time: "2026-11-01T08:05:00Z",
+    excerpt: { before: "", match: "", after: "" },
+    chat: { kind: "live", node: "poller-timeout", uid: "aaaaaaaaaaaaaaaa", title: "poller timeout", archived: false },
+    address: { segment: 0, record: 4 }, file: { asset_id: "cccccccccccccccc", version: "dddd", availability: "present" },
+    bookmarked: false, ...extra };
+}
+function g10FileAnswer(row){
+  return findAnswerFixture({ sections: [{ name: "this_chat", total: 1, more: 0, next: "", rows: [row] }] });
+}
+
+test("G10F3-F8 a file preview is headed by its filename and format, with the chat and local time beneath", () => {
+  const html = find.findPreviewHTML(g10FileRow(), { esc });
+  assert.match(html, /<h3 class="findpreviewtitle">release-plan\.md <span class="findpreviewformat">Markdown<\/span><\/h3>/);
+  assert.match(html, new RegExp('<p class="findpreviewmeta"[^>]*>poller timeout · ' + esc(fmtWhen("2026-11-01T08:05:00Z")).replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "<\\/p>"));
+  assert.doesNotMatch(html, /<h3 class="findpreviewtitle">poller timeout<\/h3>/, "the chat title is not the heading");
+});
+
+test("G10F3-F8 an image is shown through the asset route, with no text preview", () => {
+  const html = find.findPreviewHTML(g10FileRow({ title: "photo.png" }), { esc });
+  assert.match(html, /<img class="findthumb" src="\/api\/nodes\/poller-timeout\/assets\/cccccccccccccccc" alt="photo\.png"/);
+  assert.doesNotMatch(html, /findpreviewtext/);
+  assert.match(html, /data-action="download"/, "a present image still offers Download");
+});
+
+test("G10F3-F8 a text file shows its loaded text, bounded and escaped; while it loads it says so", () => {
+  const loading = find.findPreviewHTML(g10FileRow(), { esc, file: null });
+  assert.match(loading, /Loading preview…/);
+  assert.doesNotMatch(loading, /<pre/);
+  const ready = find.findPreviewHTML(g10FileRow(), { esc, file: { status: "ready", text: "# Plan <b>x</b>", truncated: false } });
+  assert.match(ready, /<pre class="findpreviewtext"># Plan &lt;b&gt;x&lt;\/b&gt;<\/pre>/);
+  assert.doesNotMatch(ready, /shortened/);
+  const cut = find.findPreviewHTML(g10FileRow(), { esc, file: { status: "ready", text: "line", truncated: true } });
+  assert.match(cut, /Preview shortened\./);
+});
+
+test("G10F3-F8 a text file whose preview could not be read says so, and Download stays", () => {
+  const html = find.findPreviewHTML(g10FileRow(), { esc, file: { status: "failed" } });
+  assert.match(html, /The preview could not be loaded\./);
+  assert.match(html, /data-action="download"/);
+});
+
+test("G10F3-F8 unavailable bytes are said so truthfully: no image, no text, no Download", () => {
+  const html = find.findPreviewHTML(g10FileRow({ title: "photo.png", file: { asset_id: "cccccccccccccccc", availability: "missing" } }), { esc });
+  assert.match(html, /The file is not available\./);
+  assert.doesNotMatch(html, /<img|findpreviewtext|data-action="download"/);
+  assert.match(html, /<span class="findassetname">photo\.png<\/span>/, "the name is still shown");
+});
+
+test("G10F3-F8 another file type says it has no preview and still offers Download", () => {
+  const html = find.findPreviewHTML(g10FileRow({ title: "archive.zip" }), { esc, file: null });
+  assert.match(html, /No preview for this file type\./);
+  assert.match(html, /data-action="download"/);
+  assert.doesNotMatch(html, /Loading preview/);
+});
+
+test("G10F3-F8 the text of a text file is read in memory from its asset route, first bytes only", async () => {
+  const calls2 = [];
+  const h = findFlow({
+    answers: [g10FileAnswer(g10FileRow())],
+    assetFn: (url, opts) => { calls2.push({ url, opts }); return { ok: true, status: 206, text: async () => "Plan line one\nline two" }; },
+  });
+  await typeQuery(h, "plan");
+  key(h, "ArrowDown");
+  key(h, "ArrowRight");
+  await settle();
+  assert.equal(calls2.length, 1, "one read of the asset");
+  assert.equal(calls2[0].url, "/api/nodes/poller-timeout/assets/cccccccccccccccc");
+  assert.equal(calls2[0].opts.headers.Range, "bytes=0-4095", "only the first bytes are asked for");
+  assert.match(h.roots.searchpreview.innerHTML, /<pre class="findpreviewtext">Plan line one\nline two<\/pre>/);
+});
+
+test("G10F3-F8 a failed read of a text file's bytes says so in the preview", async () => {
+  const h = findFlow({
+    answers: [g10FileAnswer(g10FileRow())],
+    assetFn: () => ({ ok: false, status: 500 }),
+  });
+  await typeQuery(h, "plan");
+  key(h, "ArrowDown");
+  key(h, "ArrowRight");
+  await settle();
+  assert.match(h.roots.searchpreview.innerHTML, /The preview could not be loaded\./);
+});
+
+test("G10F3-F8 Enter in the preview downloads the file and Find stays open", async () => {
+  const h = findFlow({ answers: [g10FileAnswer(g10FileRow())], assetFn: () => ({ ok: true, status: 200, text: async () => "x" }) });
+  await typeQuery(h, "plan");
+  key(h, "ArrowDown");
+  key(h, "ArrowRight");
+  await settle();
+  key(h, "Enter");
+  assert.equal(h.downloads.length, 1);
+  assert.equal(h.downloads[0].assetId, "cccccccccccccccc");
+  assert.equal(h.roots.searchoverlay.hidden, false, "Find stays open");
+  assert.equal(h.roots.searchpanel.dataset.zone, "preview");
+});
+
+test("G10F3-F8 boundPreviewText keeps a bounded number of lines and characters and says when it cut", () => {
+  const many = Array.from({ length: 80 }, (_, i) => "row " + i).join("\n");
+  const byLines = find.boundPreviewText(many);
+  assert.equal(byLines.text.split("\n").length, find.FILE_PREVIEW_LINES);
+  assert.equal(byLines.truncated, true);
+  const long = "x".repeat(find.FILE_PREVIEW_CHARS + 10);
+  const byChars = find.boundPreviewText(long);
+  assert.equal(byChars.text.length, find.FILE_PREVIEW_CHARS);
+  assert.equal(byChars.truncated, true);
+  assert.deepEqual(find.boundPreviewText("short\ntext"), { text: "short\ntext", truncated: false });
+  assert.deepEqual(find.boundPreviewText(null), { text: "", truncated: false });
+});
+
+/* ---------- G10F3-F9: a file's jump lands on its owning turn ---------- */
+test("G10F3-F9 Enter on a file row jumps to the turn that owns the file, the way a message row does", async () => {
+  const h = findFlow({
+    previewFn: () => ({ ok: true, status: 200, json: async () => ({ turns: [
+      { time: "2026-11-01T08:00:00Z" }, { time: "2026-11-01T08:03:00Z", text: "owner" }, { time: "2026-11-01T08:09:00Z" }],
+    anchor: 1 }) }),
+  });
+  await typeQuery(h, "plan");
+  key(h, "ArrowDown");
+  key(h, "ArrowDown");
+  key(h, "Enter");
+  await settle();
+  assert.equal(h.jumps.length, 1);
+  assert.equal(h.jumps[0].kind, "file");
+  assert.equal(h.jumps[0].time, "2026-11-01T08:03:00Z", "the jump names the turn the file belongs to");
+  assert.equal(h.jumps[0].uid, "", "the file's own record is not used as the turn's address");
+});
+
+test("G10F3-F9 the owning turn is asked for at the file's own address, live", async () => {
+  const h = findFlow({ previewFn: () => ({ ok: false, status: 404 }) });
+  await typeQuery(h, "plan");
+  key(h, "ArrowDown");
+  key(h, "ArrowDown");
+  key(h, "Enter");
+  await settle();
+  const asked = h.calls.find((c) => c.url.startsWith("/api/preview"));
+  assert.ok(asked, "the owner is looked up");
+  assert.match(asked.url, /^\/api\/preview\?uid=aaaaaaaaaaaaaaaa&seg=0&rec=4&at=&live=1$/);
+});
+
+test("G10F3-F9 when the owning turn cannot be read, the jump still goes to the chat at the file's time", async () => {
+  const h = findFlow({ previewFn: () => ({ ok: false, status: 404 }) });
+  await typeQuery(h, "plan");
+  key(h, "ArrowDown");
+  key(h, "ArrowDown");
+  key(h, "Enter");
+  await settle();
+  assert.equal(h.jumps.length, 1, "no dead end");
+  assert.equal(h.jumps[0].time, "2026-11-01T08:05:00Z", "the file's own time stands");
+});
+
+test("G10F3-F9 a tap on a file row takes the same owner-turn path as Enter", async () => {
+  const h = findFlow({
+    previewFn: () => ({ ok: true, status: 200, json: async () => ({ turns: [{ time: "2026-11-01T08:02:00Z" }], anchor: 0 }) }),
+  });
+  await typeQuery(h, "plan");
+  const rowEl = el("div", { dataset: { row: "1" } });
+  rowEl.className = "findrow";
+  h.roots.searchfeed.dispatch("click", { target: rowEl });
+  await settle();
+  assert.equal(h.jumps.length, 1);
+  assert.equal(h.jumps[0].time, "2026-11-01T08:02:00Z");
 });
