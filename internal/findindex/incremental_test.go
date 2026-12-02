@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"strings"
 	"testing"
 
@@ -45,16 +46,16 @@ func propertyQueries() []findquery.Query {
 // and page for page, in both flat and grouped views.
 func requireSameAnswer(t *testing.T, m *Maintainer, in Input, label string) {
 	t.Helper()
-	items, err := Project(in)
-	if err != nil {
-		t.Fatalf("%s: Project: %v", label, err)
-	}
-	fresh := Build(items)
+	// The fresh side is a maintainer built from scratch, the same path the
+	// product takes. A bare Index has no chat activity, so it ranks chats
+	// differently from a generation (U-4) and is not a valid oracle here.
+	fresh := NewMaintainer()
+	mustUpdate(t, fresh, in)
 	ctx := context.Background()
 	origin := ChatRef{UID: uidA}
 	for _, q := range propertyQueries() {
 		for _, opt := range []Options{{Limit: MaxLimit}, {Limit: MaxLimit, Origin: origin, HasOrigin: true}} {
-			want := pageAll(t, func(o Options) (Result, error) { return fresh.SearchCtx(ctx, q, o) }, opt)
+			want := pageAll(t, func(o Options) (Result, error) { return fresh.Search(ctx, q, o) }, opt)
 			got := pageAll(t, func(o Options) (Result, error) { return m.Search(ctx, q, o) }, opt)
 			if !reflect.DeepEqual(got, want) {
 				t.Fatalf("%s: query %q origin %v: incremental %d rows %v, fresh %d rows %v",
@@ -398,6 +399,17 @@ func TestUpdateReadsOnlyTheAppendedBytes(t *testing.T) {
 	}
 }
 
+// sortedKeys returns the keys of m in order, so a seeded run picks the same
+// note every time (a map's range order is random).
+func sortedKeys(m map[string]bool) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
 // TestIncrementalUpdatesAnswerLikeAFreshBuild applies a seeded random sequence
 // of appends (whole and torn), note edits and deletions, bookmark adds and
 // removals and an archive move, updating after each step. At every step and at
@@ -454,10 +466,9 @@ func TestIncrementalUpdatesAnswerLikeAFreshBuild(t *testing.T) {
 					Body: words[rng.Intn(len(words))] + " step " + fmt.Sprint(step)}}})
 			noteIDs[id] = true
 		case 5:
-			for id := range noteIDs {
-				_ = notestore.New(notesDir).Delete(id)
-				delete(noteIDs, id)
-				break
+			if ids := sortedKeys(noteIDs); len(ids) > 0 {
+				_ = notestore.New(notesDir).Delete(ids[0])
+				delete(noteIDs, ids[0])
 			}
 		case 6:
 			if l.records > 2 {
