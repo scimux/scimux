@@ -29,6 +29,7 @@ const StatusIndexing Status = "indexing"
 // Sources is what the runner reads. ReadUI runs only when ui.json changed; a
 // nil function reads as empty.
 type Sources struct {
+	DataDir  string // the data directory; "" keeps no persisted snapshot
 	Notes    *notestore.Store
 	UI       string
 	ReadUI   func() []Bookmark
