@@ -3163,3 +3163,46 @@ test("G10F3-F5b guard: with no caret in the composer, no stale offset is put bac
   assert.equal(h.document.activeElement, fx.prompt);
   assert.equal(caretOf(fx.doc, fx.body).at, 0, "the focus default stands: no stale offset is restored");
 });
+
+/* ---------- G10F3-F5b: the helpers' own outcomes (coverage of every branch) ---------- */
+test("G10F3-F5b captureEditableCaret is null with no selection API, no range, or no createRange", async () => {
+  const { captureEditableCaret } = find;
+  const fx = composerFixture("draft");
+  assert.equal(captureEditableCaret(fx.prompt, null), null, "no document");
+  assert.equal(captureEditableCaret(fx.prompt, { getSelection: () => null }), null, "no selection object");
+  assert.equal(captureEditableCaret(fx.prompt, fx.doc), null, "no range in the selection");
+  setCaret(fx.doc, fx.node, 2);
+  assert.deepEqual(captureEditableCaret(fx.prompt, fx.doc), { editable: true, start: 2, end: 2 });
+  const noRange = { getSelection: () => fx.doc.getSelection() };
+  assert.equal(captureEditableCaret(fx.prompt, noRange), null, "a document without createRange keeps no caret");
+});
+
+test("G10F3-F5b captureEditableCaret is null when the selection lies outside the host", () => {
+  const fx = composerFixture("draft");
+  const other = richEl("div");
+  const text = richText("elsewhere");
+  other.appendChild(text);
+  fx.body.appendChild(other);
+  setCaret(fx.doc, text, 3);
+  assert.equal(find.captureEditableCaret(fx.prompt, fx.doc), null, "a caret elsewhere is not the composer's");
+});
+
+test("G10F3-F5b restoreEditableCaret puts the caret at the host end for an offset past its text, and does nothing without a selection API", () => {
+  const { restoreEditableCaret } = find;
+  const fx = composerFixture("abc");
+  restoreEditableCaret(fx.prompt, fx.doc, { start: 99, end: 99 });
+  assert.equal(caretOf(fx.doc, fx.body).at, 3, "clamped to the end of the text");
+  assert.doesNotThrow(() => restoreEditableCaret(fx.prompt, { createRange: fx.doc.createRange }, { start: 1, end: 1 }));
+  assert.doesNotThrow(() => restoreEditableCaret(fx.prompt, { getSelection: () => fx.doc.getSelection() }, { start: 1, end: 1 }));
+});
+
+test("G10F3-F5b a host with no text nodes restores its caret after its last child", () => {
+  const { restoreEditableCaret } = find;
+  const fx = composerFixture("");
+  fx.prompt.childNodes.length = 0;
+  fx.prompt.appendChild(richEl("br"));
+  restoreEditableCaret(fx.prompt, fx.doc, { start: 0, end: 0 });
+  const r = fx.doc.getSelection().getRangeAt(0);
+  assert.equal(r.startContainer, fx.prompt, "the host itself holds the caret");
+  assert.equal(r.startOffset, 1, "after its only child");
+});

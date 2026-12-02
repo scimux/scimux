@@ -503,6 +503,62 @@ export function findPreviewHTML(row, opts = {}) {
   return head + body;
 }
 
+/* captureEditableCaret reads the caret of a contenteditable host (the composer) as text
+   offsets, so it survives the host losing and regaining focus (G10F3-F5b). The offsets
+   count the host's text in document order, as a Range does; null when the selection is
+   not inside the host or there is none. */
+export function captureEditableCaret(host, doc) {
+  const sel = doc && typeof doc.getSelection === "function" ? doc.getSelection() : null;
+  if (!sel || !sel.rangeCount || typeof doc.createRange !== "function") return null;
+  const r = sel.getRangeAt(0);
+  if (!within(host, r.startContainer) || !within(host, r.endContainer)) return null;
+  return { editable: true, start: textOffset(host, r.startContainer, r.startOffset, doc),
+    end: textOffset(host, r.endContainer, r.endOffset, doc) };
+}
+
+/* restoreEditableCaret selects the saved text offsets of a host again; an offset past the
+   host's text lands at its end. */
+export function restoreEditableCaret(host, doc, saved) {
+  const sel = typeof doc.getSelection === "function" ? doc.getSelection() : null;
+  if (!sel || typeof doc.createRange !== "function") return;
+  const a = pointAt(host, saved.start), b = pointAt(host, saved.end);
+  const r = doc.createRange();
+  r.setStart(a.node, a.offset);
+  r.setEnd(b.node, b.offset);
+  sel.removeAllRanges();
+  sel.addRange(r);
+}
+
+function within(host, node) {
+  for (let n = node; n; n = n.parentNode) if (n === host) return true;
+  return false;
+}
+
+function textOffset(host, node, offset, doc) {
+  const r = doc.createRange();
+  r.selectNodeContents(host);
+  r.setEnd(node, offset);
+  return r.toString().length;
+}
+
+/* pointAt is the text node and offset of the at-th character of host's text. */
+function pointAt(host, at) {
+  let left = Math.max(0, at);
+  const walk = (n) => {
+    if (n.nodeType === 3) {
+      if (left <= n.data.length) return { node: n, offset: left };
+      left -= n.data.length;
+      return null;
+    }
+    for (const c of n.childNodes || []) {
+      const p = walk(c);
+      if (p) return p;
+    }
+    return null;
+  };
+  return walk(host) || { node: host, offset: host.childNodes ? host.childNodes.length : 0 };
+}
+
 /* chooserContext: the key whose suggestions the caret is in, and what is typed
    after its colon. A key is recognised only where the grammar would read it. */
 export function chooserContext(q, caret) {
@@ -657,11 +713,20 @@ export function createSearchFeature(deps){
     feed.innerHTML = searchFeedHTML(resp, htmlDeps());
   }
 
-  /* selectionOf is a text field's selection, so the composer keeps its caret through
-     a visit of Find (G10F-F5); null for anything that has no selection. */
+  /* selectionOf is the caret of the element Find was opened from, so the composer keeps
+     its caret through a visit of Find (G10F-F5): a text field's selection, or a
+     contenteditable composer's text offsets (G10F3-F5b); null for anything else. */
   function selectionOf(target){
-    if (!target || typeof target.selectionStart !== "number") return null;
-    return { start: target.selectionStart, end: target.selectionEnd };
+    if (!target) return null;
+    if (typeof target.selectionStart === "number") return { start: target.selectionStart, end: target.selectionEnd };
+    if (target.isContentEditable === true) return captureEditableCaret(target, docOf(target));
+    return null;
+  }
+  function docOf(el){ return el.ownerDocument || doc; }
+  /* restoreSelection puts a caret saved by selectionOf back on the element that was focused. */
+  function restoreSelection(target, sel){
+    if (sel.editable) return restoreEditableCaret(target, docOf(target), sel);
+    if (typeof target.setSelectionRange === "function") target.setSelectionRange(sel.start, sel.end);
   }
 
   function focusInput(){
@@ -766,7 +831,7 @@ export function createSearchFeature(deps){
     searchReturnSel = null;
     if (back && docContains(back) && typeof back.focus === "function"){
       back.focus();
-      if (sel && typeof back.setSelectionRange === "function") back.setSelectionRange(sel.start, sel.end);
+      if (sel) restoreSelection(back, sel);
     } else {
       const btn = root("searchbtn");
       if (btn && typeof btn.focus === "function") btn.focus();
