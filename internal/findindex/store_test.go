@@ -773,3 +773,28 @@ func TestLeftoverTemporaryFromACrashIsRemovedByTheNextWrite(t *testing.T) {
 		t.Fatalf("the leftover temporary survived the write: %v", err)
 	}
 }
+
+// TestAWaitingFileIsPersistedAndAnswersAfterARestart: a file record waiting for
+// its owner turn is not a bookmark, so its log is persisted with it.
+func TestAWaitingFileIsPersistedAndAnswersAfterARestart(t *testing.T) {
+	lab := newRnLab(t)
+	pending := filepath.Join(lab.dir, "sessions", "waiting-file.jsonl")
+	appendLog(t, pending, metaEv("waiting-file", uidC), seamEv(),
+		sessionlog.Event{T: "asset", Time: at1, Asset: &sessionlog.AssetEvent{ID: "f-1", Name: "pending.txt",
+			Storage: "blob", BlobPath: "f-1.bin", SHA256: strings.Repeat("a", 64)}})
+	lab.live = append(lab.live, ChatSource{Path: pending, Node: "waiting-file", Title: "waiting file", Created: at2})
+	rnClose(t, lab.runner(lab.dir))
+	if !strings.Contains(snapText(t, lab.dir), "pending.txt") {
+		t.Fatal("the log with a waiting file is not persisted")
+	}
+	scratch := lab.runner("")
+	rnTick(t, scratch, rnT0)
+	again := lab.runner(lab.dir)
+	rep := rnTick(t, again, rnT0)
+	if rep.BytesRead != 0 {
+		t.Fatalf("restart read %d bytes: the log with a waiting file was not served from the snapshot", rep.BytesRead)
+	}
+	if got, want := rnRows(t, again, "pending"), rnRows(t, scratch, "pending"); len(want) == 0 || !reflect.DeepEqual(got, want) {
+		t.Fatalf("file rows after the restart %+v, scratch %+v", got, want)
+	}
+}
