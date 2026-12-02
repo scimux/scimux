@@ -364,9 +364,10 @@ no longer accessed. Saved conversation history remains available through
 
 Find (plan D5). One request answers two shapes in the same JSON object. The
 `groups` field keeps the pre-find shape for a page that predates Find: full-text
-search across every conversation in the session-log store (live nodes, deleted
-logs and bookmarks), grouped by chat, with each hit's `role` and `(segment,
-record)` ordinal, and `before`/`match`/`after` as the excerpt. The `find` field is
+search across the live conversations (live nodes, including those in the
+Activities Archived tab) and the saved bookmarks, grouped by chat, with each hit's
+`role` and `(segment, record)` ordinal, and `before`/`match`/`after` as the
+excerpt. A deleted chat is in neither shape (U-5). The `find` field is
 new and additive; an old page ignores it and a new page falls back to `groups`
 when `find` is missing. Both are read only from the index's first page, so they
 agree with each other.
@@ -459,7 +460,10 @@ Read safety. Every row comes from an identity the caller can already open. A
 find row never grants access: previews and bytes are read again through
 `GET /api/preview` and `GET /api/nodes/{id}/assets/{assetID}`, which validate
 their own ids. A client that goes away during a query gets no find answer
-(the index is not published to anyone else).
+(the index is not published to anyone else). A note or bookmark removed after an
+answer is not re-checked by `/api/search`: the browser asks `GET /api/notes/{id}`
+(and its saved bookmarks) before it opens or previews the row, and says that the
+target was removed; Find stays open.
 
 Legacy `groups` (temporary, U-1). Once the index is ready, `groups` is regrouped
 from the same first-page rows, with the pre-find kinds (`live | archived |

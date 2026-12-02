@@ -181,31 +181,45 @@ the last snapshot and never trigger pane polling or append audit records.
 
 ## Find index ownership
 
-The muxer owns the Find index (`internal/findindex`) as derived, in-memory state.
-Workers never read or write it, and it never writes to the data directory:
-until the persisted copy is decided, a restart rebuilds it from the logs, notes
-and `ui.json`. `startSplitRuntime` starts one `findindex.Runner` after the
-public listener and the ownership claim are published. `Start` returns at once
-and the first full pass runs in the background, so `backend.Listen` is never
-delayed. Until that first generation is published, the index reports
-`indexing`.
+The muxer owns the Find index (`internal/findindex`). It is derived, disposable
+state, and workers and the web child never read or write it. The only disk state
+is the snapshot under `<data>/index/find-v1/` (storage invariants), which only
+the muxer's runner writes. Deleting that directory costs a rebuild.
+
+`startSplitRuntime` starts one `findindex.Runner` after the public listener and
+the ownership claim are published. `Start` returns at once and the first pass
+runs in the background, so `backend.Listen` is never delayed. The first pass
+loads the snapshot if there is one, verifies it strictly before anything is
+served, and catches up or rebuilds what changed. Until the first generation is
+published, the index reports `indexing`.
 
 - **Schedule.** One ticker per runner, every 500 ms. A log is examined on a tick
-  when it belongs to a live node or changed within the last minute; other logs,
-  including archived ones, are examined every 10 s. Every 5 minutes the whole
-  state is verified: every due log's fingerprint windows are re-read, even at
-  the same size, and every note file is re-read. Notes and `ui.json` are
-  stat-gated on every tick and re-read only when their size or time changed; a
-  changed bookmark set makes the next tick examine every log.
+  when it is a live chat's log (every chat in the catalogue is a live node,
+  including Activities-archived chats), changed within the last minute, never
+  examined, or idle for 10 s. Deleted chats' logs in `sessions/archive/` are not
+  in the catalogue and are never examined. Every 5 minutes the whole state is
+  verified: every log's fingerprint windows are re-read, even at the same size,
+  and every note file is re-read. Notes and `ui.json` are stat-gated on every
+  tick and re-read only when their size or time changed; a changed bookmark set
+  makes the next tick examine every log.
+  *Known gap:* because every catalogue log is a live log, the 10 s idle tier is
+  not reached in practice; each log is examined on every tick. The tier had only
+  archived logs as its source before deleted chats left the catalogue (U-5).
+  Changing this is a scheduling decision, recorded as a follow-up in FINAL.md.
+- **Snapshot writes.** The runner writes its snapshot from the schedule, never on
+  a query path: at most every 5 minutes while the state is dirty (`FlushEvery`),
+  at once when text was removed (deleted text must not outlive its pass), and at
+  shutdown. A failed write of a removing pass removes the previous snapshot.
 - **Query-time top-up.** `Runner.TopUp` examines the frozen origin chat's log
   before a query, reading at most 256 KiB of new bytes, and the notes and
   bookmarks as they are now. Growth beyond that is left to the next tick and
   marks nothing partial.
-- **Updates.** A self-update and a web update both finish in the muxer's
-  restart path: the new web child is activated, then `QuiesceForExec` runs and
-  the muxer execs. `QuiesceForExec` stops the runner before the exec, and the
-  replacement process starts a new runner that builds from zero. If the exec
-  fails, the same process restarts the runtime after the old runner has
-  stopped, so exactly one schedule runs.
-- **Shutdown.** `Close` stops the runner, which waits for a pass in progress,
-  before the listener and the ownership claim are released.
+- **Updates.** A self-update and a web update both finish in the muxer's restart
+  path: the new web child is activated, then `QuiesceForExec` runs and the muxer
+  execs. `QuiesceForExec` stops the runner first, which writes a shutdown
+  snapshot and waits for any pass in progress. The replacement process starts a
+  new runner that loads that snapshot, so no full rebuild is needed. If the exec
+  fails, the same process restarts the runtime after the old runner has stopped,
+  so exactly one schedule runs.
+- **Shutdown.** `Close` stops the runner the same way (shutdown snapshot, then
+  flush), before the listener and the ownership claim are released.

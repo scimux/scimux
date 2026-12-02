@@ -232,7 +232,8 @@ Claude lifecycle changes also require `docs/invariants/claude-hooks.md`.
   bookmark text, note text or archive versions; notes and bookmarks are read
   again at each start, and a log whose bookmark still waits for an owner is
   built again rather than saved. Nothing outside `index/find-v1/` is written
-  for the index. Older binaries never read that directory, and a format or
+  for the index (the storage budget's `.storage.lock` is created as it always
+  was). Older binaries never read that directory, and a format or
   schema they do not know is ignored and rebuilt. Deleting the directory costs
   only a rebuild. A removed log or a rebuilt one writes the snapshot at once,
   and a failed write of that pass removes the previous snapshot, so deleted
