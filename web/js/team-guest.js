@@ -11,7 +11,7 @@ import { SHARED_CHAT_REMOVE_MESSAGE, roomActions, roomUsage, roomUsageText, vali
 export { SHARED_CHAT_REMOVE_MESSAGE } from "./team-room.js";
 import { REACTIONS, reactionEligible, reactionControlHTML, reactionChipsHTML, replayReactionEvents, acceptedReactionEvents, projectReactionIntent, reactionParticipants, createReactionInteraction } from "./reactions.js";
 import { currentEdits, settledEditKeys, projectEditIntent, editedLabelHTML, editEligible, editorHTML, editActionHTML, saveState, newEditKey, definiteEditRefusal, editRefusalText } from "./message-edits.js";
-import { shouldSendOnEnter } from "./composer.js";
+import { shouldSendOnEnter, applyFieldEmoji } from "./composer.js";
 import { focusAtEnd } from "./caret.js";
 
 const LIST = "/api/team/subscriptions";
@@ -522,6 +522,8 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
       cancelEditor();
       return true;
     }
+    /* Enter converts the token first, so the save that follows sends the converted text. The newline of Shift+Enter comes after it. */
+    if (event.key === "Enter") convertEditorEmoji(event.target, "Enter");
     if (shouldSendOnEnter({key:event.key, shiftKey:event.shiftKey, altKey:event.altKey, metaKey:event.metaKey, ctrlKey:event.ctrlKey, isPhoneTouch:isPhoneTouch()})) {
       event.preventDefault();
       saveEditor();
@@ -545,6 +547,18 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
     if (!trackField(event.target)) return;
     const state = saveState(editor.original, editor.draft, editor.reason, editor.files);
     editor.turn.querySelector('[data-edit-act="save"]').disabled = state.disabled;
+  }
+  /* Converts the emoji token before the caret of the open field, as the People composer does. Only the field itself counts. */
+  function convertEditorEmoji(target, trigger) {
+    const field = editor?.turn.querySelector("[data-edit-field]");
+    if (!field || target !== field || !applyFieldEmoji(field, trigger, doc)) return false;
+    editInput({target:field});
+    return true;
+  }
+  /* A closing colon or a space converts before the character lands, so the field never holds the typed trigger. */
+  function editBeforeInput(event) {
+    if (event.inputType !== "insertText" || event.isComposing || (event.data !== ":" && event.data !== " ")) return;
+    if (convertEditorEmoji(event.target, event.data)) event.preventDefault();
   }
   /* The draft and caret of the open field, kept as the reader types or moves, so a rebuild can put them back. */
   function trackField(target) {
@@ -1687,6 +1701,7 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
     $("guestmore").addEventListener("click", more);
     removeBubbleListeners = bubbleController.listen($("msgs"), {click:sharedClick, keydown:panelKeydown});
     $("msgs").addEventListener("input", editInput);
+    $("msgs").addEventListener("beforeinput", editBeforeInput);
     for (const type of ["keyup", "select"]) $("msgs").addEventListener(type, editCaret);
     const messages = $("msgs");
     const reactionClick = event => reactionUI.handle(event);
@@ -1730,6 +1745,7 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
       removeBubbleListeners();
       removeBubbleListeners = null;
       $("msgs").removeEventListener("input", editInput);
+      $("msgs").removeEventListener("beforeinput", editBeforeInput);
       for (const type of ["keyup", "select"]) $("msgs").removeEventListener(type, editCaret);
       removeReactionListeners?.();
       removeReactionListeners = null;

@@ -575,7 +575,7 @@ test("native reader teardown drops pending data and removes native listeners", a
   const held = deferred();
   const f = nativeViewFixture(async path => path === "/api/team/subscriptions" ? list([base]) : held.promise);
   f.feature.tick(); await f.feature.settled(); f.open();
-  assert.deepEqual([...f.get("msgs").listeners.keys()].sort(), ["click", "input", "keydown", "keyup", "pointerdown", "pointermove", "select"], "the editor adds the input, keyup and select listeners the bubbles delegate to");
+  assert.deepEqual([...f.get("msgs").listeners.keys()].sort(), ["beforeinput", "click", "input", "keydown", "keyup", "pointerdown", "pointermove", "select"], "the editor adds the beforeinput, input, keyup and select listeners the bubbles delegate to");
   assert.equal(f.get("guestmore").listeners.size, 1);
   assert.equal(f.doc.querySelector("#guestremove"), null, "the header button is gone");
   f.feature.destroy();
