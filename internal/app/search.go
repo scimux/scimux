@@ -75,22 +75,19 @@ type searchResponseJSON struct {
 	Find    *findAnswerJSON   `json:"find,omitempty"`
 }
 
-// searchSource is one log to scan plus the group header it produces. It is
-// assembled per request from three places (the searchCatalog): live nodes from
-// memory, archived logs from their on-disk meta header, and — separately — bookmarks
-// from ui.json.
+// searchSource is one live log to scan plus the group header it produces. It is
+// assembled per request by searchCatalog from the live nodes held in memory;
+// bookmarks come from ui.json (handleSearch). A deleted chat's log is never a source
+// (U-5), so there is no archived kind.
 type searchSource struct {
-	kind      string // "live" | "archived"
-	id        string // live node id ("" for archived)
-	path      string
-	legacyRef string // archived-only: path relative to sessions/archive, the "legacy:" uid for a header-less log (never the absolute path — that would leak the local data dir)
-	title     string
-	laneID    string
-	agent     string
-	forkable  bool
-	created   string // creation stamp: the node's CreatedAt, or the archived meta's Created
-	uid       string // archived: the chat's identity, the meta UID or "legacy:<name>"
-	archived  bool   // live: the Activities Archived tab holds the chat (U-5)
+	id       string // live node id
+	path     string
+	title    string
+	laneID   string
+	agent    string
+	forkable bool
+	created  string // creation stamp: the node's CreatedAt
+	archived bool   // the Activities Archived tab holds the chat (U-5)
 }
 
 // searchCatalog enumerates every log the corpus can match this request: the live
@@ -137,7 +134,6 @@ func (a *app) liveCatalog() []searchSource {
 	var out []searchSource
 	for _, n := range a.nodes {
 		out = append(out, searchSource{
-			kind:     "live",
 			id:       n.ID,
 			path:     a.sessionLogPath(n.ID),
 			title:    n.Title,
@@ -289,9 +285,7 @@ func (a *app) searchScan(ctx context.Context, q string) searchResponseJSON {
 
 	catalog := a.searchCatalog()
 	for _, src := range catalog {
-		if src.kind == "live" {
-			liveSrc[src.id] = src
-		}
+		liveSrc[src.id] = src
 	}
 	filesScanned, totalHits := 0, 0
 	for _, src := range catalog {
@@ -327,26 +321,14 @@ func (a *app) searchScan(ctx context.Context, q string) searchResponseJSON {
 			partial = true
 		}
 		totalHits += len(res.Hits)
-		key, uid := src.id, res.UID
-		if src.kind == "archived" {
-			if uid == "" {
-				uid = "legacy:" + src.legacyRef
-			}
-			key = uid
-		}
-		// Forkability: a live group forks the in-memory node (src.forkable is the
+		// Forkability: a group forks the in-memory node (src.forkable is the
 		// authoritative dir-exists affordance), so it must NOT be gated on the log's
 		// on-disk UID — a header-less/UID-less log would otherwise report the same
-		// live node non-forkable here yet forkable via a folded bookmark (below). The
-		// UID gate is meaningful only for archived groups, which fork from the log.
-		forkable := src.forkable
-		if src.kind == "archived" {
-			forkable = forkable && uid != "" && !strings.HasPrefix(uid, "legacy:")
-		}
+		// live node non-forkable here yet forkable via a folded bookmark (below).
 		g := &searchGroupJSON{
-			Kind: src.kind, ID: src.id, UID: uid,
+			Kind: "live", ID: src.id, UID: res.UID,
 			Title: src.title, LaneID: src.laneID, Agent: src.agent,
-			Forkable: forkable, archived: src.archived,
+			Forkable: src.forkable, archived: src.archived,
 		}
 		for _, h := range res.Hits {
 			g.Hits = append(g.Hits, searchHitJSON{
@@ -355,7 +337,7 @@ func (a *app) searchScan(ctx context.Context, q string) searchResponseJSON {
 			})
 			order(g, parseSearchTime(h.Time))
 		}
-		groups[key] = g
+		groups[src.id] = g
 	}
 
 	// Bookmarks: fold into the owning live chat when it matched or exists; otherwise

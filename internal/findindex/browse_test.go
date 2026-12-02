@@ -43,7 +43,7 @@ func TestChatTableNamesEachPublishedLog(t *testing.T) {
 	}
 	chats := m.Current().Chats()
 	if len(chats) != 1 || chats[0].Path != in.Chats[0].Path || chats[0].Title != "poller timeout" ||
-		chats[0].Ref.Node != "poller-timeout" || chats[0].Ref.Archived {
+		chats[0].Ref.Node != "poller-timeout" {
 		t.Errorf("chat table %+v, want the one live chat of the input", chats)
 	}
 	if got := NewRunner(Sources{}).Chats(); len(got) != 0 {

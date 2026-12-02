@@ -23,33 +23,25 @@ const (
 type Availability string
 
 const (
-	AvailPresent  Availability = "present"
-	AvailMissing  Availability = "missing"
-	AvailArchived Availability = "archived"
+	AvailPresent Availability = "present"
+	AvailMissing Availability = "missing"
 )
 
-// ChatRef names a chat. UID is the log's meta identity; it is "legacy:<ref>"
-// for an archived header-less log, and empty for a live header-less log, which
-// is identified by Node. Node is the live node id, empty once archived.
+// ChatRef names a chat. UID is the log's meta identity, and empty for a live
+// header-less log, which is identified by Node.
 type ChatRef struct {
-	Node     string
-	UID      string
-	Archived bool
+	Node string
+	UID  string
 }
 
-// ChatSource is one log to project. The caller supplies the title, the
-// creation stamp and the archived chat's header facts (agent, fork eligibility)
-// from the same places /api/search takes them today.
+// ChatSource is one live log to project. The caller supplies the node's title and
+// creation stamp. A deleted chat's log is never a source (U-5).
 type ChatSource struct {
 	Path       string // session log file
-	Node       string // live node id; "" when archived
-	Title      string // node record title, or archived meta node name
+	Node       string // live node id
+	Title      string // node record title
 	Created    string // creation stamp: the chat title's timestamp
-	Archived   bool
-	LegacyRef  string // archived file name, the identity of a header-less archived log
-	AssetsRoot string // assets root for blob checks; live chats only
-	Agent      string // archived chats: the agent named by the header
-	Forkable   bool   // archived chats: whether the header's directory still exists
+	AssetsRoot string // assets root for blob checks
 }
 
 // Bookmark is the narrow projection of a ui.json bookmark the index reads. The
@@ -109,5 +101,4 @@ type Item struct {
 	Context   string    // file: visible text of the turn the asset belongs to
 	Address   Address   // where the item lives
 	File      *FileInfo // files only
-	Archived  bool
 }

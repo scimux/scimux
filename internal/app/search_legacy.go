@@ -2,7 +2,6 @@ package app
 
 import (
 	"sort"
-	"strings"
 
 	"github.com/scimux/scimux/internal/findindex"
 )
@@ -27,7 +26,7 @@ func legacyGroups(rows []findindex.Row, heads map[string]searchSource) ([]search
 			continue
 		}
 		key := chatRefKey(r.Chat)
-		if r.Kind == findindex.KindBookmark && (r.Chat.Node == "" || r.Chat.Archived) {
+		if r.Kind == findindex.KindBookmark && r.Chat.Node == "" {
 			key = "bookmarks"
 		}
 		g := byKey[key]
@@ -65,13 +64,8 @@ func legacyHeader(key string, c findindex.ChatRef, heads map[string]searchSource
 		return &searchGroupJSON{Kind: "bookmarks", Title: "Bookmarks", Hits: []searchHitJSON{}}
 	}
 	src := heads[key]
-	g := &searchGroupJSON{Kind: "live", ID: c.Node, Title: src.title, LaneID: src.laneID, Agent: src.agent,
+	return &searchGroupJSON{Kind: "live", ID: c.Node, Title: src.title, LaneID: src.laneID, Agent: src.agent,
 		Forkable: src.forkable, Hits: []searchHitJSON{}}
-	if c.Archived || c.Node == "" {
-		g.Kind, g.ID, g.UID = "archived", "", c.UID
-		g.Forkable = src.forkable && c.UID != "" && !strings.HasPrefix(c.UID, "legacy:")
-	}
-	return g
 }
 
 // legacyHit is one row as a pre-find hit.

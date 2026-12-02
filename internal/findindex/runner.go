@@ -3,7 +3,6 @@ package findindex
 import (
 	"context"
 	"os"
-	"reflect"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -29,12 +28,11 @@ const StatusIndexing Status = "indexing"
 // Sources is what the runner reads. ReadUI runs only when ui.json changed; a
 // nil function reads as empty.
 type Sources struct {
-	DataDir  string // the data directory; "" keeps no persisted snapshot
-	Notes    *notestore.Store
-	UI       string
-	ReadUI   func() []Bookmark
-	Live     func() []ChatSource
-	Archived func() []ChatSource
+	DataDir string // the data directory; "" keeps no persisted snapshot
+	Notes   *notestore.Store
+	UI      string
+	ReadUI  func() []Bookmark
+	Live    func() []ChatSource
 }
 
 // Runner keeps one Maintainer current on the schedule; mu serialises its passes.
@@ -46,8 +44,6 @@ type Runner struct {
 
 	mu       sync.Mutex
 	live     []ChatSource
-	archived []ChatSource
-	archAt   time.Time
 	verified time.Time
 	seen     map[string]time.Time // last examination of each log
 	changed  map[string]time.Time // last change of each log
@@ -94,7 +90,7 @@ func (r *Runner) Tick(now time.Time) (Report, error) {
 	}
 	verify := r.verified.IsZero() || now.Sub(r.verified) >= VerifyEvery
 	bms := r.bookmarks(verify)
-	chats, live := r.catalogue(now)
+	chats, live := r.catalogue()
 	due := r.due(now, chats, live, verify || r.allDue)
 	rep, err := r.m.Sweep(Input{Chats: chats, Notes: r.src.Notes, Bookmarks: bms},
 		Sweep{Due: func(p string) bool { return due[p] }, Verify: verify, Strict: r.strict})
@@ -126,7 +122,7 @@ func (r *Runner) TopUp(now time.Time, origin string) (Report, error) {
 		return Report{}, nil
 	}
 	bms := r.bookmarks(false)
-	chats, _ := r.catalogue(now)
+	chats, _ := r.catalogue()
 	due := map[string]bool{origin: true}
 	rep, err := r.m.Sweep(Input{Chats: chats, Notes: r.src.Notes, Bookmarks: bms},
 		Sweep{Due: func(p string) bool { return due[p] }, Bound: TopUpBytes})
@@ -140,26 +136,19 @@ func (r *Runner) TopUp(now time.Time, origin string) (Report, error) {
 	return rep, err
 }
 
-// catalogue returns the live chats then the archived ones, and the live paths.
-// The archive is listed every IdleEvery and whenever the live set changes.
-func (r *Runner) catalogue(now time.Time) ([]ChatSource, map[string]bool) {
+// catalogue returns the live chats and their paths. A deleted chat's log is never
+// catalogued (U-5), so the live set is the whole catalogue.
+func (r *Runner) catalogue() ([]ChatSource, map[string]bool) {
 	var live []ChatSource
 	if r.src.Live != nil {
 		live = r.src.Live()
 	}
-	if r.archAt.IsZero() || now.Sub(r.archAt) >= IdleEvery || !reflect.DeepEqual(live, r.live) {
-		r.archived, r.archAt = nil, now
-		if r.src.Archived != nil {
-			r.archived = r.src.Archived()
-		}
-	}
 	r.live = live
 	set := make(map[string]bool, len(live))
-	chats := append([]ChatSource(nil), live...)
 	for _, c := range live {
 		set[c.Path] = true
 	}
-	return append(chats, r.archived...), set
+	return append([]ChatSource(nil), live...), set
 }
 
 // due names the logs a pass examines: every log when all is set, else the live

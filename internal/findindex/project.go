@@ -248,8 +248,8 @@ func (p *projector) record(ev sessionlog.Event) {
 				Item: Item{
 					Kind: KindFile, ID: fmt.Sprintf("file|%s|%d|%d", ref.Key(), seg, rec),
 					Chat: ref, Time: ev.Time, Title: ev.Asset.Name,
-					Address: Address{Segment: seg, Record: rec}, Archived: p.src.Archived,
-					File: &FileInfo{AssetID: ev.Asset.ID, Version: eff.SHA256, Availability: availability(p.src, eff)},
+					Address: Address{Segment: seg, Record: rec},
+					File:    &FileInfo{AssetID: ev.Asset.ID, Version: eff.SHA256, Availability: availability(p.src, eff)},
 				},
 			}
 			fr.waiting[k] = entry
@@ -292,7 +292,7 @@ func (p *projector) record(ev sessionlog.Event) {
 		p.out = append(p.out, Item{
 			Kind: KindMessage, ID: fmt.Sprintf("message|%s|%d|%d", ref.Key(), seg, rec),
 			Chat: ref, Time: ev.Time, Role: role, Body: text,
-			Address: Address{Segment: seg, Record: rec}, Archived: p.src.Archived,
+			Address: Address{Segment: seg, Record: rec},
 		})
 	}
 	if ev.T == "source" {
@@ -378,14 +378,9 @@ func dedupeLast(items []Item) []Item {
 	return out
 }
 
-// refOf names a chat from its log's first header UID. An archived log without a
-// header is identified by its archive file name, as /api/search does today.
+// refOf names a chat from its log's first header UID.
 func refOf(src ChatSource, uid string) ChatRef {
-	ref := ChatRef{Node: src.Node, Archived: src.Archived, UID: uid}
-	if uid == "" && src.Archived {
-		ref.UID = "legacy:" + src.LegacyRef
-	}
-	return ref
+	return ChatRef{Node: src.Node, UID: uid}
 }
 
 // effectiveAsset is the record whose bytes a version names: its own, or for a
@@ -410,13 +405,11 @@ func backingWait(a assetMeta, assets map[string]assetMeta) string {
 	return ""
 }
 
-// availability says whether an asset version's bytes can be served: archived
-// chats never serve them, inline bytes are present when recorded, and a blob
-// is present when it resolves to a regular file in the node's own directory.
+// availability says whether an asset version's bytes can be served: inline bytes
+// are present when recorded, and a blob is present when it resolves to a regular
+// file in the node's own directory.
 func availability(src ChatSource, eff assetMeta) Availability {
 	switch {
-	case src.Archived:
-		return AvailArchived
 	case eff.Storage == "inline" && eff.HasBytes:
 		return AvailPresent
 	case eff.Storage == "blob" && src.AssetsRoot != "":
@@ -640,7 +633,7 @@ func (m *Maintainer) items() []Item {
 func (st *logState) chatItem() Item {
 	ref := st.ref()
 	return Item{Kind: KindChat, ID: "chat|" + ref.Key(), Chat: ref,
-		Time: st.src.Created, Title: st.src.Title, Archived: st.src.Archived}
+		Time: st.src.Created, Title: st.src.Title}
 }
 
 // centralItems are the notes and bookmarks of the answer: every bookmark, owned

@@ -106,9 +106,9 @@ func TestFindChatNamesOnlyAChatThatExists(t *testing.T) {
 	if got := findChatOf(findindex.ChatRef{}, nil); got != (findChatJSON{}) {
 		t.Errorf("no chat: %+v, want empty", got)
 	}
-	heads := map[string]searchSource{"u-old": {kind: "archived", uid: "u-old", title: "Old"}}
-	if got := findChatOf(findindex.ChatRef{UID: "u-old", Archived: true}, heads); got.Kind != "archived" || got.Title != "Old" || !got.Archived {
-		t.Errorf("archived chat: %+v", got)
+	heads := map[string]searchSource{"u-old": {title: "Old", archived: true}}
+	if got := findChatOf(findindex.ChatRef{UID: "u-old"}, heads); got.Kind != "live" || got.Title != "Old" || !got.Archived {
+		t.Errorf("Activities-archived chat: %+v", got)
 	}
 }
 
@@ -120,7 +120,7 @@ func TestOriginPathFindsTheLogOfEachKindOfOrigin(t *testing.T) {
 	chats := []findindex.ChatInfo{
 		{Path: "/p/alpha", Ref: findindex.ChatRef{Node: "alpha"}},
 		{Path: live, Ref: findindex.ChatRef{Node: "live1", UID: "uid-live"}},
-		{Path: "/p/old", Ref: findindex.ChatRef{UID: "uid-old", Archived: true}},
+		{Path: "/p/old", Ref: findindex.ChatRef{UID: "uid-old"}},
 	}
 	cases := []struct {
 		ref  findindex.ChatRef
@@ -128,7 +128,7 @@ func TestOriginPathFindsTheLogOfEachKindOfOrigin(t *testing.T) {
 	}{
 		{findindex.ChatRef{Node: "alpha"}, "/p/alpha"},
 		{findindex.ChatRef{Node: "ghost"}, ""},
-		{findindex.ChatRef{UID: "uid-old", Archived: true}, "/p/old"},
+		{findindex.ChatRef{UID: "uid-old"}, "/p/old"},
 		{findindex.ChatRef{UID: "uid-live"}, live},
 		{findindex.ChatRef{UID: "nope"}, ""},
 		{findindex.ChatRef{}, ""},
@@ -170,9 +170,7 @@ func TestColdRowsMapTheScanPage(t *testing.T) {
 // bucket, chat and note rows are dropped, roles follow the kind, and the caps hold.
 func TestLegacyGroupsRegroupRowsIntoTheOldShape(t *testing.T) {
 	heads := map[string]searchSource{
-		"node:alpha":     {kind: "live", id: "alpha", title: "Alpha", laneID: "lane-1", agent: "claude", forkable: true},
-		"uid-old":        {kind: "archived", uid: "uid-old", title: "Old", forkable: true},
-		"legacy:y.jsonl": {kind: "archived", uid: "legacy:y.jsonl", title: "y", forkable: true},
+		"node:alpha": {id: "alpha", title: "Alpha", laneID: "lane-1", agent: "claude", forkable: true},
 	}
 	var rows []findindex.Row
 	for i := 0; i < 22; i++ {
@@ -180,15 +178,12 @@ func TestLegacyGroupsRegroupRowsIntoTheOldShape(t *testing.T) {
 			Time: fmt.Sprintf("2026-07-14T00:%02d:00Z", i), Address: findindex.Address{Record: i}, Excerpt: findindex.Excerpt{Match: "m"}})
 	}
 	rows = append(rows,
-		findindex.Row{Kind: findindex.KindFile, Chat: findindex.ChatRef{UID: "uid-old", Archived: true}, Time: "2026-07-13T00:00:00Z",
-			File: &findindex.FileInfo{AssetID: "a1"}},
 		findindex.Row{Kind: findindex.KindBookmark, ID: "b1", Time: "2026-07-12T00:00:00Z",
 			Address: findindex.Address{SourceUID: "u", Segment: 1, Record: 2}},
 		findindex.Row{Kind: findindex.KindBookmark, ID: "b2", Chat: findindex.ChatRef{Node: "alpha"}, Time: "2026-07-11T00:00:00Z"},
-		findindex.Row{Kind: findindex.KindBookmark, ID: "b3", Chat: findindex.ChatRef{UID: "legacy:y.jsonl", Archived: true}, Time: "2026-07-10T00:00:00Z"},
+		findindex.Row{Kind: findindex.KindBookmark, ID: "b3", Chat: findindex.ChatRef{UID: "legacy:y.jsonl"}, Time: "2026-07-10T00:00:00Z"},
 		findindex.Row{Kind: findindex.KindChat, Chat: findindex.ChatRef{Node: "alpha"}, Title: "Alpha"},
 		findindex.Row{Kind: findindex.KindNote, Title: "a note"},
-		findindex.Row{Kind: findindex.KindMessage, Role: "assistant", Chat: findindex.ChatRef{UID: "legacy:y.jsonl", Archived: true}, Time: "2026-07-09T00:00:00Z"},
 	)
 	groups, capped := legacyGroups(rows, heads)
 	if !capped {
@@ -202,17 +197,12 @@ func TestLegacyGroupsRegroupRowsIntoTheOldShape(t *testing.T) {
 	if !ok || len(alpha.Hits) != legacyHitsPerGroup || alpha.Title != "Alpha" || alpha.LaneID != "lane-1" || !alpha.Forkable {
 		t.Fatalf("alpha group = %+v (present %v), want the header and %d hits", alpha, ok, legacyHitsPerGroup)
 	}
-	old, ok := byID["archived||uid-old"]
-	if !ok || len(old.Hits) != 1 || old.Hits[0].Role != "asset" || old.Title != "Old" {
-		t.Errorf("archived group = %+v (present %v), want one asset hit", old, ok)
-	}
 	bucket, ok := byID["bookmarks||"]
 	if !ok || len(bucket.Hits) != 2 || bucket.Hits[0].Role != "bookmark" || bucket.Title != "Bookmarks" {
 		t.Errorf("bookmarks bucket = %+v (present %v), want the unowned and the archived bookmark", bucket, ok)
 	}
-	yg, ok := byID["archived||legacy:y.jsonl"]
-	if !ok || len(yg.Hits) != 1 || yg.Forkable {
-		t.Errorf("legacy archived group = %+v (present %v), want one message hit that is not forkable", yg, ok)
+	if len(groups) != 2 {
+		t.Errorf("groups = %d, want the live group and the bookmarks bucket (deleted chats are no group, U-5)", len(groups))
 	}
 	for _, g := range groups {
 		for _, h := range g.Hits {
@@ -228,7 +218,7 @@ func TestLegacyGroupsCapAtFiftyGroups(t *testing.T) {
 	var rows []findindex.Row
 	for i := 0; i < 51; i++ {
 		rows = append(rows, findindex.Row{Kind: findindex.KindMessage, Role: "user",
-			Chat: findindex.ChatRef{UID: fmt.Sprintf("u%02d", i), Archived: true}, Time: "2026-07-14T00:00:00Z"})
+			Chat: findindex.ChatRef{UID: fmt.Sprintf("u%02d", i)}, Time: "2026-07-14T00:00:00Z"})
 	}
 	groups, capped := legacyGroups(rows, map[string]searchSource{})
 	if len(groups) != legacyMaxGroups || !capped {

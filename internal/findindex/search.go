@@ -77,7 +77,6 @@ type Row struct {
 	Excerpt    Excerpt
 	Address    Address
 	File       *FileInfo
-	Archived   bool
 	Bookmarked bool
 	Tier       int
 	Role       string // messages: user | assistant
@@ -374,7 +373,7 @@ func resolveScope(segs []*Index, sc findquery.Scope, opt Options) (string, Statu
 				e := &ix.entries[i]
 				if e.item.Kind == KindChat && e.fields[0] == want {
 					cands = append(cands, Candidate{Key: e.owner, Title: e.item.Title,
-						Time: e.item.Time, Archived: e.item.Archived})
+						Time: e.item.Time})
 				}
 			}
 		}
@@ -611,7 +610,7 @@ func rowOf(h hit, bookmarked bool, terms string, opt Options) Row {
 	e := h.e
 	it := e.item
 	r := Row{Kind: it.Kind, ID: it.ID, Chat: it.Chat, Time: it.Time, Title: it.Title, Role: it.Role,
-		Address: it.Address, File: it.File, Archived: it.Archived, Bookmarked: bookmarked, Tier: h.tier,
+		Address: it.Address, File: it.File, Bookmarked: bookmarked, Tier: h.tier,
 		Section: it.Heading}
 	if h.field >= 0 {
 		r.Field = e.fieldName(h.field)

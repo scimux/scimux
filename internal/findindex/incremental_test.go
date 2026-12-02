@@ -116,12 +116,12 @@ func TestVanishedLogRemovesItsItems(t *testing.T) {
 	requireSameAnswer(t, m, in, "after the log vanished")
 }
 
-func TestArchiveMoveKeepsIdentityAndMarksArchived(t *testing.T) {
+// A deleted chat's log moved to the archive is no longer a source (U-5): its rows
+// leave the answer, and the index answers as a fresh build does.
+func TestDeletedChatLeavesTheIndexWhenItsLogMovesToTheArchive(t *testing.T) {
 	m := NewMaintainer()
 	in := retryInput(t, 3)
 	mustUpdate(t, m, in)
-	before := answerIDs(t, m, findquery.Query{Terms: "retry"})
-
 	archived := filepath.Join(t.TempDir(), "archive", "log.jsonl")
 	if err := os.MkdirAll(filepath.Dir(archived), 0o700); err != nil {
 		t.Fatal(err)
@@ -129,17 +129,11 @@ func TestArchiveMoveKeepsIdentityAndMarksArchived(t *testing.T) {
 	if err := os.Rename(in.Chats[0].Path, archived); err != nil {
 		t.Fatal(err)
 	}
-	in.Chats[0] = ChatSource{Path: archived, Title: "poller timeout", Created: at0, Archived: true}
+	in.Chats = nil
 	mustUpdate(t, m, in)
-	if got := answerIDs(t, m, findquery.Query{Terms: "retry"}); !reflect.DeepEqual(got, before) {
-		t.Fatalf("archived answer %v, want the live identities %v", got, before)
-	}
-	rows := pageAll(t, func(o Options) (Result, error) {
-		return m.Search(context.Background(), findquery.Query{Terms: "retry"}, o)
-	}, Options{})
-	for _, r := range rows {
-		if !r.Archived {
-			t.Errorf("row %s is not marked archived", r.ID)
+	for _, id := range answerIDs(t, m, findquery.Query{Terms: "retry"}) {
+		if strings.Contains(id, uidA) {
+			t.Errorf("deleted chat's row %s still answers", id)
 		}
 	}
 	requireSameAnswer(t, m, in, "after the archive move")

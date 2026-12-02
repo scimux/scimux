@@ -62,17 +62,12 @@ func TestFileVersionsKeepIdentityAvailabilityAndSourceContext(t *testing.T) {
 		backed, // 13: stored as a backing reference to as001
 	)
 
-	archived := writeLog(t, metaEv("poller-timeout", uidB), seamEv(),
-		turnEv("user", at1, "Chen: archived upload"),
-		inlineAsset("as101", "archived.log", "old", at1))
-
 	items := mustProject(t, Input{Chats: []ChatSource{
 		{Path: path, Node: node, Title: "poller timeout", Created: at0, AssetsRoot: assetsRoot},
-		{Path: archived, Title: "poller timeout", Created: at0, Archived: true},
 	}})
 	files := ofKind(items, KindFile)
-	if len(files) != 7 {
-		t.Fatalf("got %d file items, want 7: %+v", len(files), files)
+	if len(files) != 6 {
+		t.Fatalf("got %d file items, want 6: %+v", len(files), files)
 	}
 	byAsset := map[string]Item{}
 	for _, f := range files {
@@ -94,8 +89,8 @@ func TestFileVersionsKeepIdentityAvailabilityAndSourceContext(t *testing.T) {
 		if f.Address.Segment != seg || f.Address.Record != rec {
 			t.Errorf("%s: address (%d,%d), want (%d,%d)", id, f.Address.Segment, f.Address.Record, seg, rec)
 		}
-		if f.Chat.UID != uidA || f.Archived {
-			t.Errorf("%s: chat %+v archived %v", id, f.Chat, f.Archived)
+		if f.Chat.UID != uidA {
+			t.Errorf("%s: chat %+v", id, f.Chat)
 		}
 		if want := fmt.Sprintf("file|%s|%d|%d", uidA, seg, rec); f.ID != want {
 			t.Errorf("%s: id %q, want %q", id, f.ID, want)
@@ -114,13 +109,6 @@ func TestFileVersionsKeepIdentityAvailabilityAndSourceContext(t *testing.T) {
 		t.Errorf("two versions of build.log share identity")
 	}
 
-	arch, ok := byAsset["as101"]
-	if !ok {
-		t.Fatalf("archived upload missing")
-	}
-	if arch.File.Availability != AvailArchived || !arch.Archived || arch.Context != "Chen: archived upload" {
-		t.Errorf("archived file = %+v", arch)
-	}
 }
 
 func TestFileBlobOutsideTheNodeDirectoryIsMissing(t *testing.T) {

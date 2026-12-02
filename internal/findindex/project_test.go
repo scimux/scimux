@@ -107,8 +107,6 @@ func TestChatKeyNamesTheChatByItsUIDOrNode(t *testing.T) {
 		want string
 	}{
 		"uid wins":          {ChatRef{Node: "poller-timeout", UID: uidA}, uidA},
-		"archived uid":      {ChatRef{UID: uidB, Archived: true}, uidB},
-		"legacy identity":   {ChatRef{UID: "legacy:legacy-001.jsonl", Archived: true}, "legacy:legacy-001.jsonl"},
 		"live header-less":  {ChatRef{Node: "poller-timeout"}, "node:poller-timeout"},
 		"zero is node-less": {ChatRef{}, "node:"},
 	}
@@ -234,29 +232,6 @@ func TestNonVisibleRecordsAndMalformedLinesNeverBecomeItems(t *testing.T) {
 	}
 }
 
-func TestArchivedAndHeaderlessLogsKeepTheirIdentity(t *testing.T) {
-	legacy := writeLog(t, seamEv(), turnEv("user", at1, "Ben: archived legacy line"))
-	archivedWithHeader := writeLog(t, metaEv("poller-timeout", uidB), seamEv(), turnEv("assistant", at1, "Agent: archived reply"))
-	items := mustProject(t, Input{Chats: []ChatSource{
-		{Path: legacy, Title: "poller timeout", Created: at0, Archived: true, LegacyRef: "legacy-001.jsonl"},
-		{Path: archivedWithHeader, Title: "poller timeout", Created: at0, Archived: true},
-	}})
-
-	msgs := ofKind(items, KindMessage)
-	if len(msgs) != 2 {
-		t.Fatalf("got %d message items, want 2", len(msgs))
-	}
-	if msgs[0].Chat.UID != "legacy:legacy-001.jsonl" || msgs[0].Chat.Node != "" || !msgs[0].Archived {
-		t.Errorf("legacy message chat = %+v archived=%v", msgs[0].Chat, msgs[0].Archived)
-	}
-	if msgs[1].Chat.UID != uidB || !msgs[1].Archived {
-		t.Errorf("archived message chat = %+v archived=%v", msgs[1].Chat, msgs[1].Archived)
-	}
-	if got, ok := oracle(t, legacy, 1, 1); !ok || got != "Ben: archived legacy line" {
-		t.Errorf("legacy address does not resolve: %q ok=%v", got, ok)
-	}
-}
-
 func TestChatTitlesAreOneItemEachAndDuplicatesStayDistinct(t *testing.T) {
 	a := writeLog(t, metaEv("poller-timeout", uidA), seamEv())
 	b := writeLog(t, metaEv("poller-timeout-2", uidB), seamEv())
@@ -314,8 +289,8 @@ func TestLiveHeaderlessLogIsIdentifiedByItsNode(t *testing.T) {
 		t.Fatalf("got %d items, want chat and message", len(items))
 	}
 	msg := items[1]
-	if msg.Chat.UID != "" || msg.Chat.Node != "poller-timeout" || msg.Archived {
-		t.Errorf("live header-less message chat = %+v archived=%v", msg.Chat, msg.Archived)
+	if msg.Chat.UID != "" || msg.Chat.Node != "poller-timeout" {
+		t.Errorf("live header-less message chat = %+v", msg.Chat)
 	}
 	if msg.ID != "message|node:poller-timeout|1|1" || items[0].ID != "chat|node:poller-timeout" {
 		t.Errorf("ids = %q and %q", msg.ID, items[0].ID)

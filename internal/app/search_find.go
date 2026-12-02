@@ -213,12 +213,8 @@ func findChatOf(c findindex.ChatRef, heads map[string]searchSource) findChatJSON
 	if c.Node == "" && c.UID == "" {
 		return findChatJSON{}
 	}
-	kind := "live"
-	if c.Archived {
-		kind = "archived"
-	}
 	h := heads[chatRefKey(c)]
-	return findChatJSON{Kind: kind, Node: c.Node, UID: c.UID, Title: h.title, Archived: c.Archived || h.archived}
+	return findChatJSON{Kind: "live", Node: c.Node, UID: c.UID, Title: h.title, Archived: h.archived}
 }
 
 // chatRefKey is the key a chat's catalogue entry is found under.

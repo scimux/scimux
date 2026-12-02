@@ -89,12 +89,11 @@ func rnTreeOutside(tree map[string]string) map[string]string {
 func (lab *rnLab) runner(dataDir string) *Runner {
 	t := lab.t
 	return NewRunner(Sources{
-		DataDir:  dataDir,
-		Notes:    notestore.New(lab.notes),
-		UI:       lab.ui,
-		ReadUI:   func() []Bookmark { return rnReadUI(t, lab.ui) },
-		Live:     func() []ChatSource { return lab.live },
-		Archived: func() []ChatSource { return lab.archived },
+		DataDir: dataDir,
+		Notes:   notestore.New(lab.notes),
+		UI:      lab.ui,
+		ReadUI:  func() []Bookmark { return rnReadUI(t, lab.ui) },
+		Live:    func() []ChatSource { return lab.live },
 	})
 }
 
@@ -426,7 +425,7 @@ func TestRestartBuildsASourceMissingFromTheSnapshot(t *testing.T) {
 func TestRestartNeverServesALogCanonicalStorageCannotRead(t *testing.T) {
 	lab := newRnLab(t)
 	rnClose(t, lab.runner(lab.dir))
-	failOpen(t, lab.archPath(), fs.ErrPermission)
+	failOpen(t, lab.idlePath(), fs.ErrPermission)
 	again := lab.runner(lab.dir)
 	rep := rnTick(t, again, rnT0)
 	if rnHas(t, again, "quiet dock") {
@@ -630,10 +629,9 @@ func TestOlderBinaryRunsBetweenAndTheNextStartAnswersLikeAScratchBuild(t *testin
 	if err := os.Rename(lab.livePath(), archived); err != nil {
 		t.Fatal(err)
 	}
-	lab.live = []ChatSource{lab.live[1], lab.live[2]}
-	lab.archived = append(lab.archived, ChatSource{Path: archived, Title: "poller timeout", Archived: true, LegacyRef: "poller-timeout.jsonl", Created: at0})
+	lab.live = lab.live[1:]
 
-	total := rnFileSize(t, archived) + rnFileSize(t, truncated) + rnFileSize(t, replaced) + rnFileSize(t, lab.archPath())
+	total := rnFileSize(t, archived) + rnFileSize(t, truncated) + rnFileSize(t, replaced) + rnFileSize(t, lab.idlePath())
 	scratch := lab.runner("")
 	rnTick(t, scratch, rnT0)
 	again := lab.runner(lab.dir)

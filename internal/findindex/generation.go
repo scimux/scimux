@@ -49,11 +49,9 @@ func chatActivity(states []*logState) map[string]time.Time {
 // title and the archived header facts the caller supplied. An answer names its
 // chats from this table, so no query reads a log header or the catalogue.
 type ChatInfo struct {
-	Path     string
-	Ref      ChatRef
-	Title    string
-	Agent    string
-	Forkable bool
+	Path  string
+	Ref   ChatRef
+	Title string
 }
 
 // Chats returns the chats of this generation, in input order.
@@ -65,8 +63,7 @@ func (g *Generation) Chats() []ChatInfo {
 func chatInfos(states []*logState) []ChatInfo {
 	out := make([]ChatInfo, 0, len(states))
 	for _, st := range states {
-		out = append(out, ChatInfo{Path: st.src.Path, Ref: st.chat.Chat, Title: st.chat.Title,
-			Agent: st.src.Agent, Forkable: st.src.Forkable})
+		out = append(out, ChatInfo{Path: st.src.Path, Ref: st.chat.Chat, Title: st.chat.Title})
 	}
 	return out
 }

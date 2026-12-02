@@ -23,22 +23,21 @@ import (
 // rnT0 is the schedule's clock origin. Every pass time is an offset from it.
 var rnT0 = time.Date(2026, 12, 2, 9, 0, 0, 0, time.UTC)
 
-// rnLab is a data directory with one live chat, one archived chat, notes and
+// rnLab is a data directory with two live chats (one of them idle), notes and
 // ui.json, and a runner whose catalogue the test edits the way the app's node
-// list and archive directory change.
+// list changes.
 type rnLab struct {
-	t        *testing.T
-	dir      string
-	notes    string
-	ui       string
-	live     []ChatSource
-	archived []ChatSource
-	r        *Runner
+	t     *testing.T
+	dir   string
+	notes string
+	ui    string
+	live  []ChatSource
+	r     *Runner
 }
 
 const (
 	rnLivePath = "sessions/poller-timeout.jsonl"
-	rnArchPath = "sessions/archive/archived-chat.jsonl"
+	rnIdlePath = "sessions/idle-chat.jsonl"
 )
 
 func newRnLab(t *testing.T) *rnLab {
@@ -46,24 +45,25 @@ func newRnLab(t *testing.T) *rnLab {
 	dir := t.TempDir()
 	lab := &rnLab{t: t, dir: dir, notes: filepath.Join(dir, "notes"), ui: filepath.Join(dir, "ui.json")}
 	live := filepath.Join(dir, rnLivePath)
-	arch := filepath.Join(dir, rnArchPath)
+	idle := filepath.Join(dir, rnIdlePath)
 	rnWriteChat(t, live, "poller-timeout", uidA, "Ada: retry round 001")
-	rnWriteChat(t, arch, "archived-chat", uidB, "Ben: quiet dock")
-	lab.live = []ChatSource{{Path: live, Node: "poller-timeout", Title: "poller timeout", Created: at0}}
-	lab.archived = []ChatSource{{Path: arch, Title: "archived-chat", Archived: true, LegacyRef: "archived-chat.jsonl", Created: at0}}
+	rnWriteChat(t, idle, "idle-chat", uidB, "Ben: quiet dock")
+	lab.live = []ChatSource{
+		{Path: live, Node: "poller-timeout", Title: "poller timeout", Created: at0},
+		{Path: idle, Node: "idle-chat", Title: "idle chat", Created: at0},
+	}
 	lab.r = NewRunner(Sources{
-		Notes:    notestore.New(lab.notes),
-		UI:       lab.ui,
-		ReadUI:   func() []Bookmark { return rnReadUI(t, lab.ui) },
-		Live:     func() []ChatSource { return lab.live },
-		Archived: func() []ChatSource { return lab.archived },
+		Notes:  notestore.New(lab.notes),
+		UI:     lab.ui,
+		ReadUI: func() []Bookmark { return rnReadUI(t, lab.ui) },
+		Live:   func() []ChatSource { return lab.live },
 	})
 	return lab
 }
 
-// livePath and archPath are the two logs of the lab.
+// livePath and idlePath are the two logs of the lab.
 func (lab *rnLab) livePath() string { return lab.live[0].Path }
-func (lab *rnLab) archPath() string { return lab.archived[0].Path }
+func (lab *rnLab) idlePath() string { return lab.live[1].Path }
 
 // rnWriteChat writes a chat log: its header, a seam and one user turn per text.
 func rnWriteChat(t *testing.T, path, node, uid string, texts ...string) {
@@ -219,25 +219,14 @@ func TestRunnerIndexesInTheBackgroundAndReportsIndexingUntilItPublishes(t *testi
 	}
 }
 
-func TestRunnerExaminesLiveLogsEveryTickAndIdleLogsEveryTenSeconds(t *testing.T) {
-	lab := newRnLab(t)
-	live, arch := lab.livePath(), lab.archPath()
-	rnRequireChecked(t, "first pass", rnTick(t, lab.r, rnT0).Checked, live, arch)
-	// The first pass' change is older than RecentFor, and the archive is due.
-	rnRequireChecked(t, "61 s", rnTick(t, lab.r, rnT0.Add(61*time.Second)).Checked, live, arch)
-	rnRequireChecked(t, "61.5 s", rnTick(t, lab.r, rnT0.Add(61500*time.Millisecond)).Checked, live)
-	rnRequireChecked(t, "71 s", rnTick(t, lab.r, rnT0.Add(71*time.Second)).Checked, live, arch)
-	rnRequireChecked(t, "71.5 s", rnTick(t, lab.r, rnT0.Add(71500*time.Millisecond)).Checked, live)
-}
-
 func TestRunnerRecentlyChangedLogIsExaminedOnEveryTick(t *testing.T) {
 	lab := newRnLab(t)
-	arch := lab.archPath()
+	arch := lab.idlePath()
 	rnTick(t, lab.r, rnT0)
 	appendLog(t, arch, turnEv("user", minuteAt(9), "Ben: fresh lantern"))
 	rnRequireChecked(t, "0.5 s after the append", rnTick(t, lab.r, rnT0.Add(500*time.Millisecond)).Checked, lab.livePath(), arch)
 	if !rnHas(t, lab.r, "lantern") {
-		t.Fatal("an append to a recently changed archived log is not findable one tick later")
+		t.Fatal("an append to a recently changed idle log is not findable one tick later")
 	}
 	// Ten seconds have not passed since the last examination; the log is recent.
 	rnRequireChecked(t, "1 s", rnTick(t, lab.r, rnT0.Add(time.Second)).Checked, lab.livePath(), arch)
@@ -409,26 +398,6 @@ func TestRunnerDeletedSourcesLeaveMemoryAtTheNextPass(t *testing.T) {
 	}
 }
 
-func TestRunnerArchivedChatStaysFindableWhenItsNodeEnds(t *testing.T) {
-	lab := newRnLab(t)
-	rnTick(t, lab.r, rnT0)
-	live := lab.livePath()
-	archived := filepath.Join(lab.dir, "sessions", "archive", "poller-timeout.jsonl")
-	if err := os.MkdirAll(filepath.Dir(archived), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Rename(live, archived); err != nil {
-		t.Fatal(err)
-	}
-	lab.live = nil
-	lab.archived = append(lab.archived, ChatSource{Path: archived, Title: "poller timeout", Archived: true, LegacyRef: "poller-timeout.jsonl", Created: at0})
-	rnTick(t, lab.r, rnT0.Add(TickEvery))
-	rows := rnRows(t, lab.r, "retry")
-	if len(rows) != 1 || !rows[0].Archived {
-		t.Fatalf("the ended chat's turn: rows %+v, want one archived row", rows)
-	}
-}
-
 func TestRunnerNewRenamedChatsAreFoundOnTheSameTick(t *testing.T) {
 	lab := newRnLab(t)
 	rnTick(t, lab.r, rnT0)
@@ -443,17 +412,6 @@ func TestRunnerNewRenamedChatsAreFoundOnTheSameTick(t *testing.T) {
 	if !rnHas(t, lab.r, "harbor review") {
 		t.Fatal("a renamed chat is not findable by its new title on the next tick")
 	}
-}
-
-func TestRunnerFailedIdleLogWaitsForItsSchedule(t *testing.T) {
-	lab := newRnLab(t)
-	failOpen(t, lab.archPath(), fs.ErrPermission)
-	rep := rnTick(t, lab.r, rnT0)
-	if len(rep.Skipped) != 1 {
-		t.Fatalf("first pass skipped %q, want the unreadable archive", rep.Skipped)
-	}
-	rnRequireChecked(t, "0.5 s after a failed attempt", rnTick(t, lab.r, rnT0.Add(TickEvery)).Checked, lab.livePath())
-	rnRequireChecked(t, "10 s after a failed attempt", rnTick(t, lab.r, rnT0.Add(IdleEvery)).Checked, lab.livePath(), lab.archPath())
 }
 
 func TestRunnerStartRunsOneTickerAndStopsIt(t *testing.T) {
@@ -591,26 +549,5 @@ func TestRunnerStartUsesARealTickerAndStops(t *testing.T) {
 	stop()
 	if lab.r.Running() || ActiveTickers() != 0 {
 		t.Fatal("a stopped runner with the real ticker is still running")
-	}
-}
-
-func TestRunnerListsTheArchiveOnlyEveryIdleIntervalOrWhenTheLiveSetChanges(t *testing.T) {
-	lab := newRnLab(t)
-	listed := 0
-	lab.r.src.Archived = func() []ChatSource { listed++; return lab.archived }
-	rnTick(t, lab.r, rnT0)
-	rnTick(t, lab.r, rnT0.Add(TickEvery))
-	rnTick(t, lab.r, rnT0.Add(IdleEvery-TickEvery))
-	if listed != 1 {
-		t.Fatalf("the archive was listed %d times before its interval, want 1", listed)
-	}
-	rnTick(t, lab.r, rnT0.Add(IdleEvery))
-	if listed != 2 {
-		t.Fatalf("the archive was listed %d times after its interval, want 2", listed)
-	}
-	lab.live = nil
-	rnTick(t, lab.r, rnT0.Add(IdleEvery+TickEvery))
-	if listed != 3 {
-		t.Fatalf("the archive was listed %d times after the live set changed, want 3", listed)
 	}
 }

@@ -18,7 +18,7 @@ import (
 
 var (
 	chatA   = ChatRef{Node: "chat-000", UID: "aaaaaaaaaaaaaaaa"}
-	chatB   = ChatRef{UID: "bbbbbbbbbbbbbbbb", Archived: true}
+	chatB   = ChatRef{UID: "bbbbbbbbbbbbbbbb"}
 	chatC   = ChatRef{Node: "chat-002", UID: "cccccccccccccccc"}
 	nowhere = ChatRef{UID: "dddddddddddddddd"} // a chat no item names
 )
@@ -26,18 +26,18 @@ var (
 var fxNow = time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC)
 
 func fxChat(c ChatRef, title, at string) Item {
-	return Item{Kind: KindChat, ID: "chat|" + c.Key(), Chat: c, Time: at, Title: title, Archived: c.Archived}
+	return Item{Kind: KindChat, ID: "chat|" + c.Key(), Chat: c, Time: at, Title: title}
 }
 
 func fxMsg(c ChatRef, seg, rec int, role, text, at string) Item {
 	return Item{Kind: KindMessage, ID: fmt.Sprintf("message|%s|%d|%d", c.Key(), seg, rec), Chat: c,
-		Role: role, Body: text, Time: at, Address: Address{Segment: seg, Record: rec}, Archived: c.Archived}
+		Role: role, Body: text, Time: at, Address: Address{Segment: seg, Record: rec}}
 }
 
 func fxFile(c ChatRef, seg, rec int, name, ctx, at, assetID, version string) Item {
 	return Item{Kind: KindFile, ID: fmt.Sprintf("file|%s|%d|%d", c.Key(), seg, rec), Chat: c,
 		Title: name, Context: ctx, Time: at, Address: Address{Segment: seg, Record: rec},
-		File: &FileInfo{AssetID: assetID, Version: version, Availability: AvailPresent}, Archived: c.Archived}
+		File: &FileInfo{AssetID: assetID, Version: version, Availability: AvailPresent}}
 }
 
 func fxSection(noteID, secID, title, heading, body, at string, rel ...ChatRef) Item {
