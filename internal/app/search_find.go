@@ -76,7 +76,8 @@ type findVisit struct {
 }
 
 // findVisitOf reads the optional visit parameters: now (the clock snapshot of
-// the visit), tz (an IANA zone), origin (the frozen chat) and cursor.
+// the visit), tz (an IANA zone), origin (the frozen chat), cursor and chat (a
+// candidate's chat key, which scopes the answer; G10F-2).
 func findVisitOf(r *http.Request, server time.Time) findVisit {
 	v := r.URL.Query()
 	vis := findVisit{env: findquery.Env{Now: server, Loc: time.UTC}, zone: "UTC"}
@@ -99,6 +100,7 @@ func findVisitOf(r *http.Request, server time.Time) findVisit {
 		}
 	}
 	vis.opt.Before, vis.opt.After, vis.opt.Cursor = searchCtxBefore, searchCtxAfter, v.Get("cursor")
+	vis.opt.Chat = v.Get("chat")
 	return vis
 }
 
