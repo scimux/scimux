@@ -135,6 +135,10 @@ func (a *app) searchCatalog() []searchSource {
 	return out
 }
 
+// findSources is the catalogue the index maintainer reads (stub until the
+// wiring lands).
+func (a *app) findSources() findindex.Sources { return findindex.Sources{} }
+
 // readLogMeta returns a log's meta header, or nil for a header-less/unreadable
 // log. It streams only the leading lines — the header is the first record by
 // construction — and is defensive: a missing file or a torn/malformed line is

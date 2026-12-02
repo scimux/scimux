@@ -6,6 +6,7 @@ import (
 	"sync"
 
 	"github.com/scimux/scimux/internal/backend"
+	"github.com/scimux/scimux/internal/findindex"
 )
 
 // splitRuntime is the process boundary in one place: the muxer, its private
@@ -16,6 +17,8 @@ type splitRuntime struct {
 	core        *backend.Server
 	web         *webSupervisor
 	stopRecover context.CancelFunc
+	find        *findindex.Runner
+	stopFind    func()
 	command     *Command
 	closeOnce   sync.Once
 	closeErr    error
