@@ -196,7 +196,7 @@ func TestSnapshotIsPrivateAndLivesOnlyInItsVersionedDirectory(t *testing.T) {
 	}
 }
 
-func TestSnapshotWritesAtMostEveryThirtySecondsWhileDirty(t *testing.T) {
+func TestSnapshotWritesAtMostEveryFiveMinutesWhileDirty(t *testing.T) {
 	lab := newRnLab(t)
 	lab.r = lab.runner(lab.dir)
 	rnTick(t, lab.r, rnT0)
@@ -206,9 +206,23 @@ func TestSnapshotWritesAtMostEveryThirtySecondsWhileDirty(t *testing.T) {
 	if got := snapText(t, lab.dir); got != first {
 		t.Fatal("the snapshot was written again 10 s after the last write")
 	}
-	rnTick(t, lab.r, rnT0.Add(30*time.Second))
+	rnTick(t, lab.r, rnT0.Add(5*time.Minute-time.Second))
+	if strings.Contains(snapText(t, lab.dir), "cadence token") {
+		t.Fatal("the dirty snapshot was written before 5 min")
+	}
+	rnTick(t, lab.r, rnT0.Add(5*time.Minute))
 	if !strings.Contains(snapText(t, lab.dir), "cadence token") {
-		t.Fatal("the dirty snapshot was not written at 30 s")
+		t.Fatal("the dirty snapshot was not written at 5 min")
+	}
+}
+
+// The snapshot is written at the fastest gzip level (gzip header XFL = 4): it is
+// rewritten every few minutes while a chat is active, so compression time is
+// the cost that matters, not the size of the file.
+func TestSnapshotUsesTheFastestGzipLevel(t *testing.T) {
+	raw := encodeSnapshot(nil, nil)
+	if len(raw) < 10 || raw[8] != 4 {
+		t.Fatalf("snapshot gzip header XFL = %d, want 4 (BestSpeed)", raw[8])
 	}
 }
 
