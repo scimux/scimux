@@ -64,6 +64,7 @@ type findAnswer struct {
 	Groups []struct {
 		Kind  string `json:"kind"`
 		ID    string `json:"id"`
+		UID   string `json:"uid"`
 		Title string `json:"title"`
 		Hits  []struct {
 			Role  string `json:"role"`
