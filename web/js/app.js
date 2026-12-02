@@ -1216,7 +1216,16 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, document, win
     /* G9 (G8-4): a note or bookmark removed since the answer is said so, not opened */
     checkTarget: t => findTargetGone(t),
     download: t => findDownload(t),
+    onOwnerTurn: o => findOwnerTurn(o),
   }));
+  /* findOwnerTurn moves a chat opened from a file to the turn that owns the file, once the
+     owner is read (F9): the pending jump a message row makes, if the chat is still that one. */
+  function findOwnerTurn(o){
+    if (!pendingJump || pendingJump.node !== o.node) return;
+    pendingJump = buildPendingJump(o.node, o.time, {}, Date.now());
+    chatFeature.invalidate();
+    refreshChat();
+  }
   /* findJump opens a Find result: its chat, its turn (a pending jump), its note
      section, its bookmark's source, or a chat by uid. G8 completes open-and-return. */
   function findJump(t){

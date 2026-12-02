@@ -41,7 +41,7 @@ import {
   closeTokens, MAX_INPUT,
 } from "./find-query.js";
 import * as nav from "./find-nav.js";
-import { assetInlineHTML, isImageName } from "./asset-preview.js";
+import { assetInlineHTML, isImageName, isTextName, fileFormatLabel } from "./asset-preview.js";
 
 /* ---------- public constants ---------- */
 
@@ -269,6 +269,25 @@ export function findTarget(row) {
 
 /* previewURL is GET /api/preview for one turn window. Find asks with live=1 (U-6): a
    deleted chat is refused there with 410. Any other caller keeps the base window. */
+/* A text file's preview is its first bytes, shown in at most this many lines and characters
+   (F8). The read is in memory only (R-cache). */
+export const FILE_PREVIEW_BYTES = 4096;
+export const FILE_PREVIEW_CHARS = 4000;
+export const FILE_PREVIEW_LINES = 60;
+
+/* boundPreviewText keeps the first lines and characters of a text preview and says when it
+   cut. */
+export function boundPreviewText(text) {
+  const lines = String(text || "").split("\n");
+  let out = lines.slice(0, FILE_PREVIEW_LINES).join("\n");
+  let truncated = lines.length > FILE_PREVIEW_LINES;
+  if (out.length > FILE_PREVIEW_CHARS) {
+    out = out.slice(0, FILE_PREVIEW_CHARS);
+    truncated = true;
+  }
+  return { text: out, truncated };
+}
+
 export function previewURL(uid, addr, live) {
   return "/api/preview?uid=" + encodeURIComponent(uid) + "&seg=" + (addr.segment || 0) +
     "&rec=" + (addr.record || 0) + "&at=" + encodeURIComponent(addr.time || "") +
@@ -479,21 +498,15 @@ function windowHTML(win, match, e, expanded) {
    shows its window (opts.win) when it has arrived, else its excerpt. */
 export function findPreviewHTML(row, opts = {}) {
   const e = opts.esc || escDefault;
+  if (row.kind === "file") return filePreviewHTML(row, opts, e);
   const chat = row.chat || {};
   const ex = row.excerpt || {};
-  const f = row.file || null;
   const head = `<p class="findpreviewkind">${e(KIND_LABEL[row.kind] ?? "")}</p>` +
     `<h3 class="findpreviewtitle">${e(chat.title || "")}</h3>`;
   let body;
   if (row.kind === "chat") {
     body = `<p class="findpreviewmeta">Created ${e(fmtWhen(row.time || ""))}</p>` +
       (row.activity ? `<p class="findpreviewmeta">Last activity ${e(fmtWhen(row.activity))}</p>` : "");
-  } else if (row.kind === "file") {
-    body = `<div class="findpreviewfile">` +
-      assetInlineHTML({ name: ex.match || "", src: `/api/nodes/${chat.node || ""}/assets/${f ? f.asset_id : ""}`,
-        availability: f ? f.availability : "" }) + `</div>` +
-      (f && f.availability === "present"
-        ? `<button class="findprimary" type="button" data-action="download">Download</button>` : "");
   } else if (opts.win && (opts.win.error || (opts.win.turns && opts.win.turns.length))) {
     body = windowHTML(opts.win, ex.match || "", e, opts.expanded || new Set());
   } else {
@@ -501,6 +514,39 @@ export function findPreviewHTML(row, opts = {}) {
       `<button class="findprimary" type="button" data-action="jump">Open</button>`;
   }
   return head + body;
+}
+
+/* filePreviewHTML is a file's pane (F8): its filename and format as the heading, the chat
+   and the local time beneath. An image is shown through the asset route; a text file shows
+   its bounded text once read (opts.file); another type says it has no preview. Download is
+   offered only when the bytes are present, and an unavailable file says so (assetInlineHTML). */
+function filePreviewHTML(row, opts, e) {
+  const chat = row.chat || {};
+  const f = row.file || null;
+  const name = row.title || (row.excerpt && row.excerpt.match) || "";
+  const avail = f ? f.availability : "";
+  const present = avail === "present";
+  const fmt = fileFormatLabel(name);
+  const head = `<p class="findpreviewkind">${e(KIND_LABEL.file)}</p>` +
+    `<h3 class="findpreviewtitle">${e(name)}${fmt ? ` <span class="findpreviewformat">${e(fmt)}</span>` : ""}</h3>` +
+    `<p class="findpreviewmeta" title="${e(row.time || "")}">${e(chat.title || "")} · ${e(fmtWhen(row.time || ""))}</p>`;
+  const src = `/api/nodes/${chat.node || ""}/assets/${f ? f.asset_id : ""}`;
+  let body;
+  if (!present || isImageName(name)) body = assetInlineHTML({ name, src, availability: avail });
+  else if (isTextName(name)) body = textPreviewHTML(opts.file, e);
+  else body = `<div class="findasset"><span class="findassetname">${e(name)}</span>` +
+    `<span class="findstatus">No preview for this file type.</span></div>`;
+  return head + `<div class="findpreviewfile">${body}</div>` +
+    (present ? `<button class="findprimary" type="button" data-action="download">Download</button>` : "");
+}
+
+/* textPreviewHTML is a text file's preview while its bytes are read, once read, or when the
+   read failed. */
+function textPreviewHTML(file, e) {
+  if (!file) return `<p class="findstatus">Loading preview…</p>`;
+  if (file.status === "failed") return `<p class="findstatus">The preview could not be loaded.</p>`;
+  return `<pre class="findpreviewtext">${e(file.text)}</pre>` +
+    (file.truncated ? `<p class="findstatus">Preview shortened.</p>` : "");
 }
 
 /* captureEditableCaret reads the caret of a contenteditable host (the composer) as text
@@ -644,6 +690,11 @@ export function createSearchFeature(deps){
   let pvOpen = new Set();
   let pvShown = "";
   let pvAnchored = null;
+  /* the text of the previewed file (F8): ftKey is its row, ftState what was read, ftAbort the
+     read still in flight */
+  let ftKey = "";
+  let ftState = null;
+  let ftAbort = null;
 
   function root(name){
     if (roots[name]) return roots[name];
@@ -1141,13 +1192,42 @@ export function createSearchFeature(deps){
     renderPreview();
   }
 
+  /* loadFileText reads the first bytes of the previewed text file (F8) from its asset route,
+     once per row, and holds them in memory for the visit only (R-cache). A new row
+     supersedes the read; a read that is superseded writes nothing. */
+  function loadFileText(row){
+    const want = !!row && row.kind === "file" && !!row.file && row.file.availability === "present" &&
+      isTextName(row.title || "");
+    const key = want ? row.id : "";
+    if (key === ftKey) return;
+    ftKey = key;
+    ftState = null;
+    if (ftAbort){ ftAbort.abort(); ftAbort = null; }
+    if (!key) return;
+    const ctl = new AbortCtrl();
+    ftAbort = ctl;
+    const finish = (state) => {
+      if (key !== ftKey) return;
+      ftState = state;
+      ftAbort = null;
+      renderPreview();
+    };
+    const src = "/api/nodes/" + ((row.chat || {}).node || "") + "/assets/" + row.file.asset_id;
+    fetchFn(src, { signal: ctl.signal, headers: { Range: "bytes=0-" + (FILE_PREVIEW_BYTES - 1) } }).then(async (r) => {
+      if (!r.ok) return finish({ status: "failed" });
+      return finish({ status: "ready", ...boundPreviewText(await r.text()) });
+    }).catch(() => finish({ status: "failed" }));
+  }
+
   function renderPreview(){
     const el = root("searchpreview");
     if (!el) return;
     const row = fnav.zone === nav.ZONE_PREVIEW ? flat[fnav.selected] : null;
     el.hidden = !row;
     if (row) loadPreview(row);
-    el.innerHTML = row ? findPreviewHTML(row, { esc, win: pvKey === row.id ? pvWin : null, expanded: pvOpen }) : "";
+    loadFileText(row);
+    el.innerHTML = row ? findPreviewHTML(row, { esc, win: pvKey === row.id ? pvWin : null, expanded: pvOpen,
+      file: ftKey === row.id ? ftState : null }) : "";
     followAnchor(el, row);
   }
 
@@ -1208,8 +1288,36 @@ export function createSearchFeature(deps){
      since the answer), Find opens again as it was, with the same visit, and the shell
      says why (contract item 5). */
   function jumpTo(target){
+    if (target.kind === "file") return handOffFile(target);
     if (target.kind !== "note" && target.kind !== "bookmark") return handOff(target);
     return checkGone(target, gone => gone ? stepBack(gone) : handOff(target));
+  }
+
+  /* handOffFile hands a file's jump on at once, as its own address (the base behaviour), and
+     then names the turn that owns the file to the shell (F9): the shell moves the chat to it
+     when it is read. A failed read names nothing, and the jump stays where it landed. */
+  function handOffFile(target){
+    const r = handOff(target);
+    ownerOf(target).then((owner) => {
+      if (owner !== target && typeof d.onOwnerTurn === "function") d.onOwnerTurn(owner);
+    });
+    return r;
+  }
+
+  /* ownerOf resolves the turn a file belongs to (F9). GET /api/preview at the file's own
+     address anchors its window on the owning turn, and that turn's time names it. The file's
+     record is not a turn's address, so the owner carries no uid or record and the chat matches
+     the turn by its time. A failed read keeps the file's own time: no dead end. */
+  function ownerOf(target){
+    const keep = () => target;
+    if (!target.uid) return Promise.resolve(target);
+    return fetchFn(previewURL(target.uid, { segment: target.segment, record: target.record }, true))
+      .then(async (r) => {
+        const win = r && r.ok ? await r.json() : null;
+        const turn = win && win.turns ? win.turns[win.anchor] : null;
+        return turn && turn.time ? { ...target, uid: "", segment: 0, record: 0, time: turn.time } : target;
+      })
+      .catch(keep);
   }
 
   function handOff(target){

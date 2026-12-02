@@ -1136,7 +1136,7 @@ test("a server correction and a local correction are shown distinct from zero re
 /* ---------- Find flow (G7): keys, zones, jump, download, tokens, storage ---------- */
 
 function findFlow(overrides = {}){
-  const jumps = [], downloads = [], origins = [];
+  const jumps = [], downloads = [], origins = [], owners = [];
   const writes = [];
   const storage = {
     _map: new Map(),
@@ -1171,6 +1171,7 @@ function findFlow(overrides = {}){
       wide: () => overrides.wide ?? true,
       zone: "UTC",
       onJump: overrides.onJump || (t => jumps.push(t)),
+      onOwnerTurn: overrides.onOwnerTurn || (o => owners.push(o)),
       download: t => downloads.push(t),
       checkTarget: overrides.checkTarget,
       chats: () => [{ title: "poller timeout", uid: "aaaaaaaaaaaaaaaa", node: "poller-timeout" },
@@ -1179,7 +1180,7 @@ function findFlow(overrides = {}){
   });
   h.feature.bind();
   h.feature.open();
-  return { ...h, jumps, downloads, origins, writes, requests, calls, storage };
+  return { ...h, jumps, downloads, origins, owners, writes, requests, calls, storage };
 }
 
 function key(h, k, extra = {}){
@@ -3333,10 +3334,12 @@ test("G10F3-F9 Enter on a file row jumps to the turn that owns the file, the way
   key(h, "ArrowDown");
   key(h, "Enter");
   await settle();
-  assert.equal(h.jumps.length, 1);
+  assert.equal(h.jumps.length, 1, "the jump happens at once, as a file's jump always did");
   assert.equal(h.jumps[0].kind, "file");
-  assert.equal(h.jumps[0].time, "2026-11-01T08:03:00Z", "the jump names the turn the file belongs to");
-  assert.equal(h.jumps[0].uid, "", "the file's own record is not used as the turn's address");
+  assert.equal(h.owners.length, 1, "then the turn the file belongs to is named");
+  assert.equal(h.owners[0].node, "poller-timeout");
+  assert.equal(h.owners[0].time, "2026-11-01T08:03:00Z", "the owner is the turn the file belongs to");
+  assert.equal(h.owners[0].uid, "", "the file's own record is not used as the turn's address");
 });
 
 test("G10F3-F9 the owning turn is asked for at the file's own address, live", async () => {
@@ -3360,9 +3363,10 @@ test("G10F3-F9 when the owning turn cannot be read, the jump still goes to the c
   await settle();
   assert.equal(h.jumps.length, 1, "no dead end");
   assert.equal(h.jumps[0].time, "2026-11-01T08:05:00Z", "the file's own time stands");
+  assert.equal(h.owners.length, 0, "no owner is named when none is read");
 });
 
-test("G10F3-F9 a tap on a file row takes the same owner-turn path as Enter", async () => {
+test("G10F3-F9 a tap on a file row names the same owning turn as Enter", async () => {
   const h = findFlow({
     previewFn: () => ({ ok: true, status: 200, json: async () => ({ turns: [{ time: "2026-11-01T08:02:00Z" }], anchor: 0 }) }),
   });
@@ -3372,5 +3376,6 @@ test("G10F3-F9 a tap on a file row takes the same owner-turn path as Enter", asy
   h.roots.searchfeed.dispatch("click", { target: rowEl });
   await settle();
   assert.equal(h.jumps.length, 1);
-  assert.equal(h.jumps[0].time, "2026-11-01T08:02:00Z");
+  assert.equal(h.owners.length, 1);
+  assert.equal(h.owners[0].time, "2026-11-01T08:02:00Z");
 });
