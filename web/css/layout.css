@@ -163,7 +163,7 @@
 .findsectionhead { margin: 0; padding: 10px 16px 4px; font-size: 11px; font-weight: 600; letter-spacing: .04em;
   text-transform: uppercase; color: var(--dim); }
 .findcount { font-weight: 400; }
-.findrow { position: relative; display: block; padding: 8px 16px 8px 19px; cursor: pointer; color: var(--ink); }
+.findrow { position: relative; display: block; padding: 8px 16px 6px 19px; cursor: pointer; color: var(--ink); }
 .findrow + .findrow { border-top: 1px solid var(--hairline); }
 .findrow:hover { background: color-mix(in srgb, var(--ink) 4%, transparent); }
 .findrow.selected { background: color-mix(in srgb, var(--work) 8%, transparent); }
@@ -184,8 +184,11 @@
 .findformat { border: 1px solid var(--hairline); border-radius: 3px; padding: 0 4px; font-size: 10px; }
 .findsnippet { display: block; font-size: 13px; line-height: 1.4; color: var(--dim); overflow-wrap: anywhere; margin-top: 2px; }
 .findsnippet mark { background: color-mix(in srgb, var(--attn) 40%, transparent); color: inherit; border-radius: 2px; }
-.findmeta { display: block; font-size: 12px; color: var(--dim); margin-top: 2px; overflow-wrap: anywhere; }
-.findsection { font-style: italic; }
+/* G7-16b: the owning chat, the section and the local time share one line; a long
+   chat title ends in an ellipsis rather than pushing the time to a line of its own. */
+.findmeta { display: block; font-size: 12px; color: var(--dim); margin-top: 2px; white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis; }
+.findmeta .findchat { display: inline; margin-top: 0; }
 .findsep { opacity: .6; }
 .findrowpv { font: inherit; font-size: 12px; color: var(--work); background: none; border: 0; padding: 2px 4px;
   margin-top: 2px; cursor: pointer; opacity: 0; }
@@ -195,6 +198,9 @@
 .findrowdl { font: inherit; font-size: 13px; color: var(--work); background: none; border: 1px solid var(--hairline);
   border-radius: 8px; padding: 4px 10px; margin-top: 6px; min-height: 32px; cursor: pointer; }
 .findthumb { display: block; width: 56px; height: 56px; object-fit: cover; border-radius: 6px; margin-top: 6px; }
+/* G7-16e: a thumbnail that failed to load is the file icon in the same box */
+.findthumbfallback { display: flex; align-items: center; justify-content: center; color: var(--dim); object-fit: initial; }
+.findthumbfallback .findcat { width: 24px; height: 24px; }
 .findasset { font-size: 13px; color: var(--ink); overflow-wrap: anywhere; }
 .findasset.unavailable .findstatus { display: block; padding: 4px 0 0; }
 #searchpreview { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 14px 16px;
@@ -206,6 +212,10 @@
 .findpreviewturn { margin: 0; font-size: 15px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
 .findpreviewturn mark { background: color-mix(in srgb, var(--attn) 40%, transparent); color: inherit; }
 .findpreviewmeta { margin: 0; font-size: 13px; color: var(--dim); }
+/* G8 f: the matched turn in full; the turns either side dimmed */
+.findpreviewturn.anchor { border-left: 2px solid var(--work); padding-left: 8px; }
+.findpreviewturn.dim { opacity: .55; }
+.findpreviewerror { color: var(--dim); font-style: normal; }
 .findprimary { align-self: flex-start; font: inherit; font-size: 14px; color: var(--work); background: none;
   border: 2px solid var(--work); border-radius: 8px; padding: 6px 14px; min-height: 36px; cursor: pointer; }
 .findprimary:focus-visible, .findrow:focus-visible, .findchoice:focus-visible, .findcand:focus-visible,

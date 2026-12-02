@@ -2084,6 +2084,7 @@ test("G7-16(a,b,d): result rows are upright, the meta line stays on one line, th
   };
   assert.doesNotMatch(rule(".findsection"), /italic/, "no group in a result list is italic");
   assert.match(rule(".findmeta"), /white-space: nowrap/, "the owning chat and the local time share one line");
+  assert.match(rule(".findmeta .findchat"), /display: inline/, "the owning chat is inline, so the time follows on the same line");
   assert.match(rule(".findrow"), /padding: 8px 16px 6px 19px/, "no empty band under the last line");
 });
 
@@ -2138,13 +2139,18 @@ test("G8(f): previewing a message fetches its window with GET only, and no promp
 
 test("G8(f,E66): a window that arrives after the selection moved never replaces the newer one", async () => {
   const pending = [];
-  const h = findFlow({ previewFn: (url) => new Promise(res => pending.push({ url, res })) });
+  /* three rows and no further pages, so the list stays put while the rows move */
+  const answer = findAnswerFixture();
+  answer.sections[0].more = 0;
+  answer.sections[0].next = "";
+  const h = findFlow({ answers: [answer], previewFn: (url) => new Promise(res => pending.push({ url, res })) });
   await typeQuery(h, "poller");
   key(h, "ArrowDown");
   key(h, "ArrowRight");
   await settle();
   assert.equal(pending.length, 1, "the message asked for its window");
   key(h, "ArrowLeft");
+  key(h, "ArrowDown");
   key(h, "ArrowDown");
   key(h, "ArrowRight");
   await settle();

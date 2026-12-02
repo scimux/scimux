@@ -188,11 +188,12 @@ export function findIconSVG(category) {
 /* ---------- Find (G7): the answer, normalised ---------- */
 
 /* PRIMARY_FIELD is the field a kind's primary line names; EVIDENCE is the phrase
-   a match names, in the user's words (G7-4). A bare browse names no evidence. */
+   a match names, in the user's words (G7-4). A bare browse names no evidence, and
+   a phrase that would only repeat the kind or the primary line is not shown
+   (G7-16c): "Message in message", "Bookmark in bookmark", a chat's title. */
 const PRIMARY_FIELD = { chat: "title", file: "filename", note: "title", message: "text", bookmark: "text" };
 const EVIDENCE = {
-  "chat|title": "in title", "note|title": "in title", "note|text": "in note",
-  "message|text": "in message", "bookmark|text": "in bookmark",
+  "note|title": "in title", "note|text": "in note section",
   "file|filename": "in file name", "file|source": "in its message", "file|text": "in file text",
 };
 const KIND_LABEL = { chat: "Chat", message: "Message", note: "Note", bookmark: "Bookmark", file: "File" };
@@ -285,6 +286,12 @@ export function formatLabel(name) {
   const n = String(name || "");
   const dot = n.lastIndexOf(".");
   return dot > 0 && dot < n.length - 1 ? n.slice(dot + 1).toUpperCase() : "";
+}
+
+/* thumbFallbackHTML is what a thumbnail becomes when its bytes fail to load: the
+   file icon in the same box, never a broken-image glyph (G7-16e). */
+export function thumbFallbackHTML() {
+  return `<span class="findthumb findthumbfallback">${findIconSVG("file")}</span>`;
 }
 
 /* findRowHTML is one result row, the same markup in both layouts; CSS decides what
@@ -401,9 +408,29 @@ export function findChooserHTML(ch, opts = {}) {
     `data-value="${e(v.value)}" aria-selected="${i === ch.index}">${e(v.label)}</div>`).join("") + `</div>`;
 }
 
+/* windowHTML is a message or bookmark preview's turn window (G8 f): the anchor
+   turn in full with its match marked, and the turn before and after it dimmed.
+   A window that failed says so and offers no Open. */
+function windowHTML(win, match, e) {
+  if (win.error) return `<p class="findpreviewturn findpreviewerror" role="status">${e(win.error)}</p>`;
+  const turns = win.turns || [];
+  const a = win.anchor | 0;
+  let out = "";
+  for (let i = Math.max(0, a - 1); i <= Math.min(turns.length - 1, a + 1); i++) {
+    const t = turns[i], text = t.text || "", cls = i === a ? "anchor" : "dim";
+    let body = e(text);
+    const at = match && text.length === text.toLowerCase().length ? text.toLowerCase().indexOf(match.toLowerCase()) : -1;
+    if (cls === "anchor" && at >= 0)
+      body = e(text.slice(0, at)) + `<mark>${e(text.slice(at, at + match.length))}</mark>` + e(text.slice(at + match.length));
+    out += `<p class="findpreviewturn ${cls}" data-role="${e(t.role || "")}">${body}</p>`;
+  }
+  return out + `<button class="findprimary" type="button" data-action="jump">Open</button>`;
+}
+
 /* findPreviewHTML is the preview pane (wide layouts): a turn with its context, the
    matching note section, the chat's created time, or a file with its own bytes and
-   Download as the primary action when the bytes are present. */
+   Download as the primary action when the bytes are present. A message or bookmark
+   shows its window (opts.win) when it has arrived, else its excerpt. */
 export function findPreviewHTML(row, opts = {}) {
   const e = opts.esc || escDefault;
   const chat = row.chat || {};
@@ -421,6 +448,8 @@ export function findPreviewHTML(row, opts = {}) {
         availability: f ? f.availability : "" }) + `</div>` +
       (f && f.availability === "present"
         ? `<button class="findprimary" type="button" data-action="download">Download</button>` : "");
+  } else if (opts.win && (opts.win.error || (opts.win.turns && opts.win.turns.length))) {
+    body = windowHTML(opts.win, ex.match || "", e);
   } else {
     body = `<p class="findpreviewturn">${e(ex.before || "")}<mark>${e(ex.match || "")}</mark>${e(ex.after || "")}</p>` +
       `<button class="findprimary" type="button" data-action="jump">Open</button>`;
@@ -483,6 +512,12 @@ export function createSearchFeature(deps){
   let origin = null;
   let sent = "";
   let bare = false;
+  /* The preview window of the previewed row (G8 f): pvKey is the row it belongs to,
+     pvSeq the request that may still write it (a stale answer is dropped, E66). */
+  let pvKey = "";
+  let pvWin = null;
+  let pvSeq = 0;
+  let pvAbort = null;
 
   function root(name){
     if (roots[name]) return roots[name];
@@ -823,12 +858,45 @@ export function createSearchFeature(deps){
     if (el) el.innerHTML = findChooserHTML(fnav.chooser, { esc });
   }
 
+  /* loadPreview asks GET /api/preview for a message's or a bookmark's turn window
+     when that row is previewed (G8 f). A new row supersedes the request in flight:
+     its answer is ignored, whenever it arrives (E66). Nothing is stored (R-cache). */
+  function loadPreview(row){
+    const t = findTarget(row);
+    /* a bookmark's window is its source chat's, addressed by the source uid (as findJump) */
+    const uid = row.kind === "bookmark" && t.sourceUid ? t.sourceUid : t.uid;
+    const key = (row.kind === "message" || row.kind === "bookmark") && uid ? row.id : "";
+    if (key === pvKey) return;
+    pvKey = key;
+    pvWin = null;
+    pvSeq++;
+    if (pvAbort){ pvAbort.abort(); pvAbort = null; }
+    if (!key || !fetchFn || !AbortCtrl) return;
+    const seq = pvSeq;
+    const ctl = new AbortCtrl();
+    pvAbort = ctl;
+    const url = "/api/preview?uid=" + encodeURIComponent(uid) + "&seg=" + (t.segment || 0) +
+      "&rec=" + (t.record || 0) + "&at=" + encodeURIComponent(t.time || "");
+    const done = (win) => {
+      if (seq !== pvSeq) return;
+      pvWin = win;
+      pvAbort = null;
+      renderPreview();
+    };
+    fetchFn(url, { signal: ctl.signal }).then(async (r) => {
+      if (r.status === 410) return done({ error: "This chat was deleted." });
+      if (!r.ok) return done({ error: "This chat could not be loaded." });
+      return done(await r.json());
+    }, () => done({ error: "This chat could not be loaded." }));
+  }
+
   function renderPreview(){
     const el = root("searchpreview");
     if (!el) return;
     const row = fnav.zone === nav.ZONE_PREVIEW ? flat[fnav.selected] : null;
     el.hidden = !row;
-    el.innerHTML = row ? findPreviewHTML(row, { esc }) : "";
+    if (row) loadPreview(row);
+    el.innerHTML = row ? findPreviewHTML(row, { esc, win: pvKey && pvKey === row.id ? pvWin : null }) : "";
   }
 
   /* renderAll paints the state: the zone on the panel, the token strip, the chooser,
@@ -999,6 +1067,14 @@ export function createSearchFeature(deps){
     return t.closest(sel);
   }
 
+  /* onFeedError: a thumbnail whose bytes failed becomes the file icon (G7-16e). The
+     error event does not bubble, so the feed listens in the capture phase. */
+  function onFeedError(e){
+    const t = e && e.target;
+    if (!t || t.tagName !== "IMG" || !t.classList.contains("findthumb")) return;
+    t.outerHTML = thumbFallbackHTML();
+  }
+
   function onFeedClick(e){
     const t = e.target;
     if (!t) return;
@@ -1084,6 +1160,7 @@ export function createSearchFeature(deps){
     on(root("searchinput"), "compositionstart", onComposition);
     on(root("searchinput"), "compositionend", onComposition);
     on(root("searchfeed"), "click", onFeedClick);
+    on(root("searchfeed"), "error", onFeedError, true);
     on(root("searchchooser"), "click", onChooserClick);
     on(root("searchtokens"), "click", onTokensClick);
     on(root("searchpreview"), "click", onPreviewClick);
@@ -1098,6 +1175,8 @@ export function createSearchFeature(deps){
     searchSeq++; /* invalidate a response even when an injected fetch ignores abort */
     if (searchAbort){ try { searchAbort.abort(); } catch {} searchAbort = null; }
     searchReturnFocus = null;
+    pvSeq++;
+    if (pvAbort){ try { pvAbort.abort(); } catch {} pvAbort = null; }
   }
 
   return {
