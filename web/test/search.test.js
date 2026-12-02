@@ -998,7 +998,7 @@ test("findRowHTML: evidence label, escaped excerpt, owning chat, archived and bo
   assert.doesNotMatch(safe, /<img src=x/, "history text is escaped, never markup");
   assert.match(safe, /&lt;img src=x/);
   const fileHTML = find.findRowHTML(file, { index: 2 });
-  assert.match(fileHTML, /File name/);
+  assert.match(fileHTML, /in file name/);
   assert.match(fileHTML, /class="findrowdl"/, "a present file carries its own download control");
   const bm = find.findRowHTML(findAnswerFixture().sections[1].rows[0], { index: 3 });
   assert.match(bm, /Archived/);
@@ -1019,7 +1019,7 @@ test("findRowHTML: an unavailable file says so and offers no download", () => {
 });
 
 test("findRowHTML: compact layout gets an inline thumbnail for image names, same renderer", () => {
-  const img = { kind: "file", id: "file|i", field: "filename", time: "2026-11-01T08:05:00Z",
+  const img = { kind: "file", id: "file|i", field: "filename", title: "shot.PNG", time: "2026-11-01T08:05:00Z",
     excerpt: { before: "", match: "shot.PNG", after: "" },
     chat: { kind: "live", node: "poller-timeout", uid: "aaaaaaaaaaaaaaaa", title: "poller timeout", archived: false },
     address: { segment: 0, record: 6 }, file: { asset_id: "a_2", version: 1, availability: "present" } };
@@ -1310,8 +1310,8 @@ test("removing a token keeps the others and asks again", async () => {
     { key: "in", value: "here", start: 7, end: 14, status: "ok" },
     { key: "from", value: "2026-11-01", start: 15, end: 30, status: "ok" }] })] });
   await typeQuery(h, "widget in:here from:2026-11-01");
-  h.roots.searchtokens.dispatch("click", { target: { closest: sel => sel === "[data-remove]" ? { dataset: { remove: "in" } } : null } });
-  assert.equal(h.roots.searchinput.value, "widget from:2026-11-01");
+  h.roots.searchtokens.dispatch("click", { target: { closest: sel => sel === "[data-remove]" ? { dataset: { remove: "0" } } : null } });
+  assert.equal(h.roots.searchinput.value, "widget from:2026-11-01", "the chip left; the open token stays in the field");
   assert.equal(h.requests.length, 2);
 });
 
@@ -1322,14 +1322,15 @@ test("the chooser opens on in: and a tap commits the token in place", async () =
   await settle();
   assert.match(h.roots.searchchooser.innerHTML, /role="listbox"/);
   h.roots.searchchooser.dispatch("click", { target: { closest: sel => sel === "[data-value]" ? { dataset: { value: "here" } } : null } });
-  assert.equal(h.roots.searchinput.value, "poller in:here");
+  assert.equal(h.roots.searchinput.value, "poller", "the chosen token became a chip and left the field");
+  assert.match(h.roots.searchtokens.innerHTML, /data-chip="0"/);
   assert.equal(h.roots.searchchooser.innerHTML, "");
 });
 
 test("the server's token statuses win once the answer arrives", async () => {
   const h = findFlow({ answers: [findAnswerFixture({ tokens: [
     { key: "from", value: "2026-03-29T02:30", start: 0, end: 20, status: "invalid", code: "ambiguous_precision" }] })] });
-  await typeQuery(h, "from:2026-03-29T02:30");
+  await typeQuery(h, "from:2026-03-29T02:30 ");
   assert.match(h.roots.searchtokens.innerHTML, /data-status="invalid"/);
 });
 
@@ -1401,7 +1402,7 @@ test("findTarget and chatTarget: missing chat, address and file give empty ident
 test("findRowHTML: unknown field, no index, no chat, no time, previewed and an unnamed file", () => {
   const bare = find.findRowHTML({ kind: "message", field: "odd" });
   assert.match(bare, /data-row="0"/);
-  assert.match(bare, /Match/);
+  assert.doesNotMatch(bare, /Match/, "no internal evidence label for an unknown field");
   assert.doesNotMatch(bare, /findwhen/);
   const prev = find.findRowHTML({ kind: "message", field: "text", chat: { title: "x" }, time: "2026-11-01T00:00:00Z",
     excerpt: { before: "a", match: "b", after: "c" } }, { index: 4, previewed: true, selected: false });
@@ -1412,7 +1413,7 @@ test("findRowHTML: unknown field, no index, no chat, no time, previewed and an u
   const compactFile = find.findRowHTML({ kind: "file", field: "filename", excerpt: { match: "plan.md" },
     file: { asset_id: "a", availability: "present" } }, { compact: true });
   assert.doesNotMatch(compactFile, /findthumb/, "a non-image file has no thumbnail");
-  const compactImg = find.findRowHTML({ kind: "file", field: "filename", excerpt: { match: "shot.jpg" },
+  const compactImg = find.findRowHTML({ kind: "file", field: "filename", title: "shot.jpg", excerpt: { match: "shot.jpg" },
     file: { asset_id: "a_3", availability: "present" } }, { compact: true });
   assert.match(compactImg, /src="\/api\/nodes\/\/assets\/a_3"/, "no chat node: the thumbnail has an empty node part");
 });
@@ -1448,7 +1449,7 @@ test("findTokensHTML: no tokens, a code as the tooltip, an unresolved token and 
 
 test("findChooserHTML: no chooser is no markup; no values says so", () => {
   assert.equal(find.findChooserHTML(null), "");
-  assert.match(find.findChooserHTML({ key: "from", index: 0, values: [] }), /No suggestions/);
+  assert.equal(find.findChooserHTML({ key: "from", index: 0, values: [] }), "", "no values: no placeholder");
   const two = find.findChooserHTML({ key: "from", index: 1, values: [{ value: "a", label: "A" }, { value: "b", label: "B" }] });
   assert.match(two, /data-value="a"[^>]*aria-selected="false"/);
 });
@@ -1500,7 +1501,7 @@ test("the find layer without its optional roots, chooser data or origin still se
   feature.destroy();
 });
 
-test("a field without a category or token root paints nothing for them; a chooser with no chats says no suggestions", async () => {
+test("a field without a category or token root paints nothing for them; a chooser with no chats shows nothing", async () => {
   const h = findFlow();
   h.roots.searchcat = el("span", { id: "searchcat" });
   h.roots.searchinput.value = "chats:";
@@ -1513,16 +1514,16 @@ test("a field without a category or token root paints nothing for them; a choose
   bareOne.roots.searchinput.value = "in:";
   bareOne.roots.searchinput.dispatch("input", { target: bareOne.roots.searchinput });
   await settle();
-  assert.match(bareOne.roots.searchchooser.innerHTML, /No suggestions/);
+  assert.equal(bareOne.roots.searchchooser.innerHTML, "", "no suggestions are not a placeholder");
   bareOne.feature.destroy();
 });
 
 test("a server token status that no longer matches the field is replaced by the lexer's own", async () => {
   const h = findFlow({ answers: [findAnswerFixture({ tokens: [
     { key: "from", value: "2026-03-29T02:30", start: 0, end: 20, status: "invalid", code: "ambiguous_precision" }] })] });
-  await typeQuery(h, "from:2026-03-29T02:30");
+  await typeQuery(h, "from:2026-03-29T02:30 ");
   assert.match(h.roots.searchtokens.innerHTML, /data-status="invalid"/);
-  h.roots.searchinput.value = "from:2026-03-29T02:30 x";
+  h.roots.searchinput.value = "x";
   h.roots.searchinput.dispatch("input", { target: h.roots.searchinput });
   await settle();
   assert.match(h.roots.searchtokens.innerHTML, /data-status="ok"/, "the typed text is not the answered text");
@@ -1823,7 +1824,8 @@ test("the chooser commits by Enter: the chosen chat's title is written as a toke
   await settle();
   key(h, "ArrowDown");
   key(h, "Enter");
-  assert.equal(h.roots.searchinput.value, "poller in:\"poller timeout\"");
+  assert.equal(h.roots.searchinput.value, "poller", "the chosen title became a chip");
+  assert.match(h.roots.searchtokens.innerHTML, /poller timeout/);
   assert.equal(h.roots.searchchooser.innerHTML, "", "the chooser closes on commit");
   assert.equal(h.requests.length, 1, "the new expression is asked for at once");
 });

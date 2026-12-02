@@ -342,6 +342,36 @@ function textUnit(r, i, st) {
 
 /* Token edits keep every other token and the free text. Spans are rune
    offsets, as the server reports them. */
+/* closeTokens promotes the tokens the field has finished into chips (G7-2): a
+   token followed by white space, or every token when closeAll (a paste, a chosen
+   suggestion, a recent query). It returns the raw text of each closed token in
+   order, and the field's text and caret without them; the one space that followed
+   a closed token goes with it. An open token (no space yet) stays in the field. */
+export function closeTokens(input, caret, closeAll = false) {
+  const r = Array.from(String(input ?? ""));
+  const cuts = [];
+  const closed = [];
+  for (const t of lexFind(input).tokens) {
+    const followed = t.end < r.length && isSpace(r[t.end]);
+    if (!closeAll && !followed) continue;
+    cuts.push([t.start, followed ? t.end + 1 : t.end]);
+    closed.push(r.slice(t.start, t.end).join(""));
+  }
+  if (!cuts.length) return { text: String(input ?? ""), caret, closed };
+  let gone = 0;
+  const kept = [];
+  let at = 0;
+  for (const [a, b] of cuts) {
+    kept.push(...r.slice(at, a));
+    if (a < caret) gone += Math.min(b, caret) - a;
+    at = b;
+  }
+  kept.push(...r.slice(at));
+  let text = kept.join("");
+  if (cuts[cuts.length - 1][1] >= r.length) text = text.replace(/\p{White_Space}+$/u, "");
+  return { text, caret: Math.min(Math.max(0, caret - gone), Array.from(text).length), closed };
+}
+
 export function removeToken(input, tok) {
   const r = Array.from(input);
   const head = trim(r.slice(0, tok.start).join(""));

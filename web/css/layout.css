@@ -147,7 +147,7 @@
 .findtokenx { font: inherit; font-size: 15px; line-height: 1; color: var(--dim); background: none;
   border: none; min-width: 24px; min-height: 24px; border-radius: 999px; cursor: pointer; }
 .findtokenx:active { background: var(--code-bg); }
-.findchooser { border-top: 1px solid var(--hairline); max-height: 30dvh; overflow-y: auto; }
+.findchooser { border-top: 1px solid var(--hairline); max-height: 50dvh; overflow-y: auto; }
 .findchoice { padding: 9px 16px; min-height: 36px; font-size: 15px; color: var(--ink); cursor: pointer; }
 .findchoice.selected { background: color-mix(in srgb, var(--work) 12%, transparent); outline: 2px solid var(--work);
   outline-offset: -2px; }
@@ -175,6 +175,21 @@
 .findex mark { background: color-mix(in srgb, var(--attn) 40%, transparent); color: inherit; border-radius: 2px; }
 .findchat { display: block; font-size: 12px; color: var(--dim); margin-top: 1px; }
 .findwhen { font-size: 11px; color: var(--dim); }
+/* G7-3/G7-4: the head (icon, kind, evidence), the primary line, the match line and
+   the meta line (owning chat, section, local time). Each piece wraps on its own. */
+.findhead { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 11px; color: var(--dim); }
+.findhead .findcat { width: 12px; height: 12px; flex: none; }
+.findkind { font-weight: 600; letter-spacing: .02em; }
+.findevidence { color: var(--ink); opacity: .75; }
+.findformat { border: 1px solid var(--hairline); border-radius: 3px; padding: 0 4px; font-size: 10px; }
+.findsnippet { display: block; font-size: 13px; line-height: 1.4; color: var(--dim); overflow-wrap: anywhere; margin-top: 2px; }
+.findsnippet mark { background: color-mix(in srgb, var(--attn) 40%, transparent); color: inherit; border-radius: 2px; }
+.findmeta { display: block; font-size: 12px; color: var(--dim); margin-top: 2px; overflow-wrap: anywhere; }
+.findsection { font-style: italic; }
+.findsep { opacity: .6; }
+.findrowpv { font: inherit; font-size: 12px; color: var(--work); background: none; border: 0; padding: 2px 4px;
+  margin-top: 2px; cursor: pointer; opacity: 0; }
+.findrow:hover .findrowpv, .findrow.selected .findrowpv, .findrowpv:focus-visible { opacity: 1; }
 .findtag { display: inline-block; margin-left: 6px; padding: 0 5px; font-size: 11px; line-height: 1.6;
   color: var(--dim); border: 1px solid var(--hairline); border-radius: 6px; }
 .findrowdl { font: inherit; font-size: 13px; color: var(--work); background: none; border: 1px solid var(--hairline);

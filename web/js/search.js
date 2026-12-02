@@ -35,10 +35,10 @@
  * (assetInlineHTML, isImageName). Does not import sheets.js, polling.js or app.js.
  */
 
-import { esc as escDefault } from "./format.js";
+import { esc as escDefault, fmtWhen } from "./format.js";
 import {
   lexFind, categoryOf, chooserOptions, chooserRequest, chooserReplace, correctionText, intervalLabel,
-  removeToken, MAX_INPUT,
+  closeTokens, MAX_INPUT,
 } from "./find-query.js";
 import * as nav from "./find-nav.js";
 import { assetInlineHTML, isImageName } from "./asset-preview.js";
@@ -187,7 +187,14 @@ export function findIconSVG(category) {
 
 /* ---------- Find (G7): the answer, normalised ---------- */
 
-const FIELD_LABEL = { title: "Chat title", filename: "File name", text: "Message", source: "Bubble source" };
+/* PRIMARY_FIELD is the field a kind's primary line names; EVIDENCE is the phrase
+   a match names, in the user's words (G7-4). A bare browse names no evidence. */
+const PRIMARY_FIELD = { chat: "title", file: "filename", note: "title", message: "text", bookmark: "text" };
+const EVIDENCE = {
+  "chat|title": "in title", "note|title": "in title", "note|text": "in note",
+  "message|text": "in message", "bookmark|text": "in bookmark",
+  "file|filename": "in file name", "file|source": "in its message", "file|text": "in file text",
+};
 const KIND_LABEL = { chat: "Chat", message: "Message", note: "Note", bookmark: "Bookmark", file: "File" };
 const SECTION_LABEL = { this_chat: "This chat", other_chats: "Other chats" };
 
@@ -266,34 +273,65 @@ function statusHTML(m, e) {
   }
 }
 
-/* findRowHTML is one result row, the same markup in both layouts; CSS decides
-   what the wide and the compact layout show. */
+/* excerptHTML is the raw excerpt with its match marked; every piece is escaped and
+   keeps the spaces the server put on it (G7-1). */
+function excerptHTML(ex, e) {
+  const mark = ex.match ? `<mark>${e(ex.match)}</mark>` : "";
+  return `${e(ex.before || "")}${mark}${e(ex.after || "")}`;
+}
+
+/* formatLabel is a file's format from its name: the extension in capitals, or "". */
+export function formatLabel(name) {
+  const n = String(name || "");
+  const dot = n.lastIndexOf(".");
+  return dot > 0 && dot < n.length - 1 ? n.slice(dot + 1).toUpperCase() : "";
+}
+
+/* findRowHTML is one result row, the same markup in both layouts; CSS decides what
+   the wide and the compact layout show (G7-3, G7-4). The head names the kind with
+   its icon and the evidence in the user's words; the primary line is the thing
+   itself (a title, a filename, a turn); a second line carries the match when the
+   match is elsewhere; the meta line names the owning chat and the local time. */
 export function findRowHTML(row, opts = {}) {
   const e = opts.esc || escDefault;
   const i = opts.index ?? 0;
+  const kind = row.kind || "";
   const chat = row.chat || {};
   const ex = row.excerpt || {};
   const f = row.file || null;
-  const name = row.kind === "file" ? (ex.match || "") : "";
+  const title = row.title || (kind === "chat" ? chat.title || "" : "");
+  const hasEx = !!(ex.match || ex.before || ex.after);
+  const onPrimary = !row.field || row.field === PRIMARY_FIELD[kind];
+  const primary = onPrimary && hasEx ? excerptHTML(ex, e) : e(title);
+  const snippet = !onPrimary && hasEx ? excerptHTML(ex, e) : "";
   const tags = [];
   if (chat.archived) tags.push(`<span class="findtag findarchived">Archived</span>`);
   if (row.bookmarked) tags.push(`<span class="findtag findbookmarked">Bookmarked</span>`);
   if (f && f.availability === "missing") tags.push(`<span class="findtag findmissing">Missing</span>`);
   if (f && f.availability === "archived") tags.push(`<span class="findtag findunavailable">Unavailable</span>`);
-  const thumb = opts.compact && f && isImageName(name)
-    ? assetInlineHTML({ name, src: `/api/nodes/${chat.node || ""}/assets/${f.asset_id}`, availability: f.availability })
+  const head = `<div class="findhead">${findIconSVG(kind)}<span class="findkind">${e(KIND_LABEL[kind] || "")}</span>` +
+    (kind === "file" && formatLabel(title) ? `<span class="findformat">${e(formatLabel(title))}</span>` : "") +
+    (row.field && EVIDENCE[kind + "|" + row.field] ? `<span class="findevidence">${e(EVIDENCE[kind + "|" + row.field])}</span>` : "") +
+    tags.join("") + `</div>`;
+  const meta = [];
+  if (kind !== "chat" && chat.title) meta.push(`<span class="findchat">${e(chat.title)}</span>`);
+  if (row.section) meta.push(`<span class="findsection">${e(row.section)}</span>`);
+  if (row.time) meta.push(`<time class="findwhen" datetime="${e(row.time)}" title="${e(row.time)}">${e(fmtWhen(row.time))}</time>`);
+  const thumb = opts.compact && f && isImageName(title)
+    ? assetInlineHTML({ name: title, src: `/api/nodes/${chat.node || ""}/assets/${f.asset_id}`, availability: f.availability })
     : "";
-  const dl = row.kind === "file" && f && f.availability === "present"
-    ? `<button class="findrowdl" type="button" data-download="${i}" aria-label="Download ${e(name)}">Download</button>`
+  const dl = kind === "file" && f && f.availability === "present"
+    ? `<button class="findrowdl" type="button" data-download="${i}" aria-label="Download ${e(title)}">Download</button>`
     : "";
+  const pv = opts.compact ? ""
+    : `<button class="findrowpv" type="button" data-preview="${i}" aria-label="Preview ${e(title || kind)}">Preview</button>`;
   const sel = !!opts.selected;
   return `<div class="findrow${sel ? " selected" : ""}${opts.previewed ? " previewed" : ""}" role="option" ` +
-    `id="find-row-${i}" data-row="${i}" data-kind="${e(row.kind)}" data-id="${e(row.id)}" aria-selected="${sel}">` +
-    `<span class="findlabel">${e(FIELD_LABEL[row.field] || "Match")}</span>` +
-    `<span class="findex">${e(ex.before || "")}<mark>${e(ex.match || "")}</mark>${e(ex.after || "")}</span>` +
-    `<span class="findchat">${e(chat.title || "")}</span>` +
-    (row.time ? `<time class="findwhen" datetime="${e(row.time)}">${e(row.time)}</time>` : "") +
-    tags.join("") + thumb + dl + `</div>`;
+    `id="find-row-${i}" data-row="${i}" data-kind="${e(kind)}" data-id="${e(row.id)}" aria-selected="${sel}">` +
+    head + `<span class="findex">${primary}</span>` +
+    (snippet ? `<span class="findsnippet">${snippet}</span>` : "") +
+    (meta.length ? `<span class="findmeta">${meta.join(`<span class="findsep" aria-hidden="true"> · </span>`)}</span>` : "") +
+    thumb + dl + pv + `</div>`;
 }
 
 function rowsHTML(rows, ctx) {
@@ -332,7 +370,7 @@ export function findSectionsHTML(model, opts = {}) {
   } else {
     list = rowsHTML(m.rows, ctx);
   }
-  if (!list && m.status === "ok" && !corrections.length) out += `<div class="empty">No matches.</div>`;
+  if (!list && m.status === "ok" && !corrections.length && !opts.chooserOpen) out += `<div class="empty">No matches.</div>`;
   return out + `<div role="listbox" id="searchlist" aria-label="Results">${list}</div>`;
 }
 
@@ -340,25 +378,24 @@ export function findSectionsHTML(model, opts = {}) {
    token, its status, and the interval a from:/until: token resolves to. */
 export function findTokensHTML(tokens, opts = {}) {
   const e = opts.esc || escDefault;
-  return (tokens || []).map((t) => {
+  return (tokens || []).map((t, i) => {
     const label = t.resolved
       ? intervalLabel(t.resolved, { zone: opts.zone || "UTC", locale: opts.locale || "en-GB", isUntil: t.key === "until" })
       : "";
-    return `<span class="findtoken" data-status="${e(t.status)}" data-start="${t.start}" data-end="${t.end}"` +
+    return `<span class="findtoken" data-chip="${i}" data-status="${e(t.status)}" data-start="${t.start}" data-end="${t.end}"` +
       (t.code ? ` title="${e(t.code)}"` : "") + `>` +
       `<span class="findtokenkey">${e(t.key)}:</span><span class="findtokenvalue">${e(t.value)}</span>` +
       (label ? `<span class="findtokenlabel">${e(label)}</span>` : "") +
-      `<button class="findtokenx" type="button" data-remove="${e(t.key)}" aria-label="Remove ${e(t.key)} filter">&times;</button>` +
+      `<button class="findtokenx" type="button" data-remove="${i}" aria-label="Remove ${e(t.key)} filter">&times;</button>` +
       `</span>`;
   }).join("");
 }
 
 /* findChooserHTML is the suggestion listbox of a key (type:, in:, from:, until:). */
 export function findChooserHTML(ch, opts = {}) {
-  if (!ch) return "";
+  if (!ch || !ch.values.length) return "";
   const e = opts.esc || escDefault;
   const head = `<div class="findchooser" role="listbox" aria-label="Suggestions for ${e(ch.key)}">`;
-  if (!ch.values.length) return head + `<div class="findchoice-none">No suggestions</div></div>`;
   return head + ch.values.map((v, i) =>
     `<div class="findchoice${i === ch.index ? " selected" : ""}" role="option" id="find-choice-${i}" ` +
     `data-value="${e(v.value)}" aria-selected="${i === ch.index}">${e(v.label)}</div>`).join("") + `</div>`;
@@ -376,7 +413,8 @@ export function findPreviewHTML(row, opts = {}) {
     `<h3 class="findpreviewtitle">${e(chat.title || "")}</h3>`;
   let body;
   if (row.kind === "chat") {
-    body = `<p class="findpreviewmeta">Created ${e(row.time || "")}</p>`;
+    body = `<p class="findpreviewmeta">Created ${e(fmtWhen(row.time || ""))}</p>` +
+      (row.activity ? `<p class="findpreviewmeta">Last activity ${e(fmtWhen(row.activity))}</p>` : "");
   } else if (row.kind === "file") {
     body = `<div class="findpreviewfile">` +
       assetInlineHTML({ name: ex.match || "", src: `/api/nodes/${chat.node || ""}/assets/${f ? f.asset_id : ""}`,
@@ -441,6 +479,7 @@ export function createSearchFeature(deps){
   let model = null;
   let flat = [];
   let localTokens = [];
+  let chips = [];
   let origin = null;
   let sent = "";
   let bare = false;
@@ -543,7 +582,7 @@ export function createSearchFeature(deps){
     origin = typeof d.origin === "function" ? d.origin() : null;
     fnav = { ...fnav, zone: nav.ZONE_FIELD, chooser: null };
     syncWide();
-    const val = fieldText();
+    const val = composed();
     if (normalizeSearchQuery(val).length < SEARCH_MIN && !bareCategory(val)) searchBlank();
     renderAll();
     rAF(() => focusInput());
@@ -684,21 +723,40 @@ export function createSearchFeature(deps){
     return typeof input.selectionStart === "number" ? input.selectionStart : input.value.length;
   }
 
+  function setCaretAt(input, at){
+    if (typeof input.setSelectionRange === "function") input.setSelectionRange(at, at);
+    else input.selectionStart = at;
+  }
+
   function setCaretEnd(input){
-    const n = input.value.length;
-    if (typeof input.setSelectionRange === "function") input.setSelectionRange(n, n);
-    else input.selectionStart = n;
+    setCaretAt(input, input.value.length);
+  }
+
+  /* composed is the whole query text: the chips in order, then what the field
+     holds. The server reads this; the field shows only the second part (G7-2). */
+  function composed(){
+    return [...chips, fieldText()].map((s) => s.trim()).filter((s) => s !== "").join(" ");
   }
 
   /* fieldEdited reads what the field now says: the lexer's tokens, the chooser,
      the category icon, and the request. A bare category asks at once; typed text
      waits the debounce. */
-  function fieldEdited(caret, immediate, closeChooser){
-    const q = fieldText();
+  function fieldEdited(caret, immediate, opts = {}){
+    const input = root("searchinput");
+    if (input){
+      const cut = closeTokens(input.value, caret, !!opts.closeAll);
+      if (cut.closed.length){
+        chips.push(...cut.closed);
+        input.value = cut.text;
+        setCaretAt(input, cut.caret);
+        caret = cut.caret;
+      }
+    }
+    const q = composed();
     clearTimeoutFn(searchDebounce);
     searchDebounce = null;
     localTokens = lexFind(q, { hasOrigin: !!origin }).tokens;
-    chooserAt(q, caret, !!closeChooser);
+    chooserAt(fieldText(), caret, !!opts.closeChooser);
     renderField(q);
     renderAll();
     if (!q.trim()){ runFind("", false); return; }
@@ -720,31 +778,44 @@ export function createSearchFeature(deps){
     if (cat) cat.innerHTML = findIconSVG(categoryOf(q));
   }
 
-  /* commitChoice writes a chosen value over the partial key, then asks at once. */
+  /* commitChoice writes a chosen value over the partial key; the finished token
+     becomes a chip, and the query is asked at once. */
   function commitChoice(key, value){
     const input = root("searchinput");
     input.value = chooserReplace(input.value, caretOf(input), key, value);
     fnav = { ...fnav, chooser: null };
     setCaretEnd(input);
-    fieldEdited(input.value.length, true, true);
+    fieldEdited(input.value.length, true, { closeChooser: true, closeAll: true });
   }
 
-  /* removeTok takes one token out of the field, the rest kept, and asks again. */
-  function removeTok(key){
+  /* removeChip takes one chip out of the query, the rest kept, and asks again. */
+  function removeChip(i){
+    if (!(i >= 0 && i < chips.length)) return;
+    chips.splice(i, 1);
+    fieldEdited(caretOf(root("searchinput")), true);
+  }
+
+  /* restoreChip puts a chip's raw text back into the field for editing, before
+     what the field holds, with the caret at the end of the restored text (G7-2). */
+  function restoreChip(i){
+    if (!(i >= 0 && i < chips.length)) return;
+    const raw = chips.splice(i, 1)[0];
     const input = root("searchinput");
-    const tok = localTokens.find((t) => t.key === key);
-    if (!tok) return;
-    input.value = removeToken(input.value, tok);
-    fieldEdited(input.value.length, true);
+    input.value = input.value.trim() ? raw + " " + input.value : raw;
+    setCaretAt(input, raw.length);
+    fieldEdited(raw.length, true);
   }
 
   /* ---- the list, the preview, the focus ---- */
 
+  /* renderTokens shows the chips: the first tokens of the query, which are the
+     closed ones (the field's own open token is not a chip). */
   function renderTokens(){
     const el = root("searchtokens");
     if (!el) return;
-    const current = model && model.q === fieldText() ? model.tokens : null;
-    el.innerHTML = findTokensHTML(mergeFindTokens(localTokens, current), { zone: zoneName, esc });
+    const q = composed();
+    const current = model && model.q === q ? model.tokens : null;
+    el.innerHTML = findTokensHTML(mergeFindTokens(localTokens, current).slice(0, chips.length), { zone: zoneName, esc });
   }
 
   function renderChooser(){
@@ -773,7 +844,7 @@ export function createSearchFeature(deps){
       const previewed = fnav.zone === nav.ZONE_PREVIEW ? fnav.selected : -1;
       feed.innerHTML = findSectionsHTML(model, { esc, browse: bare, compact: !fnav.wide,
         selected: fnav.zone === nav.ZONE_LIST || fnav.zone === nav.ZONE_PREVIEW ? fnav.selected : -1,
-        previewed, localCorrections: lexFind(fieldText()).corrections });
+        previewed, chooserOpen: !!fnav.chooser, localCorrections: lexFind(composed()).corrections });
     }
     const input = root("searchinput");
     if (input && input.setAttribute && flat.length)
@@ -847,14 +918,22 @@ export function createSearchFeature(deps){
       return;
     }
     if (!isOpen()) return;
+    if (e.key === "Backspace" && fnav.zone === nav.ZONE_FIELD && chips.length && fieldText() === ""){
+      e.preventDefault(); restoreChip(chips.length - 1); return;
+    }
     const ev = { key: e.key, isComposing: !!e.isComposing, ctrlKey: !!e.ctrlKey, metaKey: !!e.metaKey, altKey: !!e.altKey };
     if (e.key === "Escape") e.stopPropagation();
     dispatch(nav.onKey(fnav, ev), e);
   }
 
-  function onInput(){
+  /* isPaste: a paste or a drop finishes every token it holds, even the last one. */
+  function isPaste(e){
+    return /^insertFrom(Paste|Drop)/.test((e && e.inputType) || "");
+  }
+
+  function onInput(e){
     const input = root("searchinput");
-    fieldEdited(caretOf(input), false);
+    fieldEdited(caretOf(input), false, { closeAll: isPaste(e) });
   }
 
   function onComposition(e){
@@ -867,8 +946,10 @@ export function createSearchFeature(deps){
   }
 
   function onTokensClick(e){
-    const r = closest(e.target, "[data-remove]");
-    if (r) removeTok(r.dataset.remove);
+    const x = closest(e.target, "[data-remove]");
+    if (x){ removeChip(Number(x.dataset.remove)); return; }
+    const c = closest(e.target, "[data-chip]");
+    if (c) restoreChip(Number(c.dataset.chip));
   }
 
   function onPreviewClick(e){
@@ -928,12 +1009,19 @@ export function createSearchFeature(deps){
     if (rc){
       const q = rc.dataset.recent;
       const input = root("searchinput");
+      chips = [];
       if (input) input.value = q;
-      fieldEdited(q.length, true);
+      fieldEdited(q.length, true, { closeAll: true });
       return;
     }
     const dl = closest(t, "[data-download]");
     if (dl){ downloadRow(Number(dl.dataset.download)); return; }
+    const pv = closest(t, "[data-preview]");
+    if (pv){
+      /* the disclosure control: the same gesture as → on that row (G7-9) */
+      dispatch(nav.onKey({ ...fnav, selected: Number(pv.dataset.preview), zone: nav.ZONE_LIST }, { key: "ArrowRight" }), null);
+      return;
+    }
     const more = closest(t, ".findmore");
     if (more){ pageSection(more.dataset.section); return; }
     const cand = closest(t, "[data-key]");
