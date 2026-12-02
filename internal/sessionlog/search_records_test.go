@@ -197,6 +197,13 @@ func TestOwnerRuleOwnsEachRecordLikeReadTurnWindow(t *testing.T) {
 	if res, drop := r.Step(Event{T: "meta", Meta: &MetaEvent{UID: "aaaaaaaaaaaaaaaa"}}, nil); len(res) != 0 || len(drop) != 0 {
 		t.Fatalf("an untargeted meta record resolved %v dropped %v", res, drop)
 	}
+	if res, _ := r.Step(Event{T: "assistant", Text: "Agent: sure"}, nil); len(res) != 0 {
+		t.Fatalf("an untargeted assistant turn resolved %v", res)
+	}
+	// Whitespace-only text is not a turn: the record is owned by the turn before it.
+	if res, _ := r.Step(user("   "), []int{7}); !reflect.DeepEqual(res, []Resolved{{Key: 7, Owner: Owner{Turn: 2, Text: "Agent: sure"}}}) {
+		t.Fatalf("a blank user record resolved %v, want the preceding assistant turn", res)
+	}
 
 	// A new segment: a waiting record is dropped at the seam, unresolved.
 	r.Step(Event{T: "source", Source: &SourceEvent{}}, nil)

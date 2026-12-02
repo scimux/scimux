@@ -289,3 +289,20 @@ func TestBookmarkOwnedByTheFirstChatWithItsUID(t *testing.T) {
 		t.Fatalf("bookmark owner = %+v, want the first chat with the uid", bms)
 	}
 }
+
+// TestBookmarkWithoutAStampIsNeverAnOwnedItem: a bookmark with a UID and no
+// stamp is not an item, owned or not.
+func TestBookmarkWithoutAStampIsNeverAnOwnedItem(t *testing.T) {
+	path := writeLog(t, metaEv("poller-timeout", uidA), seamEv(), turnEv("user", at1, "Ada: stamped"))
+	items := mustProject(t, Input{
+		Chats:     []ChatSource{{Path: path, Node: "poller-timeout", Title: "poller timeout", Created: at0}},
+		Bookmarks: []Bookmark{{T: "", Text: "unstamped", UID: uidA, Segment: 1, Record: 2}},
+	})
+	if got := ofKind(items, KindBookmark); len(got) != 0 {
+		t.Fatalf("unstamped bookmark became items: %+v", got)
+	}
+	pass, err := ProjectFrom(ChatSource{Path: path}, Frontier{}, bookmarkMarks([]Bookmark{{T: "", UID: uidA, Segment: 1, Record: 2}}))
+	if err != nil || len(pass.Items) != 1 || pass.Items[0].Kind != KindMessage {
+		t.Fatalf("pass with an unstamped mark: %+v err %v, want the one message only", pass.Items, err)
+	}
+}

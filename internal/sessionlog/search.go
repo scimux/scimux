@@ -221,7 +221,6 @@ func ReadTurnWindow(path string, segment, record, before, after int) (window []t
 	rec, seg := 0, 0
 	var agent string
 	var rule OwnerRule
-	var anchorOwner Owner
 	anchored := false   // the target's owning turn is known
 	collecting := false // the anchor turn is in the ring: fill afterTurns
 
@@ -238,8 +237,8 @@ func ReadTurnWindow(path string, segment, record, before, after int) (window []t
 			targets = []int{0}
 		}
 		resolved, _ := rule.Step(ev, targets)
-		for _, r := range resolved {
-			anchorOwner, anchored = r.Owner, true
+		if len(resolved) > 0 {
+			anchored = true
 		}
 		if isTurn := (ev.T == "user" || ev.T == "assistant") && strings.TrimSpace(ev.Text) != ""; isTurn {
 			turn := chatTurn(ev, "", agent, 0, 0)
@@ -257,9 +256,9 @@ func ReadTurnWindow(path string, segment, record, before, after int) (window []t
 				}
 			}
 		}
-		// The anchor's turn is in the ring once it has been appended, so the
-		// window collects after it.
-		collecting = anchored && anchorOwner.Turn < rule.turns
+		// The anchor's turn is in the ring once this record is done, so the
+		// window collects from the next record on.
+		collecting = anchored
 		if ev.T == "source" {
 			seg++
 		}
