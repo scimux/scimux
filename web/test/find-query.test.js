@@ -457,3 +457,23 @@ test("chooserReplace: a missing input is empty; another key's partial, or a key 
   assert.equal(fq.chooserReplace("poller from:", 12, "in", "here"), "poller from: in:here", "the partial names another key");
   assert.equal(fq.chooserReplace("x-in:", 5, "in", "here"), "x-in: in:here", "no space before the key");
 });
+
+/* G7-2: a token followed by white space becomes a chip and leaves the field. */
+import { closeTokens } from "../js/find-query.js";
+
+test("closeTokens: finished tokens become chips, the rest stays in the field (G7-2)", () => {
+  const r = closeTokens("files:README.md in:here retry", 29, false);
+  assert.deepEqual(r.closed, ["files:README.md", "in:here"]);
+  assert.equal(r.text, "retry");
+  assert.equal(r.caret, 5);
+});
+
+test("closeTokens: an open token (no space yet) stays in the field; closeAll takes the last one too", () => {
+  assert.deepEqual(closeTokens("files:READ", 10, false), { text: "files:READ", caret: 10, closed: [] });
+  const all = closeTokens("until:2026-11-12", 16, true);
+  assert.deepEqual(all, { text: "", caret: 0, closed: ["until:2026-11-12"] });
+});
+
+test("closeTokens: a caret inside a closed token moves to where its text was cut", () => {
+  assert.deepEqual(closeTokens("in:here retry", 2, false), { text: "retry", caret: 0, closed: ["in:here"] });
+});

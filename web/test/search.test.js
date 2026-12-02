@@ -28,6 +28,7 @@ import {
 } from "../js/search.js";
 import { esc } from "../js/format.js";
 import * as find from "../js/search.js";
+import * as fq from "../js/find-query.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const searchSrc = readFileSync(join(__dirname, "../js/search.js"), "utf8");
@@ -1887,4 +1888,103 @@ test("a file preview with no excerpt still shows its bytes' state", () => {
   const html = find.findPreviewHTML({ kind: "file", chat: {}, file: { asset_id: "a_2", availability: "missing" } }, {});
   assert.match(html, /not available/);
   assert.doesNotMatch(html, /data-action="download"/);
+});
+
+/* ---- G7 fix-up (red): rows, chips, chooser and placeholders ---- */
+
+test("G7-3/G7-4: a file row reads as its filename with a kind label, an evidence phrase and a local time", () => {
+  const row = { kind: "file", id: "file|a|0|4", field: "", title: "notes.csv", time: "2026-09-22T02:07:00Z",
+    chat: { title: "poller timeout", node: "c" }, excerpt: { before: "", match: "", after: "" },
+    file: { asset_id: "as1", availability: "present" } };
+  const html = find.findRowHTML(row, { index: 0 });
+  assert.match(html, /<span class="findex">notes\.csv<\/span>/);
+  assert.match(html, /findkind">File</);
+  assert.doesNotMatch(html, /Match|Bubble source|Chat title/);
+  assert.match(html, /datetime="2026-09-22T02:07:00Z"/);
+  assert.doesNotMatch(html, />2026-09-22T02:07:00Z</, "the visible time is local, not raw ISO");
+  assert.match(html, /findchat">poller timeout</);
+});
+
+test("G7-3/G7-4: a file matched in its source bubble names its filename and says in its message", () => {
+  const row = { kind: "file", id: "file|a|0|4", field: "source", title: "notes.csv", time: "2026-09-22T02:07:00Z",
+    chat: { title: "poller timeout" }, excerpt: { before: "Ben: ", match: "retry", after: " lane" } };
+  const html = find.findRowHTML(row, { index: 0 });
+  assert.match(html, /<span class="findex">notes\.csv<\/span>/);
+  assert.match(html, /in its message/);
+  assert.match(html, /findsnippet">Ben: <mark>retry<\/mark> lane</);
+});
+
+test("G7-3/G7-4: a note hit reads as the note title, with its section and the matching text", () => {
+  const row = { kind: "note", id: "note|n|s1", field: "text", title: "Outline 00", section: "Section 1",
+    time: "2026-09-05T09:00:00Z", chat: {}, excerpt: { before: "", match: "retry", after: " plan" } };
+  const html = find.findRowHTML(row, { index: 0 });
+  assert.match(html, /<span class="findex">Outline 00<\/span>/);
+  assert.match(html, /in note/);
+  assert.match(html, /findsection">Section 1</);
+  assert.match(html, /findsnippet"><mark>retry<\/mark> plan/);
+});
+
+test("G7-3: a bare browse row shows its text, not an empty line", () => {
+  const row = { kind: "message", id: "message|a|0|1", field: "", time: "2026-09-22T02:07:00Z",
+    chat: { title: "poller timeout" }, excerpt: { before: "Agent: Frame render", match: "", after: "" } };
+  const html = find.findRowHTML(row, { index: 0 });
+  assert.match(html, /<span class="findex">Agent: Frame render<\/span>/);
+  assert.doesNotMatch(html, /in message/, "a browse has no evidence to name");
+});
+
+test("G7-5: a chat row's time is formatted locally and the ISO stamp is kept as the tooltip", () => {
+  const row = { kind: "chat", id: "chat|a", field: "title", title: "upload retry", time: "2026-09-22T02:07:00Z",
+    chat: { title: "upload retry" }, excerpt: { before: "upload ", match: "retry", after: "" } };
+  const html = find.findRowHTML(row, { index: 0 });
+  assert.match(html, /title="2026-09-22T02:07:00Z"/);
+  assert.match(html, /<time class="findwhen" datetime="2026-09-22T02:07:00Z"[^>]*>[^<]*2026/);
+});
+
+test("G7-4: the kind icon comes from the U-4 set, one per kind", () => {
+  for (const kind of ["chat", "message", "note", "bookmark", "file"]) {
+    const html = find.findRowHTML({ kind, id: "x", field: "", excerpt: {}, chat: {} }, { index: 0 });
+    assert.match(html, /<svg class="findcat"/, kind);
+  }
+});
+
+test("G9 preview disclosure (G7-9): a wide row carries a preview control, a compact row does not", () => {
+  const row = { kind: "message", id: "message|a|0|1", field: "text", excerpt: { before: "a", match: "b", after: "c" }, chat: {} };
+  assert.match(find.findRowHTML(row, { index: 2 }), /data-preview="2"/);
+  assert.doesNotMatch(find.findRowHTML(row, { index: 2, compact: true }), /data-preview/);
+});
+
+test("G7-7: a chooser with no values shows nothing, not a placeholder", () => {
+  assert.equal(find.findChooserHTML({ key: "files", at: 6, index: 0, values: [] }, { esc }), "");
+});
+
+test("G7-7: a chooser that is open says nothing about zero results", () => {
+  const answer = find.normalizeFindAnswer({ status: "ok", rows: [], sections: [] });
+  assert.doesNotMatch(find.findSectionsHTML(answer, { chooserOpen: true }), /No matches/);
+  assert.match(find.findSectionsHTML(answer, {}), /No matches/);
+});
+
+test("G7-2: each chip carries its index for a click (restore) and its remove control", () => {
+  const html = find.findTokensHTML([{ key: "files", value: "README.md", status: "ok", start: 0, end: 15 },
+    { key: "in", value: "here", status: "ok", start: 16, end: 23 }], { zone: "UTC" });
+  assert.match(html, /data-chip="0"/);
+  assert.match(html, /data-chip="1"/);
+  assert.match(html, /data-remove="1"/);
+});
+
+test("G7-10: a chat preview shows its created time and its last activity", () => {
+  const html = find.findPreviewHTML({ kind: "chat", id: "chat|a", field: "title", title: "upload retry",
+    time: "2026-09-22T02:07:00Z", activity: "2026-11-25T01:01:00Z", chat: { title: "upload retry" } }, {});
+  assert.match(html, /Created /);
+  assert.match(html, /Last activity /);
+  assert.doesNotMatch(html, /2026-11-25T01:01:00Z/, "the activity is shown local, not raw");
+});
+
+test("G7-8: the type: chooser offers all nine choices, and its box is not clipped to seven rows", () => {
+  const values = fq.chooserOptions("type", {});
+  assert.equal(values.length, 9);
+  assert.deepEqual(values.map((v) => v.value).slice(-2), ["md", "csv"]);
+  const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../css/layout.css"), "utf8");
+  const rule = css.match(/\.findchooser \{[^}]*\}/);
+  assert.ok(rule, "the chooser rule exists");
+  assert.match(rule[0], /max-height: 50dvh/, "nine 36px rows fit: the chooser may take half the viewport");
 });
