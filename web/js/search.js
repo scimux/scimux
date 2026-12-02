@@ -291,7 +291,7 @@ function statusHTML(m, e) {
       return `<div class="findstatus" role="status">More than one chat has that title. Pick the one you mean.</div>` +
         `<div class="findcands" role="group">` + m.candidates.map((c) =>
           `<button class="findcand" type="button" data-key="${e(c.key)}">${e(c.title)} ` +
-          `<span class="findcandtime">${e(c.time)}</span>` +
+          `<span class="findcandtime" title="${e(c.time)}">${e(fmtWhen(c.time))}</span>` +
           (c.archived ? ` <span class="findtag findarchived">Archived</span>` : "") + `</button>`).join("") +
         `</div>`;
     case "unknown_chat":
