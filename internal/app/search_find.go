@@ -47,11 +47,14 @@ type findRowJSON struct {
 	Kind       string              `json:"kind"`
 	ID         string              `json:"id"`
 	Field      string              `json:"field"`
+	Title      string              `json:"title,omitempty"`
+	Section    string              `json:"section,omitempty"`
 	Excerpt    findindex.Excerpt   `json:"excerpt"`
 	Chat       findChatJSON        `json:"chat"`
 	Address    findindex.Address   `json:"address"`
 	File       *findindex.FileInfo `json:"file,omitempty"`
 	Time       string              `json:"time"`
+	Activity   string              `json:"activity,omitempty"`
 	Bookmarked bool                `json:"bookmarked"`
 }
 
@@ -118,10 +121,10 @@ func findWarmAnswer(res findindex.Result, q findquery.Query, vis findVisit, head
 	ans := &findAnswerJSON{Status: findStatus(res.Status, res.Partial), Generation: res.Gen,
 		Zone: vis.zone, ZoneInvalid: vis.badZone, Tokens: tokensOf(q), Corrections: correctionsOf(q),
 		Total: res.Total, Candidates: res.Candidates, Next: res.Next, Partial: res.Partial,
-		Rows: rowsJSON(res.Rows, heads)}
+		Rows: rowsJSON(res.Rows, heads, res.Activity)}
 	for _, s := range res.Sections {
 		ans.Sections = append(ans.Sections, findSectionJSON{Name: s.Name, Total: s.Total,
-			More: s.Total - len(s.Rows), Next: s.Next, Rows: rowsJSON(s.Rows, heads)})
+			More: s.Total - len(s.Rows), Next: s.Next, Rows: rowsJSON(s.Rows, heads, res.Activity)})
 	}
 	return ans
 }
@@ -181,13 +184,29 @@ func correctionsOf(q findquery.Query) []findquery.Correction {
 	return q.Corrections
 }
 
-func rowsJSON(rows []findindex.Row, heads map[string]searchSource) []findRowJSON {
+// rowsJSON presents the rows of one answer; a chat row carries its chat's last
+// activity from act (the generation's table), when it has one.
+func rowsJSON(rows []findindex.Row, heads map[string]searchSource, act map[string]time.Time) []findRowJSON {
 	out := make([]findRowJSON, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, findRowJSON{Kind: string(r.Kind), ID: r.ID, Field: r.Field, Excerpt: r.Excerpt,
-			Chat: findChatOf(r.Chat, heads), Address: r.Address, File: r.File, Time: r.Time, Bookmarked: r.Bookmarked})
+		out = append(out, findRowJSON{Kind: string(r.Kind), ID: r.ID, Field: r.Field, Title: r.Title,
+			Section: r.Section, Excerpt: r.Excerpt, Chat: findChatOf(r.Chat, heads), Address: r.Address,
+			File: r.File, Time: r.Time, Activity: activityOf(r, act), Bookmarked: r.Bookmarked})
 	}
 	return out
+}
+
+// activityOf is a chat row's last activity in RFC 3339 (UTC); "" for other rows
+// and for a chat the table holds no message for.
+func activityOf(r findindex.Row, act map[string]time.Time) string {
+	if r.Kind != findindex.KindChat {
+		return ""
+	}
+	t, ok := act[r.Chat.Key()]
+	if !ok {
+		return ""
+	}
+	return t.UTC().Format(time.RFC3339)
 }
 
 func findChatOf(c findindex.ChatRef, heads map[string]searchSource) findChatJSON {

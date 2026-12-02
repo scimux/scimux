@@ -82,9 +82,9 @@ func TestSearchEvidenceNamesTheFieldAndKeepsTheRawExcerpt(t *testing.T) {
 		id, field, before, match, after string
 	}{
 		{"message|aaaaaaaaaaaaaaaa|0|5", FieldText, "Ben: <b>", "retry", "</b> tags stay raw"},
-		{"file|aaaaaaaaaaaaaaaa|0|4", FieldSource, "Ada:", "retry", "the poller now"},
-		{"note|20260905T090000-aaaaaaaa|20260905T090100-s1", FieldText, "", "retry", "plan for the lane"},
-		{"message|aaaaaaaaaaaaaaaa|0|3", FieldText, "Agent:", "Retry", "queued for the lane"},
+		{"file|aaaaaaaaaaaaaaaa|0|4", FieldSource, "Ada: ", "retry", " the poller now"},
+		{"note|20260905T090000-aaaaaaaa|20260905T090100-s1", FieldText, "", "retry", " plan for the lane"},
+		{"message|aaaaaaaaaaaaaaaa|0|3", FieldText, "Agent: ", "Retry", " queued for the lane"},
 	}
 	for _, c := range cases {
 		r := rowByID(t, retry.Rows, c.id)

@@ -324,6 +324,17 @@ func Searchable(ev Event) (role, text string) {
 // context is trimmed to a word boundary when it was cut mid-word and whitespace
 // is collapsed for display. Spans are raw — the caller escapes them.
 func Excerpt(text string, qLower []rune, before, after int) (b, m, a string, ok bool) {
+	return excerpt(text, qLower, before, after, false)
+}
+
+// ExcerptSpaced is Excerpt for a client that joins the pieces as they are: the
+// space that faces the match stays on its piece, so "signal retry lane" keeps
+// its word breaks (G7-1). The match and the partial-word trimming are the same.
+func ExcerptSpaced(text string, qLower []rune, before, after int) (b, m, a string, ok bool) {
+	return excerpt(text, qLower, before, after, true)
+}
+
+func excerpt(text string, qLower []rune, before, after int, facing bool) (b, m, a string, ok bool) {
 	orig := []rune(text)
 	low := make([]rune, len(orig))
 	for i, r := range orig {
@@ -351,7 +362,16 @@ func Excerpt(text string, qLower []rune, before, after int) (b, m, a string, ok 
 	if as < len(orig) {
 		aRunes = trimTrailingPartialWord(aRunes)
 	}
-	return CollapseWS(bRunes), CollapseWS(orig[idx:end]), CollapseWS(aRunes), true
+	b, a = CollapseWS(bRunes), CollapseWS(aRunes)
+	if facing {
+		if n := len(bRunes); b != "" && n > 0 && unicode.IsSpace(bRunes[n-1]) {
+			b += " "
+		}
+		if n := len(aRunes); a != "" && n > 0 && unicode.IsSpace(aRunes[0]) {
+			a = " " + a
+		}
+	}
+	return b, CollapseWS(orig[idx:end]), a, true
 }
 
 // IndexRunes returns the index of the first occurrence of needle in hay, or -1.

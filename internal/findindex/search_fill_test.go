@@ -22,7 +22,7 @@ func TestSearchHeadingWordStartIsTierOneAndMidWordIsBody(t *testing.T) {
 		"note|20260905T090000-aaaaaaaa|20260905T090200-s2": "2",
 	} {
 		r := rowByID(t, word.Rows, id)
-		if want := (Excerpt{Match: "Section", After: after}); r.Tier != 1 || r.Field != FieldText || r.Excerpt != want {
+		if want := (Excerpt{Match: "Section", After: " " + after}); r.Tier != 1 || r.Field != FieldText || r.Excerpt != want {
 			t.Errorf("%s: tier %d field %q excerpt %+v, want tier 1 text %+v", id, r.Tier, r.Field, r.Excerpt, want)
 		}
 	}
@@ -77,7 +77,7 @@ func TestSearchBestFieldKeepsTheEarlierOfEqualOrWorseTiers(t *testing.T) {
 	})
 	res := ix.Search(findquery.Query{Terms: "lane"}, Options{Before: 10, After: 10})
 	r := rowByID(t, res.Rows, "note|20261201T000000-cccccccc|20261201T000100-s1")
-	if r.Tier != 1 || r.Field != FieldText || r.Excerpt != (Excerpt{Match: "lane", After: "tidy"}) {
+	if r.Tier != 1 || r.Field != FieldText || r.Excerpt != (Excerpt{Match: "lane", After: " tidy"}) {
 		t.Errorf("heading and body both match: tier %d field %q excerpt %+v, want the tier-1 heading", r.Tier, r.Field, r.Excerpt)
 	}
 }

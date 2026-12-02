@@ -81,6 +81,7 @@ type Row struct {
 	Bookmarked bool
 	Tier       int
 	Role       string // messages: user | assistant
+	Section    string // notes: the section's title ("" for the note itself)
 }
 
 // Section is one group of the grouped view: its rows, its total and the cursor
@@ -112,6 +113,7 @@ type Result struct {
 	Gen        uint64
 	Partial    bool
 	Next       string
+	Activity   map[string]time.Time // chat key -> newest message time, for chat rows (U-4)
 }
 
 // thisChatShown is how many of This chat's strongest rows the grouped view
@@ -181,10 +183,12 @@ func searchSegments(ctx context.Context, gen uint64, partial bool, segs []*Index
 	res.Status, res.Total = StatusOK, len(hits)
 	if grouped {
 		res.Sections = groupedPages(hits, merged, terms, opt, gen, qh, c, opt.Cursor != "")
+		res.Activity = act
 		return res, nil
 	}
 	start, end := window(len(hits), c.off, pageSize(opt.Limit))
 	res.Rows = rowsOf(hits[start:end], merged, terms, opt)
+	res.Activity = act
 	if end < len(hits) {
 		res.Next = encodeCursor(gen, "", end, qh)
 	}
@@ -601,16 +605,34 @@ func mergeBookmarks(hits []hit) ([]hit, map[*entry]bool) {
 }
 
 // rowOf is the presentation of one hit. The excerpt is the raw text around the
-// match in the matched field.
+// match in the matched field; a bare browse has no match and shows the opening
+// text of its primary field instead.
 func rowOf(h hit, bookmarked bool, terms string, opt Options) Row {
 	e := h.e
 	it := e.item
 	r := Row{Kind: it.Kind, ID: it.ID, Chat: it.Chat, Time: it.Time, Title: it.Title, Role: it.Role,
-		Address: it.Address, File: it.File, Archived: it.Archived, Bookmarked: bookmarked, Tier: h.tier}
+		Address: it.Address, File: it.File, Archived: it.Archived, Bookmarked: bookmarked, Tier: h.tier,
+		Section: it.Heading}
 	if h.field >= 0 {
 		r.Field = e.fieldName(h.field)
-		b, m, a, _ := sessionlog.Excerpt(e.rawField(h.field), []rune(terms), opt.Before, opt.After)
+		b, m, a, _ := sessionlog.ExcerptSpaced(e.rawField(h.field), []rune(terms), opt.Before, opt.After)
 		r.Excerpt = Excerpt{Before: b, Match: m, After: a}
+	} else {
+		r.Excerpt = Excerpt{Before: browseHead(e, opt)}
 	}
 	return r
+}
+
+// browseHead is the opening text of a bare browse row, within the excerpt
+// window: the title of a chat, note or file, the body of a message or bookmark.
+func browseHead(e *entry, opt Options) string {
+	field := 0
+	if k := e.item.Kind; k == KindMessage || k == KindBookmark {
+		field = 2
+	}
+	rs := []rune(e.rawField(field))
+	if n := opt.Before + opt.After; n < len(rs) {
+		rs = rs[:n]
+	}
+	return sessionlog.CollapseWS(rs)
 }
