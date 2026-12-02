@@ -983,7 +983,7 @@ export function createSearchFeature(deps){
       pvAbort = null;
       renderPreview();
     };
-    checkGone(t, gone => {
+    const show = (gone) => {
       if (seq !== pvSeq) return;
       if (gone) return done({ error: gone });
       if (!windowed) return done({});
@@ -992,7 +992,10 @@ export function createSearchFeature(deps){
         if (!r.ok) return done({ error: "This chat could not be loaded." });
         return done(await r.json());
       }, () => done({ error: "This chat could not be loaded." }));
-    });
+    };
+    /* only a note or a bookmark is asked of the shell (G10F-F1) */
+    if (checked) checkGone(t, show);
+    else show("");
   }
 
   /* toggleTurn expands or clamps one neighbour turn of the pane in place (G9). */
@@ -1089,7 +1092,9 @@ export function createSearchFeature(deps){
      is "" at once, so a jump stays synchronous. */
   function checkGone(t, then){
     if (typeof d.checkTarget !== "function") return then("");
-    return d.checkTarget(t).then(then);
+    const answer = d.checkTarget(t);
+    if (answer && typeof answer.then === "function") return answer.then(then);
+    return then(answer);
   }
 
   /* dropVisit ends the visit when the chat is chosen some other way than a jump (U-7);

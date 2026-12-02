@@ -1233,11 +1233,11 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, document, win
     if (t.kind === "bookmark") return void setBookmarksOpen(true);
     toast("This chat is unavailable.");
   }
-  /* findTargetGone answers "" while a note or a bookmark that Find lists is still
-     there, else the sentence to say (G9, G8-4; the rules are search.js's). */
+  /* findTargetGone answers a Promise of "" while a note or a bookmark that Find lists
+     is still there, else the sentence to say (G9, G8-4; the rules are search.js's). */
   function findTargetGone(t){
     if (t.kind === "note") return api("/api/notes/" + encodeURIComponent(t.noteId)).then(() => "", err => noteGoneMessage(err && err.status));
-    return bookmarkGoneMessage(t, getUI().bookmarks);
+    return Promise.resolve(bookmarkGoneMessage(t, getUI().bookmarks));
   }
   /* findDownload fetches a present file's bytes through the asset route, as a link. */
   function findDownload(t){
