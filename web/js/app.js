@@ -1217,7 +1217,24 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, document, win
     checkTarget: t => findTargetGone(t),
     download: t => findDownload(t),
     onOwnerTurn: o => findOwnerTurn(o),
+    focusJump: (plan, t) => findFocusJump(plan, t),
   }));
+  /* findFocusJump puts the keyboard where a keyboard jump leaves it (U-8): the chat's composer,
+     at the end of its draft, when the chat takes a message; a note's matching section. A tap
+     never gets here (search.js decides). */
+  function findFocusJump(plan, t){
+    if (plan === "section"){
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        const sec = [...document.querySelectorAll("#wssections .wssec")].find(x => x.dataset.sec === t.sectionId);
+        if (sec){ sec.setAttribute("tabindex", "-1"); sec.focus({ preventScroll: true }); }
+      }));
+      return;
+    }
+    requestAnimationFrame(() => {
+      const prompt = $("#prompt");
+      if (prompt && prompt.getAttribute("contenteditable") === "true") focusAtEnd(prompt);
+    });
+  }
   /* findOwnerTurn moves a chat opened from a file to the turn that owns the file, once the
      owner is read (F9): the pending jump a message row makes, if the chat is still that one. */
   function findOwnerTurn(o){
@@ -1506,9 +1523,11 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, document, win
   function renderChatBack(){
     const btn = $("#chatback");
     if (!btn) return;
-    const st = chatBackState(returnCtx);
+    const st = chatBackState(returnCtx, { mac: /Mac|iPhone|iPad|iPod/.test(navigator.platform || "") });
     btn.innerHTML = st.html;
     btn.setAttribute("aria-label", st.ariaLabel);
+    if (st.title) btn.setAttribute("title", st.title);
+    else btn.removeAttribute("title");
     btn.classList.toggle("hasreturn", st.hasReturn);
   }
   function returnFromChat(){

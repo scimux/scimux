@@ -211,3 +211,11 @@ test("app.js decides mapStays before the dock transition, from isFull() alone", 
   assert.doesNotMatch(call[1], /isDock\(\)/,
     "must not consult isDock() — it is still false when selectNode runs");
 });
+
+/* ---------- G10F3-U8: the search return names its shortcut ---------- */
+test("G10F3-U8 the return to Search names ⌘K on Apple platforms and Ctrl+K elsewhere in its tooltip", () => {
+  assert.equal(chatBackState(makeReturnContext(RETURN_SEARCH), { mac: true }).title, "Return to Search (⌘K)");
+  assert.equal(chatBackState(makeReturnContext(RETURN_SEARCH)).title, "Return to Search (Ctrl+K)");
+  assert.equal(chatBackState(makeReturnContext(RETURN_MAP), { mac: true }).title, "", "no tooltip for the other returns");
+  assert.equal(chatBackState(null).title, "");
+});

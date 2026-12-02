@@ -3382,13 +3382,13 @@ test("G10F3-F9 a tap on a file row names the same owning turn as Enter", async (
 });
 
 /* ---------- G10F3-U8: a keyboard jump lands in the message and the prompt ---------- */
-test("G10F3-U8 the keyboard decision: a jump from the keyboard asks for the prompt, a note's for its section, a tap for nothing", () => {
-  assert.equal(find.jumpFocusPlan({ via: "key", kind: "message" }), "prompt");
-  assert.equal(find.jumpFocusPlan({ via: "key", kind: "file" }), "prompt");
-  assert.equal(find.jumpFocusPlan({ via: "key", kind: "bookmark" }), "prompt");
-  assert.equal(find.jumpFocusPlan({ via: "key", kind: "chat" }), "prompt");
+test("G10F3-U8 the keyboard decision: a jump from the keyboard asks for the composer, a note's for its section, a tap for nothing", () => {
+  assert.equal(find.jumpFocusPlan({ via: "key", kind: "message" }), "composer");
+  assert.equal(find.jumpFocusPlan({ via: "key", kind: "file" }), "composer");
+  assert.equal(find.jumpFocusPlan({ via: "key", kind: "bookmark" }), "composer");
+  assert.equal(find.jumpFocusPlan({ via: "key", kind: "chat" }), "composer");
   assert.equal(find.jumpFocusPlan({ via: "key", kind: "note" }), "section");
-  assert.equal(find.jumpFocusPlan({ via: "tap", kind: "message" }), null, "a tap never focuses the prompt");
+  assert.equal(find.jumpFocusPlan({ via: "tap", kind: "message" }), null, "a tap never focuses the composer");
   assert.equal(find.jumpFocusPlan({ via: "tap", kind: "note" }), null);
   assert.equal(find.jumpFocusPlan({ kind: "message" }), null, "no keyboard, no focus");
 });
@@ -3399,7 +3399,7 @@ test("G10F3-U8 Enter in the list asks the shell to focus the prompt for a messag
   key(h, "ArrowDown");
   key(h, "Enter");
   assert.equal(h.focusJumps.length, 1);
-  assert.equal(h.focusJumps[0].plan, "prompt");
+  assert.equal(h.focusJumps[0].plan, "composer");
   assert.equal(h.focusJumps[0].kind, "message");
 });
 
@@ -3411,7 +3411,7 @@ test("G10F3-U8 a tap on a row asks for no focus at all", async () => {
   assert.deepEqual(h.focusJumps, [], "and does not focus the prompt");
 });
 
-test("G10F3-U8 Enter on a note row asks for the note's section, and Enter in the preview's jump action asks for the prompt", async () => {
+test("G10F3-U8 Enter on a note row asks for the note's section, and Enter in the preview's jump action asks for the composer", async () => {
   const note = findAnswerFixture({ sections: [{ name: "this_chat", total: 1, more: 0, next: "", rows: [
     { kind: "note", id: "note|n1", field: "text", title: "release notes", time: "2026-11-01T08:00:00Z",
       excerpt: { before: "", match: "poller", after: "" }, chat: { kind: "note", title: "" },
@@ -3432,5 +3432,5 @@ test("G10F3-U8 Enter on a note row asks for the note's section, and Enter in the
   key(g, "ArrowRight");
   await settle();
   key(g, "Enter");
-  assert.equal(g.focusJumps.at(-1).plan, "prompt", "the preview's jump is a keyboard jump too");
+  assert.equal(g.focusJumps.at(-1).plan, "composer", "the preview's jump is a keyboard jump too");
 });

@@ -79,19 +79,22 @@ export function returnLabel(ctx){
    item 3), and the shell frames it as a pill. A note's origin is a name the
    user gave it, so it is quoted; Map and Search are places in the UI and are
    not. Without a context the control stays the plain parent-pane back button. */
-export function chatBackState(ctx){
+export function chatBackState(ctx, { mac = false } = {}){
   const label = returnLabel(ctx);
   const hasReturn = !!(ctx && ctx.kind);
   if (!hasReturn){
-    return { hasReturn, label, html: "&#8249; " + esc(label), ariaLabel: "back to " + label };
+    return { hasReturn, label, html: "&#8249; " + esc(label), ariaLabel: "back to " + label, title: "" };
   }
   const named = ctx.kind === RETURN_NOTE && label !== GENERIC_LABEL[RETURN_NOTE];
   const shown = named ? "&#8220;" + esc(label) + "&#8221;" : esc(label);
+  /* the search return names the shortcut that reaches it too (U-8): ⌘K on Apple platforms */
+  const title = ctx.kind === RETURN_SEARCH ? "Return to Search (" + (mac ? "⌘K" : "Ctrl+K") + ")" : "";
   return {
     hasReturn,
     label,
     html: "&#8249; Return to " + shown,
     ariaLabel: "return to " + label,
+    title,
   };
 }
 

@@ -549,6 +549,15 @@ function textPreviewHTML(file, e) {
     (file.truncated ? `<p class="findstatus">Preview shortened.</p>` : "");
 }
 
+/* jumpFocusPlan says where the keyboard goes after a jump (U-8): a keyboard jump puts the caret
+   in the chat's composer, at the end of its draft (the shell checks the chat takes a message),
+   and a note's jump focuses the note's section. A tap focuses nothing, so no soft keyboard covers
+   the target. Null when there is no focus to move. */
+export function jumpFocusPlan(t) {
+  if (!t || t.via !== "key") return null;
+  return t.kind === "note" ? "section" : "composer";
+}
+
 /* captureEditableCaret reads the caret of a contenteditable host (the composer) as text
    offsets, so it survives the host losing and regaining focus (G10F3-F5b). The offsets
    count the host's text in document order, as a Range does; null when the selection is
@@ -1276,12 +1285,16 @@ export function createSearchFeature(deps){
     if (act && typeof act.focus === "function") act.focus();
   }
 
-  function jumpRow(i){
+  /* jumpRow opens a row. via is "key" for Enter (list or preview) and "tap" for a click: only
+     a keyboard jump takes the keyboard on (U-8). */
+  function jumpRow(i, via){
     const row = flat[i];
     if (!row) return;
     recordRecent(sent, storage);
     close();
-    jumpTo(findTarget(row));
+    const t = findTarget(row);
+    t.via = via;
+    jumpTo(t);
   }
 
   /* jumpTo hands a result to the shell. When the shell says its target is gone (removed
@@ -1320,8 +1333,12 @@ export function createSearchFeature(deps){
       .catch(keep);
   }
 
+  /* handOff hands the target to the shell; a keyboard jump that lands also asks the shell
+     where the keyboard goes (U-8). */
   function handOff(target){
-    if (typeof d.onJump === "function" && d.onJump(target) === false) open({ nopop: true });
+    if (typeof d.onJump === "function" && d.onJump(target) === false) return open({ nopop: true });
+    const plan = jumpFocusPlan(target);
+    if (plan && typeof d.focusJump === "function") d.focusJump(plan, target);
   }
 
   /* stepBack: the target was removed since the answer. Find reopens as it was, and the
@@ -1359,7 +1376,7 @@ export function createSearchFeature(deps){
     for (const ef of effects){
       switch (ef.type){
         case "focus": focusZone(); break;
-        case "jump": jumpRow(ef.row); break;
+        case "jump": jumpRow(ef.row, "key"); break;
         case "download": downloadRow(ef.row); break;
         case "close": close(true); break;
         case "append": {
@@ -1521,7 +1538,7 @@ export function createSearchFeature(deps){
     if (row){
       const i = Number(row.dataset.row);
       fnav = { ...fnav, selected: i };
-      jumpRow(i);
+      jumpRow(i, "tap");
       return;
     }
     const hit = closest(t, ".searchhit");
