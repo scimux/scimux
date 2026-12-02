@@ -160,17 +160,18 @@ func ProjectFrom(src ChatSource, from Frontier, marks []Bookmark) (Pass, error) 
 	if from.offset > 0 && st.Size() == from.offset {
 		return Pass{Next: from}, nil
 	}
-	pass, err := passFrom(f, src, from, marks)
+	pass, err := passFrom(f, f, src, from, marks)
 	if errors.Is(err, errRestart) {
-		pass, err = passFrom(f, src, Frontier{}, marks)
+		pass, err = passFrom(f, f, src, Frontier{}, marks)
 		pass.Rebuilt = true
 	}
 	return pass, err
 }
 
 // passFrom is one pass from a frontier, or errRestart when the frontier no
-// longer describes the log.
-func passFrom(f *os.File, src ChatSource, from Frontier, marks []Bookmark) (Pass, error) {
+// longer describes the log. ra reads the fingerprint windows; it is f itself
+// outside tests.
+func passFrom(f *os.File, ra io.ReaderAt, src ChatSource, from Frontier, marks []Bookmark) (Pass, error) {
 	var verify int64
 	if from.offset > 0 {
 		st, err := f.Stat()
@@ -180,7 +181,7 @@ func passFrom(f *os.File, src ChatSource, from Frontier, marks []Bookmark) (Pass
 		if st.Size() < from.offset {
 			return Pass{}, errRestart
 		}
-		head, tail, n, err := fingerprint(f, from.offset)
+		head, tail, n, err := fingerprint(ra, from.offset)
 		verify = n
 		if err != nil {
 			return Pass{VerifyBytes: verify}, err
@@ -190,12 +191,6 @@ func passFrom(f *os.File, src ChatSource, from Frontier, marks []Bookmark) (Pass
 		}
 	}
 	fr := from.clone()
-	if fr.assets == nil {
-		fr.assets = map[string]assetMeta{}
-	}
-	if fr.waiting == nil {
-		fr.waiting = map[int]pending{}
-	}
 	p := &projector{src: src, fr: &fr, marks: marksAt(marks)}
 	cr := &countingReader{r: io.NewSectionReader(f, fr.offset, math.MaxInt64-fr.offset)}
 	consumed, err := sessionlog.ReadEventsFrom(cr, fr.offset, func(ev sessionlog.Event, _ int64) bool {
@@ -209,7 +204,7 @@ func passFrom(f *os.File, src ChatSource, from Frontier, marks []Bookmark) (Pass
 		return Pass{VerifyBytes: verify}, errRestart
 	}
 	fr.offset = consumed
-	fr.head, fr.tail, _, err = fingerprint(f, consumed)
+	fr.head, fr.tail, _, err = fingerprint(ra, consumed)
 	if err != nil {
 		return Pass{VerifyBytes: verify}, err
 	}
@@ -218,7 +213,7 @@ func passFrom(f *os.File, src ChatSource, from Frontier, marks []Bookmark) (Pass
 
 // fingerprint hashes the first and the last fpWindow bytes before off. It also
 // returns how many bytes it read.
-func fingerprint(f *os.File, off int64) (head, tail uint64, n int64, err error) {
+func fingerprint(f io.ReaderAt, off int64) (head, tail uint64, n int64, err error) {
 	hash := func(from, to int64) (uint64, error) {
 		h := fnv.New64a()
 		_, err := io.Copy(h, io.NewSectionReader(f, from, to-from))

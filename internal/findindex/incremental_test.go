@@ -181,14 +181,20 @@ func TestBookmarkAddReprojectsItsLogAndRemovalDropsItsItem(t *testing.T) {
 	m := NewMaintainer()
 	in := retryInput(t, 6)
 	mustUpdate(t, m, in)
-	bm := Bookmark{T: at3, Text: "Ada: retry round 001", UID: uidA, Segment: 0, Record: 3}
+	// Records: meta 0, seam 1 (segment 1 starts), then the turns at 2, 3, ...
+	bm := Bookmark{T: at3, Text: "Ada: retry round 001", UID: uidA, Segment: 1, Record: 3}
 	in.Bookmarks = []Bookmark{bm}
 	rep := mustUpdate(t, m, in)
 	if !reflect.DeepEqual(rep.Rebuilt, []string{in.Chats[0].Path}) {
 		t.Errorf("bookmark added: rebuilt %v, want only its own log", rep.Rebuilt)
 	}
-	if got := answerIDs(t, m, findquery.Query{Terms: "round 001"}); len(got) != 2 {
-		t.Errorf("bookmarked turn answers %v, want the turn and its bookmark", got)
+	// The owned bookmark merges into its source turn (§3): one row, bookmarked,
+	// owned by the chat with the bookmark's UID.
+	rows := pageAll(t, func(o Options) (Result, error) {
+		return m.Search(context.Background(), findquery.Query{Terms: "round 001"}, o)
+	}, Options{})
+	if len(rows) != 1 || !rows[0].Bookmarked || rows[0].Chat.UID != uidA {
+		t.Errorf("bookmarked turn answers %+v, want one merged, bookmarked row of the chat", rows)
 	}
 	requireSameAnswer(t, m, in, "after a bookmark was added")
 
@@ -197,8 +203,10 @@ func TestBookmarkAddReprojectsItsLogAndRemovalDropsItsItem(t *testing.T) {
 	if len(rep.Rebuilt) != 0 {
 		t.Errorf("bookmark removed: rebuilt %v, want no log", rep.Rebuilt)
 	}
-	if got := answerIDs(t, m, findquery.Query{Terms: "round 001"}); len(got) != 1 {
-		t.Errorf("after removal the turn answers %v, want only the turn", got)
+	if rows := pageAll(t, func(o Options) (Result, error) {
+		return m.Search(context.Background(), findquery.Query{Terms: "round 001"}, o)
+	}, Options{}); len(rows) != 1 || rows[0].Bookmarked {
+		t.Errorf("after removal the turn answers %+v, want one unbookmarked row", rows)
 	}
 	requireSameAnswer(t, m, in, "after a bookmark was removed")
 }

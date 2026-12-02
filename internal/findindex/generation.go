@@ -188,20 +188,12 @@ func syncLog(src ChatSource, old *logState, marks []Bookmark, named map[string]b
 	}
 	st.chat = st.chatItem()
 	info.changed = old == nil || info.rebuilt || pass.Missing || len(pass.Items) > 0 ||
-		!reflect.DeepEqual(st.chat, old.chatOf()) || (old != nil && old.fr.uid != st.fr.uid)
+		old.fr.uid != st.fr.uid || !reflect.DeepEqual(st.chat, old.chat)
 	st.seg = nil
 	if old != nil && !info.changed {
 		st.seg = old.seg
 	}
 	return st, info, nil
-}
-
-// chatOf is the state's chat item, or the zero item for no state.
-func (st *logState) chatOf() Item {
-	if st == nil {
-		return Item{}
-	}
-	return st.chat
 }
 
 // namedLogs returns the UIDs of the logs that a bookmark added since the last
