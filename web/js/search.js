@@ -1,71 +1,47 @@
-/* Search overlay feature: open/close, shortcuts, debounced /api/search,
- * recents, and the grouped hit feed.
+/* Find overlay (search.js): the field, its token strip and chooser, the grouped
+ * answer, the keys and zones, and the preview pane. The answer is GET /api/search
+ * with a find object; an answer without one (an older server) renders its groups
+ * through the legacy renderer, unchanged.
  *
- * Packet 7G ownership inventory
- * -----------------------------
- * Owned DOM roots / controls:
- *   - #searchoverlay (dialog; hidden toggle)
- *   - #searchscrim (backdrop close; the per-open "nopop" class)
- *   - #searchpanel / #searchbar (structure + the per-open "nopop" class; no listeners)
- *   - #searchinput (query field; debounced input)
- *   - #searchclose (✕)
- *   - #searchfeed (recents / groups / empty / error; delegated clicks)
- *   - #searchbtn (🔍 trigger; open)
+ * Ownership
+ *   - #searchoverlay (dialog; hidden toggle), #searchscrim, #searchpanel (data-zone),
+ *     #searchbar, #searchcat (category icon), #searchfield, #searchinput,
+ *     #searchtokens (token strip), #searchchooser (suggestions), #searchfeed
+ *     (results; delegated clicks), #searchpreview (wide layout only), #searchclose,
+ *     #searchbtn (trigger).
+ *   - The focus, selection and visit state is find-nav.js (pure); the query grammar
+ *     and tokens are find-query.js (pure); the file preview is asset-preview.js.
  *
- * Explicit non-ownership:
- *   - Chat preview surface (#previewview, openPreview body) — shell
- *   - Generic sheets / new-node / fork — shell (this module no longer forks)
- *   - Top-level document touch gestures and immutable overlayOwned snapshot
- *   - cards, map, chat, composer, Bookmarks, Notes, polling, app.js
- *   - format.js esc (reused, not duplicated)
+ * Ephemeral state (never ui.json, never storage except the recents key):
+ *   - the answer on screen, the frozen origin of the visit, the query last sent,
+ *     searchSeq (stale responses), searchAbort, searchDebounce (typed text only)
  *
- * Ephemeral state (never ui.json, never localStorage except recents):
- *   - searchReturnFocus
- *   - searchSeq (monotonic; stale-response suppression)
- *   - searchAbort (AbortController for in-flight fetch)
- *   - searchDebounce (180ms timer)
+ * Persistent state (localStorage, exact key): "scimux-search-recents" — written on
+ * a jump only, never per keystroke or per answer (R-cache).
  *
- * Persistent state (localStorage, exact key):
- *   - "scimux-search-recents" — string[] most-recent-first, cap 8; blank
- *     surface shows 5; record only on hit action (never per keystroke)
+ * Server calls (via injected fetch): GET /api/search?q=&origin=&tz=&now=, and the
+ * same with &cursor= for a page. Bare category keys ask at once; typed text waits
+ * the debounce.
  *
- * Server calls (via injected fetch):
- *   - GET /api/search?q=<normalized query>
+ * Injected effects: nodeById, laneColor, agentLogo, select, setPendingJump,
+ * invalidateChat, setBookmarksOpen, openPreview, toast, isDesktop, now, storage,
+ * fetch, AbortController, setTimeout, clearTimeout, requestAnimationFrame,
+ * document, activeElement, contains, esc, origin (the visit's chat), wide (the
+ * layout), zone (the time zone), chats (chooser titles), onJump (a result's target),
+ * download (a file's target).
  *
- * Injected effects / seams:
- *   - nodeById, laneColor, agentLogo
- *   - select, setPendingJump, invalidateChat
- *   - setBookmarksOpen, openPreview
- *   - toast, isDesktop
- *   - now (clock), storage, fetch, AbortController
- *   - setTimeout / clearTimeout / requestAnimationFrame
- *   - document, activeElement, focus
- *   - esc (default from format.js)
- *
- * Document shortcut ownership (bind):
- *   - Cmd/Ctrl-K → open (anywhere)
- *   - "/" → open when not in text field and overlay closed
- *   - #searchoverlay Escape + Tab focus trap (input ↔ close)
- *
- * Lifecycle:
- *   - bind() idempotent; owns every Search root listener + document shortcut
- *   - destroy() removes listeners, clears debounce, aborts in-flight
- *
- * Contracts preserved:
- *   - SEARCH_MIN=2, SEARCH_MAX=128
- *   - Exact 180ms debounce; short query aborts + blank
- *   - Superseding requests abort older; stale seq never renders
- *   - AbortError silent; current-request failure → empty message
- *   - Results survive close; blank refreshes recents on open when field short
- *   - One gesture: a hit opens the preview; unaddressed bookmark hits open the
- *     pane; an addressless live hit jumps; nothing else is offered here
- *
- * Reuses (no algorithm duplication):
- *   format.js: esc
- * Does not import sheets.js, polling.js, app.js, or later features.
+ * Reuses: format.js esc; find-query.js (lexer, tokens, chooser, intervals,
+ * corrections); find-nav.js (zones, selection, paging, the visit); asset-preview.js
+ * (assetInlineHTML, isImageName). Does not import sheets.js, polling.js or app.js.
  */
 
 import { esc as escDefault } from "./format.js";
+import {
+  lexFind, categoryOf, chooserOptions, chooserRequest, chooserReplace, correctionText, intervalLabel,
+  removeToken, MAX_INPUT,
+} from "./find-query.js";
+import * as nav from "./find-nav.js";
+import { assetInlineHTML, isImageName } from "./asset-preview.js";
 
 /* ---------- public constants ---------- */
 
@@ -190,6 +166,248 @@ export function buildPendingJump(id, turn, addr, now){
   };
 }
 
+/* ---------- Find (G7): category icons, verbatim Font Awesome Free 7.3.1 ---------- */
+
+const FIND_ICONS = Object.freeze({
+  file: Object.freeze({ name: "file", viewBox: "0 0 384 512", d: "M176 48L64 48c-8.8 0-16 7.2-16 16l0 384c0 8.8 7.2 16 16 16l256 0c8.8 0 16-7.2 16-16l0-240-88 0c-39.8 0-72-32.2-72-72l0-88zM316.1 160L224 67.9 224 136c0 13.3 10.7 24 24 24l68.1 0zM0 64C0 28.7 28.7 0 64 0L197.5 0c17 0 33.3 6.7 45.3 18.7L365.3 141.3c12 12 18.7 28.3 18.7 45.3L384 448c0 35.3-28.7 64-64 64L64 512c-35.3 0-64-28.7-64-64L0 64z" }),
+  chat: Object.freeze({ name: "rectangle-list", viewBox: "0 0 512 512", d: "M64 112c-8.8 0-16 7.2-16 16l0 256c0 8.8 7.2 16 16 16l384 0c8.8 0 16-7.2 16-16l0-256c0-8.8-7.2-16-16-16L64 112zM0 128C0 92.7 28.7 64 64 64l384 0c35.3 0 64 28.7 64 64l0 256c0 35.3-28.7 64-64 64L64 448c-35.3 0-64-28.7-64-64L0 128zM160 320a32 32 0 1 1 -64 0 32 32 0 1 1 64 0zm-32-96a32 32 0 1 1 0-64 32 32 0 1 1 0 64zm104-56l160 0c13.3 0 24 10.7 24 24s-10.7 24-24 24l-160 0c-13.3 0-24-10.7-24-24s10.7-24 24-24zm0 128l160 0c13.3 0 24 10.7 24 24s-10.7 24-24 24l-160 0c-13.3 0-24-10.7-24-24s10.7-24 24-24z" }),
+  message: Object.freeze({ name: "comments", viewBox: "0 0 576 512", d: "M76.2 258.7c6.1-15.2 4-32.6-5.6-45.9-14.5-20.1-22.6-43.7-22.6-68.8 0-66.8 60.5-128 144-128s144 61.2 144 128-60.5 128-144 128c-15.9 0-31.1-2.3-45.3-6.5-10.3-3.1-21.4-2.5-31.4 1.5l-50.4 20.2 11.4-28.5zM0 144c0 35.8 11.6 69.1 31.7 96.8L1.9 315.2c-1.3 3.2-1.9 6.6-1.9 10 0 14.8 12 26.8 26.8 26.8 3.4 0 6.8-.7 10-1.9l96.3-38.5c18.6 5.5 38.4 8.4 58.9 8.4 106 0 192-78.8 192-176S298-32 192-32 0 46.8 0 144zM384 512c20.6 0 40.3-3 58.9-8.4l96.3 38.5c3.2 1.3 6.6 1.9 10 1.9 14.8 0 26.8-12 26.8-26.8 0-3.4-.7-6.8-1.9-10l-29.7-74.4c20-27.8 31.7-61.1 31.7-96.8 0-82.4-61.7-151.5-145-170.7-1.6 16.3-5.1 31.9-10.1 46.9 63.9 14.8 107.2 67.3 107.2 123.9 0 25.1-8.1 48.7-22.6 68.8-9.6 13.3-11.7 30.6-5.6 45.9l11.4 28.5-50.4-20.2c-10-4-21.1-4.5-31.4-1.5-14.2 4.2-29.4 6.5-45.3 6.5-72.2 0-127.1-45.7-140.7-101.2-15.6 3.2-31.7 5-48.1 5.2 16.4 81.9 94.7 144 188.8 144z" }),
+  bookmark: Object.freeze({ name: "bookmark", viewBox: "0 0 384 512", d: "M64 0C28.7 0 0 28.7 0 64L0 480c0 11.5 6.2 22.2 16.2 27.8s22.3 5.5 32.2-.4L192 421.3 335.5 507.4c9.9 5.9 22.2 6.1 32.2 .4S384 491.5 384 480l0-416c0-35.3-28.7-64-64-64L64 0z" }),
+  note: Object.freeze({ name: "file-lines", viewBox: "0 0 384 512", d: "M64 48l112 0 0 88c0 39.8 32.2 72 72 72l88 0 0 240c0 8.8-7.2 16-16 16L64 464c-8.8 0-16-7.2-16-16L48 64c0-8.8 7.2-16 16-16zM224 67.9l92.1 92.1-68.1 0c-13.3 0-24-10.7-24-24l0-68.1zM64 0C28.7 0 0 28.7 0 64L0 448c0 35.3 28.7 64 64 64l256 0c35.3 0 64-28.7 64-64l0-261.5c0-17-6.7-33.3-18.7-45.3L242.7 18.7C230.7 6.7 214.5 0 197.5 0L64 0zm56 256c-13.3 0-24 10.7-24 24s10.7 24 24 24l144 0c13.3 0 24-10.7 24-24s-10.7-24-24-24l-144 0zm0 96c-13.3 0-24 10.7-24 24s10.7 24 24 24l144 0c13.3 0 24-10.7 24-24s-10.7-24-24-24l-144 0z" }),
+});
+
+/* findIconSVG is the glyph of one kind (the category categoryOf names), hidden from assistive
+   technology: the field's text label says the category instead. */
+export function findIconSVG(category) {
+  if (!Object.prototype.hasOwnProperty.call(FIND_ICONS, category)) return "";
+  const g = FIND_ICONS[category];
+  return `<svg class="findcat" viewBox="${g.viewBox}" fill="currentColor" aria-hidden="true" ` +
+    `focusable="false" data-icon="${g.name}"><path d="${g.d}"/></svg>`;
+}
+
+/* ---------- Find (G7): the answer, normalised ---------- */
+
+const FIELD_LABEL = { title: "Chat title", filename: "File name", text: "Message", source: "Bubble source" };
+const KIND_LABEL = { chat: "Chat", message: "Message", note: "Note", bookmark: "Bookmark", file: "File" };
+const SECTION_LABEL = { this_chat: "This chat", other_chats: "Other chats" };
+
+/* normalizeFindAnswer reads a find object (GET /api/search `find`) into the shape
+   the view uses. A missing object is the legacy path and stays null. */
+export function normalizeFindAnswer(f) {
+  if (!f) return null;
+  return {
+    status: f.status || "ok",
+    generation: f.generation || 0,
+    tokens: f.tokens || null,
+    corrections: f.corrections || [],
+    candidates: f.candidates || [],
+    partial: !!f.partial,
+    next: f.next || "",
+    rows: f.rows || [],
+    sections: (f.sections || []).map((s) => ({
+      name: s.name, total: s.total || 0, more: s.more || 0, next: s.next || "", rows: s.rows || [],
+    })),
+  };
+}
+
+/* flatOf is the answer's rows in display order: the sections, else the flat list. */
+export function flatOf(m) {
+  return m.sections.length ? m.sections.flatMap((s) => s.rows) : m.rows;
+}
+
+/* mergeFindTokens: once an answer for the text arrives, its token statuses win over
+   the lexer's; until then the lexer's stand (G6-2). */
+export function mergeFindTokens(local, server) {
+  return server ? server : local;
+}
+
+/* findTarget is what Enter opens for a row: the owning chat, the address and, for
+   a file, the asset and its availability. */
+export function findTarget(row) {
+  const chat = row.chat || {};
+  const addr = row.address || {};
+  const t = {
+    kind: row.kind, node: chat.node || "", uid: chat.uid || "",
+    segment: addr.segment || 0, record: addr.record || 0, time: row.time || "",
+    noteId: addr.note_id || "", sectionId: addr.section_id || "",
+    assetId: row.file ? row.file.asset_id : "", availability: row.file ? row.file.availability : "",
+  };
+  if (addr.source_uid) t.sourceUid = addr.source_uid;
+  return t;
+}
+
+/* chatTarget opens a chat by its identity alone (a chooser candidate). */
+export function chatTarget(uid) {
+  return { kind: "chat", node: "", uid, segment: 0, record: 0, time: "", noteId: "", sectionId: "",
+    assetId: "", availability: "" };
+}
+
+/* ---------- Find (G7): rendering, every history string escaped ---------- */
+
+function statusHTML(m, e) {
+  switch (m.status) {
+    case "indexing":
+      return `<div class="findstatus" role="status">Indexing this history. Results may be incomplete.</div>`;
+    case "ambiguous_chat":
+      return `<div class="findstatus" role="status">More than one chat has that title. Pick the one you mean.</div>` +
+        `<div class="findcands" role="group">` + m.candidates.map((c) =>
+          `<button class="findcand" type="button" data-key="${e(c.key)}">${e(c.title)} ` +
+          `<span class="findcandtime">${e(c.time)}</span>` +
+          (c.archived ? ` <span class="findtag findarchived">Archived</span>` : "") + `</button>`).join("") +
+        `</div>`;
+    case "unknown_chat":
+      return `<div class="findstatus" role="status">No chat matches that title.</div>`;
+    case "no_current_chat":
+      return `<div class="findstatus" role="status">No current chat: open a chat to use in:here.</div>`;
+    case "invalid":
+      return `<div class="findstatus" role="status">This page is out of date. Search again.</div>`;
+    default:
+      return "";
+  }
+}
+
+/* findRowHTML is one result row, the same markup in both layouts; CSS decides
+   what the wide and the compact layout show. */
+export function findRowHTML(row, opts = {}) {
+  const e = opts.esc || escDefault;
+  const i = opts.index ?? 0;
+  const chat = row.chat || {};
+  const ex = row.excerpt || {};
+  const f = row.file || null;
+  const name = row.kind === "file" ? (ex.match || "") : "";
+  const tags = [];
+  if (chat.archived) tags.push(`<span class="findtag findarchived">Archived</span>`);
+  if (row.bookmarked) tags.push(`<span class="findtag findbookmarked">Bookmarked</span>`);
+  if (f && f.availability === "missing") tags.push(`<span class="findtag findmissing">Missing</span>`);
+  if (f && f.availability === "archived") tags.push(`<span class="findtag findunavailable">Unavailable</span>`);
+  const thumb = opts.compact && f && isImageName(name)
+    ? assetInlineHTML({ name, src: `/api/nodes/${chat.node || ""}/assets/${f.asset_id}`, availability: f.availability })
+    : "";
+  const dl = row.kind === "file" && f && f.availability === "present"
+    ? `<button class="findrowdl" type="button" data-download="${i}" aria-label="Download ${e(name)}">Download</button>`
+    : "";
+  const sel = !!opts.selected;
+  return `<div class="findrow${sel ? " selected" : ""}${opts.previewed ? " previewed" : ""}" role="option" ` +
+    `id="find-row-${i}" data-row="${i}" data-kind="${e(row.kind)}" data-id="${e(row.id)}" aria-selected="${sel}">` +
+    `<span class="findlabel">${e(FIELD_LABEL[row.field] || "Match")}</span>` +
+    `<span class="findex">${e(ex.before || "")}<mark>${e(ex.match || "")}</mark>${e(ex.after || "")}</span>` +
+    `<span class="findchat">${e(chat.title || "")}</span>` +
+    (row.time ? `<time class="findwhen" datetime="${e(row.time)}">${e(row.time)}</time>` : "") +
+    tags.join("") + thumb + dl + `</div>`;
+}
+
+function rowsHTML(rows, ctx) {
+  let out = "";
+  for (const r of rows) {
+    const i = ctx.n++;
+    out += findRowHTML(r, { esc: ctx.esc, index: i, compact: ctx.compact, selected: i === ctx.selected,
+      previewed: i === ctx.previewed });
+  }
+  return out;
+}
+
+/* findSectionsHTML is the result panel under the field: the status of the answer,
+   its corrections (the server's and the field's own, never a zero result), the
+   sections or the flat rows in one listbox, and the "more" controls. */
+export function findSectionsHTML(model, opts = {}) {
+  const e = opts.esc || escDefault;
+  const m = model;
+  const ctx = { esc: e, n: 0, compact: !!opts.compact, selected: opts.selected ?? -1,
+    previewed: opts.previewed ?? -1 };
+  const corrections = [...m.corrections, ...(opts.localCorrections || [])];
+  let out = statusHTML(m, e);
+  out += corrections.map((c) => `<div class="findcorrection" role="status"><strong>Check the filter.</strong> ` +
+    `${e(correctionText(c.code))}</div>`).join("");
+  if (m.partial) out += `<div class="findstatus">Results are not all shown. Refine the search to narrow them.</div>`;
+  let list = "";
+  if (m.sections.length) {
+    for (const sec of m.sections) {
+      const label = SECTION_LABEL[sec.name] || sec.name;
+      const more = !opts.browse && sec.more > 0
+        ? `<button class="findmore" type="button" data-section="${e(sec.name)}">Show ${sec.more} more</button>` : "";
+      list += `<div class="findsection" role="group" aria-label="${e(label)}">` +
+        `<h3 class="findsectionhead">${e(label)} <span class="findcount">(${sec.total})</span></h3>` +
+        rowsHTML(sec.rows, ctx) + more + `</div>`;
+    }
+  } else {
+    list = rowsHTML(m.rows, ctx);
+  }
+  if (!list && m.status === "ok" && !corrections.length) out += `<div class="empty">No matches.</div>`;
+  return out + `<div role="listbox" id="searchlist" aria-label="Results">${list}</div>`;
+}
+
+/* findTokensHTML is the token strip above the field: one removable chip per
+   token, its status, and the interval a from:/until: token resolves to. */
+export function findTokensHTML(tokens, opts = {}) {
+  const e = opts.esc || escDefault;
+  return (tokens || []).map((t) => {
+    const label = t.resolved
+      ? intervalLabel(t.resolved, { zone: opts.zone || "UTC", locale: opts.locale || "en-GB", isUntil: t.key === "until" })
+      : "";
+    return `<span class="findtoken" data-status="${e(t.status)}" data-start="${t.start}" data-end="${t.end}"` +
+      (t.code ? ` title="${e(t.code)}"` : "") + `>` +
+      `<span class="findtokenkey">${e(t.key)}:</span><span class="findtokenvalue">${e(t.value)}</span>` +
+      (label ? `<span class="findtokenlabel">${e(label)}</span>` : "") +
+      `<button class="findtokenx" type="button" data-remove="${e(t.key)}" aria-label="Remove ${e(t.key)} filter">&times;</button>` +
+      `</span>`;
+  }).join("");
+}
+
+/* findChooserHTML is the suggestion listbox of a key (type:, in:, from:, until:). */
+export function findChooserHTML(ch, opts = {}) {
+  if (!ch) return "";
+  const e = opts.esc || escDefault;
+  const head = `<div class="findchooser" role="listbox" aria-label="Suggestions for ${e(ch.key)}">`;
+  if (!ch.values.length) return head + `<div class="findchoice-none">No suggestions</div></div>`;
+  return head + ch.values.map((v, i) =>
+    `<div class="findchoice${i === ch.index ? " selected" : ""}" role="option" id="find-choice-${i}" ` +
+    `data-value="${e(v.value)}" aria-selected="${i === ch.index}">${e(v.label)}</div>`).join("") + `</div>`;
+}
+
+/* findPreviewHTML is the preview pane (wide layouts): a turn with its context, the
+   matching note section, the chat's created time, or a file with its own bytes and
+   Download as the primary action when the bytes are present. */
+export function findPreviewHTML(row, opts = {}) {
+  const e = opts.esc || escDefault;
+  const chat = row.chat || {};
+  const ex = row.excerpt || {};
+  const f = row.file || null;
+  const head = `<p class="findpreviewkind">${e(KIND_LABEL[row.kind] ?? "")}</p>` +
+    `<h3 class="findpreviewtitle">${e(chat.title || "")}</h3>`;
+  let body;
+  if (row.kind === "chat") {
+    body = `<p class="findpreviewmeta">Created ${e(row.time || "")}</p>`;
+  } else if (row.kind === "file") {
+    body = `<div class="findpreviewfile">` +
+      assetInlineHTML({ name: ex.match || "", src: `/api/nodes/${chat.node || ""}/assets/${f ? f.asset_id : ""}`,
+        availability: f ? f.availability : "" }) + `</div>` +
+      (f && f.availability === "present"
+        ? `<button class="findprimary" type="button" data-action="download">Download</button>` : "");
+  } else {
+    body = `<p class="findpreviewturn">${e(ex.before || "")}<mark>${e(ex.match || "")}</mark>${e(ex.after || "")}</p>` +
+      `<button class="findprimary" type="button" data-action="jump">Open</button>`;
+  }
+  return head + body;
+}
+
+/* chooserContext: the key whose suggestions the caret is in, and what is typed
+   after its colon. A key is recognised only where the grammar would read it. */
+export function chooserContext(q, caret) {
+  const r = Array.from(String(q)).slice(0, caret);
+  const colon = r.lastIndexOf(":");
+  if (colon < 0) return null;
+  const partial = r.slice(colon + 1).join("");
+  if (/\s/.test(partial)) return null;
+  const req = chooserRequest(String(q), colon + 1);
+  return req ? { key: req.key, partial, at: colon + 1 } : null;
+}
+
+/* bareCategory: the query is one category key and nothing else (U-4). */
+export function bareCategory(q) {
+  const lx = lexFind(q);
+  return lx.tokens.length === 1 && lx.terms === "" && lx.kinds.length === 1;
+}
+
 /* ---------- factory ---------- */
 
 export function createSearchFeature(deps){
@@ -205,6 +423,7 @@ export function createSearchFeature(deps){
   const fetchFn = typeof d.fetch === "function" ? d.fetch
     : (typeof fetch !== "undefined" ? fetch.bind(globalThis) : null);
   const AbortCtrl = d.AbortController || (typeof AbortController !== "undefined" ? AbortController : null);
+  const zoneName = d.zone || "UTC";
 
   let searchReturnFocus = null;
   let searchSeq = 0;
@@ -212,6 +431,19 @@ export function createSearchFeature(deps){
   let searchDebounce = null;
   let bound = false;
   const cleanups = [];
+
+  /* Find state (G7). fnav is the focus, selection and visit machine (find-nav.js);
+     model is the answer on screen, flat its rows in display order. origin is the
+     visit's frozen origin; sent is the query text last asked; bare marks a
+     category-only query; localTokens is the lexer's view of the field. Nothing
+     here is persisted: the only stored state stays the recents list. */
+  let fnav = nav.createNav({ wide: false });
+  let model = null;
+  let flat = [];
+  let localTokens = [];
+  let origin = null;
+  let sent = "";
+  let bare = false;
 
   function root(name){
     if (roots[name]) return roots[name];
@@ -248,6 +480,21 @@ export function createSearchFeature(deps){
   }
   function htmlDeps(){
     return { esc, laneColor, agentLogo };
+  }
+  function isWide(){
+    return typeof d.wide === "function" ? !!d.wide() : false;
+  }
+  /* syncWide applies a layout change: leaving the wide layout while previewing
+     lands in the list on the same row (find-nav setWide). */
+  function syncWide(){
+    const w = isWide();
+    if (w !== fnav.wide) fnav = nav.setWide(fnav, w).state;
+  }
+  function fieldText(){
+    return root("searchinput").value;
+  }
+  function chatList(){
+    return typeof d.chats === "function" ? d.chats() : [];
   }
 
   function isOpen(){
@@ -292,9 +539,13 @@ export function createSearchFeature(deps){
     }
     const ov = root("searchoverlay");
     if (ov) ov.hidden = false;
-    const input = root("searchinput");
-    const val = input ? (input.value || "") : "";
-    if (normalizeSearchQuery(val).length < SEARCH_MIN) searchBlank();
+    /* The visit freezes its origin now; the focus starts in the field. */
+    origin = typeof d.origin === "function" ? d.origin() : null;
+    fnav = { ...fnav, zone: nav.ZONE_FIELD, chooser: null };
+    syncWide();
+    const val = fieldText();
+    if (normalizeSearchQuery(val).length < SEARCH_MIN && !bareCategory(val)) searchBlank();
+    renderAll();
     rAF(() => focusInput());
   }
 
@@ -311,59 +562,323 @@ export function createSearchFeature(deps){
     }
   }
 
-  async function runSearch(q){
-    const query = normalizeSearchQuery(q);
-    if (query.length < SEARCH_MIN){
+  /* ---- the request ---- */
+
+  function urlFor(q){
+    const o = origin ? (origin.uid || origin.node) : "";
+    return "/api/search?q=" + encodeURIComponent(q) +
+      (o ? "&origin=" + encodeURIComponent(o) : "") +
+      "&tz=" + encodeURIComponent(zoneName) +
+      "&now=" + encodeURIComponent(new Date(now()).toISOString());
+  }
+
+  function unavailable(){
+    const feed = root("searchfeed");
+    if (feed) feed.innerHTML = `<div class="empty">Search is unavailable right now.</div>`;
+  }
+
+  async function runFind(raw, isBare){
+    const q = String(raw).trim().slice(0, MAX_INPUT);
+    if (!isBare && normalizeSearchQuery(q).length < SEARCH_MIN){
       searchSeq++;
       if (searchAbort){ searchAbort.abort(); searchAbort = null; }
+      model = null;
+      flat = [];
+      fnav = nav.reRows(fnav, []).state;
       searchBlank();
+      renderAll();
       return;
     }
     const seq = ++searchSeq;
     if (searchAbort) searchAbort.abort();
-    if (!AbortCtrl || !fetchFn){
-      const feed = root("searchfeed");
-      if (feed) feed.innerHTML = `<div class="empty">Search is unavailable right now.</div>`;
-      return;
-    }
+    if (!AbortCtrl || !fetchFn){ unavailable(); return; }
     searchAbort = new AbortCtrl();
+    sent = q;
+    bare = !!isBare;
+    fnav = nav.startQuery(fnav, q).state;
     try {
-      const r = await fetchFn("/api/search?q=" + encodeURIComponent(query), { signal: searchAbort.signal });
+      const r = await fetchFn(urlFor(q), { signal: searchAbort.signal });
       if (!r.ok) throw new Error("search " + r.status);
-      const resp = typeof r.json === "function" ? await r.json() : r.body;
+      const resp = await r.json();
       if (seq !== searchSeq) return;
-      renderSearchFeed(resp);
+      applyFirstPage(resp);
     } catch (err) {
       if (err && err.name === "AbortError") return;
-      if (seq === searchSeq){
-        const feed = root("searchfeed");
-        if (feed) feed.innerHTML = `<div class="empty">Search is unavailable right now.</div>`;
+      if (seq === searchSeq) unavailable();
+    }
+  }
+
+  /* applyFirstPage shows an answer to the query on screen. An answer without a
+     find object comes from an older server: its groups render through the legacy
+     renderer, and nothing else changes (R-updown). */
+  function applyFirstPage(resp){
+    if (!resp || !resp.find){
+      model = null;
+      flat = [];
+      fnav = nav.reRows(fnav, []).state;
+      renderSearchFeed(resp || {});
+      renderAll();
+      return;
+    }
+    const m = normalizeFindAnswer(resp.find);
+    m.q = sent;
+    const res = nav.answer(fnav, { req: fnav.pending, gen: m.generation, status: m.status,
+      kinds: flatOf(m).map((r) => r.kind), next: m.next });
+    fnav = res.state;
+    model = m;
+    flat = flatOf(m);
+    if (m.status !== "results_changed") fnav = { ...fnav, cursor: cursorOf(m) };
+    renderAll();
+    applyEffects(res.effects);
+  }
+
+  /* cursorOf is the cursor the list pages next: the answer's own, else the first
+     section that has more (This chat before Other chats). */
+  function cursorOf(m){
+    if (m.next) return m.next;
+    const sec = m.sections.find((s) => s.next);
+    return sec ? sec.next : "";
+  }
+
+  /* pageReply merges one page into the answer. A page names its section by its
+     cursor (gen.section.offset.hash); a flat page extends the flat list. */
+  function pageReply(ef, resp){
+    const st = nav.settle(fnav, ef.req);
+    if (st.stale || ef.qreq !== fnav.qreq || !model) return;
+    fnav = st.state;
+    if (!resp || !resp.find) return;
+    const page = normalizeFindAnswer(resp.find);
+    if (page.status === "results_changed"){ applyEffects([{ type: "search", query: sent }]); return; }
+    const name = ef.cursor.split(".")[1];
+    if (model.sections.length){
+      const sec = model.sections.find((s) => s.name === name);
+      const got = page.sections.find((s) => s.name === name);
+      if (sec && got){
+        sec.rows = sec.rows.concat(got.rows);
+        sec.next = got.next;
+        sec.more = Math.max(0, sec.total - sec.rows.length);
+      }
+    } else {
+      model.rows = model.rows.concat(page.rows);
+      model.next = page.next;
+    }
+    flat = flatOf(model);
+    fnav = nav.reRows(fnav, flat.map((r) => r.kind)).state;
+    fnav = { ...fnav, cursor: cursorOf(model) };
+    renderAll();
+  }
+
+  async function requestPage(ef){
+    try {
+      const r = await fetchFn(urlFor(sent) + "&cursor=" + encodeURIComponent(ef.cursor), {});
+      const resp = await r.json();
+      pageReply(ef, resp);
+    } catch (_err) {
+      fnav = nav.settle(fnav, ef.req).state;
+    }
+  }
+
+  /* ---- the field ---- */
+
+  function caretOf(input){
+    return typeof input.selectionStart === "number" ? input.selectionStart : input.value.length;
+  }
+
+  function setCaretEnd(input){
+    const n = input.value.length;
+    if (typeof input.setSelectionRange === "function") input.setSelectionRange(n, n);
+    else input.selectionStart = n;
+  }
+
+  /* fieldEdited reads what the field now says: the lexer's tokens, the chooser,
+     the category icon, and the request. A bare category asks at once; typed text
+     waits the debounce. */
+  function fieldEdited(caret, immediate, closeChooser){
+    const q = fieldText();
+    clearTimeoutFn(searchDebounce);
+    searchDebounce = null;
+    localTokens = lexFind(q, { hasOrigin: !!origin }).tokens;
+    chooserAt(q, caret, !!closeChooser);
+    renderField(q);
+    renderAll();
+    if (!q.trim()){ runFind("", false); return; }
+    const isBare = bareCategory(q);
+    if (immediate || isBare){ runFind(q, isBare); return; }
+    searchDebounce = setTimeoutFn(() => runFind(q, false), SEARCH_DEBOUNCE_MS);
+  }
+
+  function chooserAt(q, caret, closed){
+    const ctx = closed ? null : chooserContext(q, caret);
+    fnav = { ...fnav, chooser: ctx
+      ? { key: ctx.key, at: ctx.at, index: 0, values: chooserOptions(ctx.key,
+          { filter: ctx.partial, hasOrigin: !!origin, chats: chatList() }) }
+      : null };
+  }
+
+  function renderField(q){
+    const cat = root("searchcat");
+    if (cat) cat.innerHTML = findIconSVG(categoryOf(q));
+  }
+
+  /* commitChoice writes a chosen value over the partial key, then asks at once. */
+  function commitChoice(key, value){
+    const input = root("searchinput");
+    input.value = chooserReplace(input.value, caretOf(input), key, value);
+    fnav = { ...fnav, chooser: null };
+    setCaretEnd(input);
+    fieldEdited(input.value.length, true, true);
+  }
+
+  /* removeTok takes one token out of the field, the rest kept, and asks again. */
+  function removeTok(key){
+    const input = root("searchinput");
+    const tok = localTokens.find((t) => t.key === key);
+    if (!tok) return;
+    input.value = removeToken(input.value, tok);
+    fieldEdited(input.value.length, true);
+  }
+
+  /* ---- the list, the preview, the focus ---- */
+
+  function renderTokens(){
+    const el = root("searchtokens");
+    if (!el) return;
+    const current = model && model.q === fieldText() ? model.tokens : null;
+    el.innerHTML = findTokensHTML(mergeFindTokens(localTokens, current), { zone: zoneName, esc });
+  }
+
+  function renderChooser(){
+    const el = root("searchchooser");
+    if (el) el.innerHTML = findChooserHTML(fnav.chooser, { esc });
+  }
+
+  function renderPreview(){
+    const el = root("searchpreview");
+    if (!el) return;
+    const row = fnav.zone === nav.ZONE_PREVIEW ? flat[fnav.selected] : null;
+    el.hidden = !row;
+    el.innerHTML = row ? findPreviewHTML(row, { esc }) : "";
+  }
+
+  /* renderAll paints the state: the zone on the panel, the token strip, the chooser,
+     the result list with its selection and preview mark, and the preview pane. */
+  function renderAll(){
+    syncWide();
+    const panel = root("searchpanel");
+    if (panel) panel.dataset.zone = fnav.zone;
+    renderTokens();
+    renderChooser();
+    const feed = root("searchfeed");
+    if (feed && model){
+      const previewed = fnav.zone === nav.ZONE_PREVIEW ? fnav.selected : -1;
+      feed.innerHTML = findSectionsHTML(model, { esc, browse: bare, compact: !fnav.wide,
+        selected: fnav.zone === nav.ZONE_LIST || fnav.zone === nav.ZONE_PREVIEW ? fnav.selected : -1,
+        previewed, localCorrections: lexFind(fieldText()).corrections });
+    }
+    const input = root("searchinput");
+    if (input && input.setAttribute && flat.length)
+      input.setAttribute("aria-activedescendant", "find-row-" + fnav.selected);
+    renderPreview();
+  }
+
+  function focusZone(){
+    if (fnav.zone === nav.ZONE_FIELD) return focusInput();
+    if (fnav.zone === nav.ZONE_LIST){
+      const row = doc.getElementById("find-row-" + fnav.selected);
+      if (row) row.focus();
+      return;
+    }
+    const act = root("searchpreview");
+    if (act && typeof act.focus === "function") act.focus();
+  }
+
+  function jumpRow(i){
+    const row = flat[i];
+    if (!row) return;
+    recordRecent(sent, storage);
+    close();
+    if (typeof d.onJump === "function") d.onJump(findTarget(row));
+  }
+
+  function downloadRow(i){
+    const row = flat[i];
+    if (!row) return;
+    const t = findTarget(row);
+    if (t.availability === "present" && typeof d.download === "function") d.download(t);
+  }
+
+  function applyEffects(effects){
+    for (const ef of effects){
+      switch (ef.type){
+        case "focus": focusZone(); break;
+        case "jump": jumpRow(ef.row); break;
+        case "download": downloadRow(ef.row); break;
+        case "close": close(); break;
+        case "append": {
+          const input = root("searchinput");
+          input.value += ef.text;
+          setCaretEnd(input);
+          fieldEdited(input.value.length, false);
+          break;
+        }
+        case "caret": { const input = root("searchinput"); if (input) setCaretEnd(input); break; }
+        case "search": runFind(ef.query, bare); break;
+        case "page": requestPage(ef); break;
+        case "chooser": commitChoice(ef.key, ef.value.value); break;
+        default: break;
       }
     }
   }
 
-  function jumpToHitChat(id, turn, addr){
-    close();
-    if (typeof d.setPendingJump === "function")
-      d.setPendingJump(buildPendingJump(id, turn, addr, now()));
-    if (typeof d.invalidateChat === "function") d.invalidateChat();
-    const desktop = typeof d.isDesktop === "function" ? d.isDesktop() : false;
-    if (!desktop && typeof d.setBookmarksOpen === "function") d.setBookmarksOpen(false);
-    if (typeof d.select === "function") d.select(id);
+  /* dispatch applies one nav result: its state, its effects, then the paint. */
+  function dispatch(res, ev){
+    fnav = res.state;
+    if (ev && res.effects.length && typeof ev.preventDefault === "function") ev.preventDefault();
+    applyEffects(res.effects);
+    renderAll();
   }
 
-  /* The only thing a result row does. Every hit opens its surrounding
-     conversation in the preview — the same gesture, the same destination,
-     whether the chat is still running or was deleted months ago, because the
-     row itself gives the user no way to tell those apart and the old adaptive
-     action bar made them find out by tapping.
+  function onOverlayKeydown(e){
+    if (e.key === "Tab"){
+      const first = root("searchinput"), last = root("searchclose");
+      const cur = activeEl();
+      if (e.shiftKey && cur === first){ e.preventDefault(); if (typeof last.focus === "function") last.focus(); }
+      else if (!e.shiftKey && cur === last){ e.preventDefault(); if (typeof first.focus === "function") first.focus(); }
+      return;
+    }
+    if (!isOpen()) return;
+    const ev = { key: e.key, isComposing: !!e.isComposing, ctrlKey: !!e.ctrlKey, metaKey: !!e.metaKey, altKey: !!e.altKey };
+    if (e.key === "Escape") e.stopPropagation();
+    dispatch(nav.onKey(fnav, ev), e);
+  }
 
-     Two hits cannot be previewed, and both fall back to something true rather
-     than to a disabled control. A bookmark filed as free-standing commentary
-     points at no turn in any log, so it opens in the pane where it lives. A
-     live chat whose log predates the meta header has no address to resolve, but
-     the chat itself is right there — so the tap goes into it, which is what
-     every live hit used to do. */
+  function onInput(){
+    const input = root("searchinput");
+    fieldEdited(caretOf(input), false);
+  }
+
+  function onComposition(e){
+    dispatch(nav.onComposition(fnav, { type: e.type === "compositionstart" ? "start" : "end", data: e.data || "" }), null);
+  }
+
+  function onChooserClick(e){
+    const v = closest(e.target, "[data-value]");
+    if (v && fnav.chooser) commitChoice(fnav.chooser.key, v.dataset.value);
+  }
+
+  function onTokensClick(e){
+    const r = closest(e.target, "[data-remove]");
+    if (r) removeTok(r.dataset.remove);
+  }
+
+  function onPreviewClick(e){
+    const a = closest(e.target, "[data-action]");
+    if (!a) return;
+    if (a.dataset.action === "download") downloadRow(fnav.selected);
+    else jumpRow(fnav.selected);
+  }
+
+  /* openHitPreview is the legacy answer's tap: the preview of a groups hit. */
   function openHitPreview(hit){
     if (!hit) return;
     const input = root("searchinput");
@@ -389,6 +904,74 @@ export function createSearchFeature(deps){
     if (typeof d.toast === "function") d.toast("This chat is unavailable.");
   }
 
+  function jumpToHitChat(id, turn, addr){
+    close();
+    if (typeof d.setPendingJump === "function")
+      d.setPendingJump(buildPendingJump(id, turn, addr, now()));
+    if (typeof d.invalidateChat === "function") d.invalidateChat();
+    const desktop = typeof d.isDesktop === "function" ? d.isDesktop() : false;
+    if (!desktop && typeof d.setBookmarksOpen === "function") d.setBookmarksOpen(false);
+    if (typeof d.select === "function") d.select(id);
+  }
+
+  function closest(t, sel){
+    return t.closest(sel);
+  }
+
+  function onFeedClick(e){
+    const t = e.target;
+    if (!t) return;
+    if (closest(t, "#recentsclear")){
+      clearRecents(storage); searchBlank(); return;
+    }
+    const rc = closest(t, "[data-recent]");
+    if (rc){
+      const q = rc.dataset.recent;
+      const input = root("searchinput");
+      if (input) input.value = q;
+      fieldEdited(q.length, true);
+      return;
+    }
+    const dl = closest(t, "[data-download]");
+    if (dl){ downloadRow(Number(dl.dataset.download)); return; }
+    const more = closest(t, ".findmore");
+    if (more){ pageSection(more.dataset.section); return; }
+    const cand = closest(t, "[data-key]");
+    if (cand){
+      recordRecent(sent, storage);
+      close();
+      if (typeof d.onJump === "function") d.onJump(chatTarget(cand.dataset.key));
+      return;
+    }
+    const row = closest(t, "[data-row]");
+    if (row){
+      const i = Number(row.dataset.row);
+      fnav = { ...fnav, selected: i };
+      jumpRow(i);
+      return;
+    }
+    const hit = closest(t, ".searchhit");
+    if (hit) openHitPreview(hit);
+  }
+
+  /* pageSection asks for the next page of one section ("more"), through the list's
+     own page machinery so only one request is ever outstanding. */
+  function pageSection(name){
+    const sec = model && model.sections.find((s) => s.name === name);
+    if (!sec || !sec.next) return;
+    const res = nav.fetchPage({ ...fnav, cursor: sec.next });
+    fnav = res.state;
+    applyEffects(res.effects);
+  }
+
+  function on(el, type, fn, opts){
+    if (!el || typeof el.addEventListener !== "function") return;
+    el.addEventListener(type, fn, opts);
+    cleanups.push(() => {
+      if (typeof el.removeEventListener === "function") el.removeEventListener(type, fn, opts);
+    });
+  }
+
   function onDocumentKeydown(e){
     if ((e.metaKey || e.ctrlKey) && !e.altKey && (e.key === "k" || e.key === "K")){
       e.preventDefault(); open();
@@ -401,49 +984,6 @@ export function createSearchFeature(deps){
     }
   }
 
-  function onOverlayKeydown(e){
-    if (e.key === "Escape"){ e.preventDefault(); e.stopPropagation(); close(); return; }
-    if (e.key !== "Tab") return;
-    const stops = [root("searchinput"), root("searchclose")];
-    const first = stops[0], last = stops[stops.length - 1];
-    if (!first || !last) return;
-    const cur = activeEl();
-    if (e.shiftKey && cur === first){ e.preventDefault(); if (typeof last.focus === "function") last.focus(); }
-    else if (!e.shiftKey && cur === last){ e.preventDefault(); if (typeof first.focus === "function") first.focus(); }
-  }
-
-  function onInput(e){
-    clearTimeoutFn(searchDebounce);
-    const q = e.target ? e.target.value : "";
-    searchDebounce = setTimeoutFn(() => runSearch(q), SEARCH_DEBOUNCE_MS);
-  }
-
-  function onFeedClick(e){
-    const t = e.target;
-    if (!t) return;
-    if (typeof t.closest === "function" && t.closest("#recentsclear")){
-      clearRecents(storage); searchBlank(); return;
-    }
-    const rc = typeof t.closest === "function" ? t.closest("[data-recent]") : null;
-    if (rc){
-      const q = rc.dataset.recent;
-      const input = root("searchinput");
-      if (input) input.value = q;
-      runSearch(q);
-      return;
-    }
-    const hit = typeof t.closest === "function" ? t.closest(".searchhit") : null;
-    if (hit) openHitPreview(hit);
-  }
-
-  function on(el, type, fn, opts){
-    if (!el || typeof el.addEventListener !== "function") return;
-    el.addEventListener(type, fn, opts);
-    cleanups.push(() => {
-      if (typeof el.removeEventListener === "function") el.removeEventListener(type, fn, opts);
-    });
-  }
-
   function bind(){
     if (bound) return;
     bound = true;
@@ -453,7 +993,12 @@ export function createSearchFeature(deps){
     on(doc, "keydown", onDocumentKeydown);
     on(root("searchoverlay"), "keydown", onOverlayKeydown);
     on(root("searchinput"), "input", onInput);
+    on(root("searchinput"), "compositionstart", onComposition);
+    on(root("searchinput"), "compositionend", onComposition);
     on(root("searchfeed"), "click", onFeedClick);
+    on(root("searchchooser"), "click", onChooserClick);
+    on(root("searchtokens"), "click", onTokensClick);
+    on(root("searchpreview"), "click", onPreviewClick);
   }
 
   function destroy(){

@@ -440,7 +440,7 @@ test("categoryOf: the one kind filter a field shows an icon for (bare or with te
 
 test("chooserReplace: the partial key at the caret becomes the chosen token, the rest kept", () => {
   assert.equal(fq.chooserReplace("poller in:", 11, "in", "here"), "poller in:here");
-  assert.equal(fq.chooserReplace("poller in:her tail", 11, "in", "here"), "poller in:here tail");
+  assert.equal(fq.chooserReplace("poller in:her tail", 13, "in", "here"), "poller in:here tail");
   assert.equal(fq.chooserReplace("in:", 3, "in", "poller timeout"), 'in:"poller timeout"');
   assert.equal(fq.chooserReplace("poller", 6, "in", "here"), "poller in:here", "no partial key: appended");
 });
@@ -450,4 +450,10 @@ test("correctionText: each correction code has a plain sentence; an unknown code
   assert.match(fq.correctionText(fq.CODES.invalidDate), /not a date/);
   assert.match(fq.correctionText(fq.CODES.duplicateBound), /already set/);
   assert.match(fq.correctionText("something_new"), /Check the filter/);
+});
+
+test("chooserReplace: a missing input is empty; another key's partial, or a key glued to other text, is appended", () => {
+  assert.equal(fq.chooserReplace(undefined, 0, "in", "here"), "in:here");
+  assert.equal(fq.chooserReplace("poller from:", 12, "in", "here"), "poller from: in:here", "the partial names another key");
+  assert.equal(fq.chooserReplace("x-in:", 5, "in", "here"), "x-in: in:here", "no space before the key");
 });

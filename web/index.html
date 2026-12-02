@@ -193,22 +193,30 @@
 <div id="bookmarkpeek" aria-hidden="true"></div>
 <div id="backdrop"></div>
 
-<!-- search overlay (G3): Spotlight-style modal floating over the blurred app.
-     A real dialog — aria-modal, focus trapped inside, focus returned to the 🔍
-     trigger on close. The grouped feed fills #searchfeed in G4. -->
-<div id="searchoverlay" hidden role="dialog" aria-modal="true" aria-label="Search chats and bookmarks">
+<!-- Find overlay (G3, G7): a Spotlight-style modal over the blurred app. A real
+     dialog: aria-modal, focus trapped, focus returned to the trigger on close.
+     The token strip, the category icon and the chooser sit in the field; the
+     results fill #searchfeed; the preview pane is wide-layout only (CSS). -->
+<div id="searchoverlay" hidden role="dialog" aria-modal="true" aria-label="Find in chats, notes and bookmarks">
   <div id="searchscrim"></div>
-  <div id="searchpanel">
+  <div id="searchpanel" data-zone="field">
     <div id="searchbar">
+      <span id="searchcat" aria-hidden="true"></span>
       <span class="searchicon" aria-hidden="true">&#128269;</span>
-      <input id="searchinput" type="search" autocomplete="off" autocapitalize="off"
-             spellcheck="false" enterkeyhint="search" placeholder="Search chats and bookmarks"
-             aria-label="Search chats and bookmarks" aria-controls="searchfeed">
+      <div id="searchfield">
+        <div id="searchtokens" role="group" aria-label="Filters"></div>
+        <input id="searchinput" type="search" autocomplete="off" autocapitalize="off"
+               spellcheck="false" enterkeyhint="search" placeholder="Search, or type type: in: from:"
+               aria-label="Find: search text and filters" aria-controls="searchlist"
+               aria-autocomplete="list">
+      </div>
       <button id="searchclose" aria-label="close search">&#10005;</button>
     </div>
-    <div id="searchfeed" role="region" aria-live="polite">
+    <div id="searchchooser"></div>
+    <div id="searchfeed" role="region" aria-live="polite" aria-label="Results">
       <div class="empty">Search your current and past chats and notes.</div>
     </div>
+    <aside id="searchpreview" role="region" aria-label="Preview" hidden></aside>
   </div>
 </div>
 

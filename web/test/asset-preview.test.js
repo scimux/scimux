@@ -163,3 +163,27 @@ test("assetInlineHTML: unavailable bytes say so, show no image and no source; na
   assert.match(gone, /not available/);
   assert.match(gone, /&lt;b&gt;x&lt;\/b&gt;/);
 });
+
+test("assetDownload: a transient link with the resolved URL is appended, clicked, then removed", () => {
+  const log = [];
+  const doc = {
+    createElement: () => ({
+      click(){ log.push(["click", this.href, this.download]); },
+      remove(){ log.push(["remove"]); },
+    }),
+    body: { appendChild(link){ log.push(["append", link.href]); } },
+  };
+  ap.assetDownload(doc, "/transport/api/nodes/poller-timeout/assets/a_1", "");
+  assert.deepEqual(log, [
+    ["append", "/transport/api/nodes/poller-timeout/assets/a_1"],
+    ["click", "/transport/api/nodes/poller-timeout/assets/a_1", ""],
+    ["remove"],
+  ]);
+});
+
+test("setAssetLink names the download and points at the resolved URL", () => {
+  const link = {};
+  ap.setAssetLink(link, "/transport/api/nodes/n/assets/a_2", "plan.md");
+  assert.equal(link.href, "/transport/api/nodes/n/assets/a_2");
+  assert.equal(link.download, "plan.md");
+});

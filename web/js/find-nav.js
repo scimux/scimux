@@ -238,3 +238,17 @@ export function reopenVisit(visit, { wide = false } = {}) {
   const base = { ...createNav({ wide }), origin: visit.origin, returnTo: null, wantSelected: visit.selected, wantScroll: visit.scroll };
   return startQuery(base, visit.query);
 }
+
+/* reRows replaces the list's rows with the kinds of a new arrangement (the shell
+   regroups sections and merges pages) and keeps the selection, clamped. */
+export function reRows(state, kinds) {
+  const rows = kinds.map((kind) => ({ kind }));
+  return none({ ...state, rows, selected: Math.max(0, Math.min(state.selected, rows.length - 1)) });
+}
+
+/* settle closes the outstanding page request when its reply arrives. A reply to
+   any other request is stale and leaves the state alone. */
+export function settle(state, req) {
+  if (req !== state.pending) return { state, stale: true };
+  return { state: { ...state, pending: 0, paging: false }, stale: false };
+}

@@ -117,7 +117,7 @@ import {
   updateCopilotInspectControl, clearCopilotInspectChoice, placeCopilotRow,
 } from "./harness.js";
 import { createMenuReleaseView } from "./burger-menu.js";
-import { createAssetPreview, bindAssetPreviewLinks } from "./asset-preview.js";
+import { createAssetPreview, bindAssetPreviewLinks, assetDownload } from "./asset-preview.js";
 import { createSearchFeature, buildPendingJump } from "./search.js";
 import {
   makeReturnContext, returnAfterSelection, chatBackState, returnPillState,
@@ -1206,7 +1206,33 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, document, win
     toast: msg => toast(msg),
     prompt: msg => prompt(msg),
     isDesktop: () => isDesktop(),
+    /* Find (G7): the visit's origin, the layout, the zone, the chat titles, and the
+       one open path per result kind. */
+    zone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+    origin: () => (sel && !sel.startsWith("team/") ? { uid: localLogIdentity.node === sel ? localLogIdentity.uid : "", node: sel } : null),
+    wide: () => matchMedia("(min-width: 900px)").matches,
+    chats: () => nodes.map(n => ({ title: n.title || "", node: n.id, detail: n.agent || "" })),
+    onJump: t => findJump(t),
+    download: t => findDownload(t),
   }));
+  /* findJump opens a Find result: its chat, its turn (a pending jump), its note
+     section, its bookmark's source, or a chat by uid. G8 completes open-and-return. */
+  function findJump(t){
+    if (t.kind === "note") return void notesFeature.openAt({ note_id: t.noteId, section_id: t.sectionId });
+    if (t.kind === "bookmark" && t.sourceUid) return void openPreview(t.sourceUid, t.segment, t.record, t.time, RETURN_SEARCH);
+    if (t.node){
+      if (t.kind !== "chat"){ pendingJump = buildPendingJump(t.node, t.time, { uid: t.uid, segment: t.segment, record: t.record }, Date.now()); chatFeature.invalidate(); }
+      setReturnContext(RETURN_SEARCH); select(t.node, "jump");
+      return;
+    }
+    if (t.uid) return void openPreview(t.uid, t.segment, t.record, t.time, RETURN_SEARCH);
+    if (t.kind === "bookmark") return void setBookmarksOpen(true);
+    toast("This chat is unavailable.");
+  }
+  /* findDownload fetches a present file's bytes through the asset route, as a link. */
+  function findDownload(t){
+    assetDownload(document, assetURL(`/api/nodes/${encodeURIComponent(t.node)}/assets/${encodeURIComponent(t.assetId)}`), "");
+  }
   function searchOpen(){ return searchFeature.isOpen(); }
   function openSearch(opts){ searchFeature.open(opts); }
   function closeSearch(){ searchFeature.close(); }

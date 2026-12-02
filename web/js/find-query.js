@@ -431,3 +431,45 @@ export function intervalLabel(bound, { zone = "UTC", locale = "en-GB", isUntil =
   }
   return new Intl.DateTimeFormat(locale, opts).format(new Date(at));
 }
+
+/* categoryOf: the single kind a field names (bare or with terms), which the field
+   shows as its category icon. Two kinds, or none, name no category. */
+export function categoryOf(input) {
+  const { kinds } = lexFind(input);
+  return kinds.length === 1 ? kinds[0] : "";
+}
+
+/* chooserReplace writes a chosen value over the partial key at the caret: the
+   text from the key's first letter to the caret is replaced by the token, and
+   the text after the caret is kept. With no partial key the token is appended
+   (the same text chooserCommit writes). */
+export function chooserReplace(input, caret, key, value) {
+  const r = Array.from(String(input ?? ""));
+  const c = Math.max(0, Math.min(caret, r.length));
+  const colon = r.slice(0, c).lastIndexOf(":");
+  if (colon < 0) return chooserCommit(input, key, value);
+  let s = colon;
+  while (s > 0 && isASCIILetter(r[s - 1])) s--;
+  const partial = r.slice(s, colon).join("").toLowerCase();
+  if (partial !== key || (s > 0 && !isSpace(r[s - 1]))) return chooserCommit(input, key, value);
+  return r.slice(0, s).join("") + buildToken(key, value) + r.slice(c).join("");
+}
+
+/* correctionText: the plain sentence for a correction code, the same codes the
+   grammar reports. An unknown code is still named, as a generic check. */
+const CORRECTION_TEXT = Object.freeze({
+  [CODES.inputTooLong]: "The search is longer than the field allows; the end is ignored.",
+  [CODES.tooManyTokens]: "There are more filters than one search can hold.",
+  [CODES.termsTooLong]: "The text is longer than one search can hold; the end is ignored.",
+  [CODES.unsupportedValue]: "That value is not one of the choices.",
+  [CODES.noCurrentChat]: "There is no current chat to use here.",
+  [CODES.invalidDate]: "That is not a date this search reads.",
+  [CODES.outOfRange]: "That date is out of range.",
+  [CODES.reversedRange]: "The range ends before it starts.",
+  [CODES.duplicateBound]: "That bound is already set; the first one applies.",
+  [CODES.duplicateScope]: "Only one chat can be in scope.",
+  [CODES.ambiguousPrecision]: "That time is ambiguous; add the time of day.",
+});
+export function correctionText(code) {
+  return has(CORRECTION_TEXT, code) ? CORRECTION_TEXT[code] : "Check the filter.";
+}
