@@ -177,36 +177,36 @@ func TestOwnerRuleOwnsEachRecordLikeReadTurnWindow(t *testing.T) {
 	asset := Event{T: "asset", Asset: &AssetEvent{ID: "a1", Name: "notes.md"}}
 	var r OwnerRule
 
-	if res, drop := r.Step(asset, true, 1); len(res) != 0 || len(drop) != 0 {
+	if res, drop := r.Step(asset, []int{1}); len(res) != 0 || len(drop) != 0 {
 		t.Fatalf("asset before any turn: resolved %v dropped %v, want both empty", res, drop)
 	}
-	if res, _ := r.Step(asset, true, 2); len(res) != 0 {
+	if res, _ := r.Step(asset, []int{2}); len(res) != 0 {
 		t.Fatalf("second asset before any turn resolved early: %v", res)
 	}
-	res, drop := r.Step(user("Ada: attach the notes"), false, 0)
+	res, drop := r.Step(user("Ada: attach the notes"), nil)
 	want := []Resolved{{Key: 1, Owner: Owner{Turn: 0, Text: "Ada: attach the notes"}}, {Key: 2, Owner: Owner{Turn: 0, Text: "Ada: attach the notes"}}}
 	if !reflect.DeepEqual(res, want) || len(drop) != 0 {
 		t.Fatalf("next turn resolved %v dropped %v, want %v and none", res, drop, want)
 	}
-	if res, _ := r.Step(asset, true, 3); !reflect.DeepEqual(res, []Resolved{{Key: 3, Owner: Owner{Turn: 0, Text: "Ada: attach the notes"}}}) {
+	if res, _ := r.Step(asset, []int{3}); !reflect.DeepEqual(res, []Resolved{{Key: 3, Owner: Owner{Turn: 0, Text: "Ada: attach the notes"}}}) {
 		t.Fatalf("asset after a turn resolved to %v, want the preceding turn", res)
 	}
-	if res, _ := r.Step(user("Ben: got it"), true, 4); !reflect.DeepEqual(res, []Resolved{{Key: 4, Owner: Owner{Turn: 1, Text: "Ben: got it"}}}) {
+	if res, _ := r.Step(user("Ben: got it"), []int{4}); !reflect.DeepEqual(res, []Resolved{{Key: 4, Owner: Owner{Turn: 1, Text: "Ben: got it"}}}) {
 		t.Fatalf("a turn that is itself a target resolved to %v, want itself", res)
 	}
-	if res, drop := r.Step(Event{T: "meta", Meta: &MetaEvent{UID: "aaaaaaaaaaaaaaaa"}}, false, 0); len(res) != 0 || len(drop) != 0 {
+	if res, drop := r.Step(Event{T: "meta", Meta: &MetaEvent{UID: "aaaaaaaaaaaaaaaa"}}, nil); len(res) != 0 || len(drop) != 0 {
 		t.Fatalf("an untargeted meta record resolved %v dropped %v", res, drop)
 	}
 
 	// A new segment: a waiting record is dropped at the seam, unresolved.
-	r.Step(Event{T: "source", Source: &SourceEvent{}}, false, 0)
-	if res, _ := r.Step(asset, true, 5); len(res) != 0 {
+	r.Step(Event{T: "source", Source: &SourceEvent{}}, nil)
+	if res, _ := r.Step(asset, []int{5}); len(res) != 0 {
 		t.Fatalf("asset in the new segment resolved to %v, want waiting", res)
 	}
-	if _, drop := r.Step(Event{T: "source", Source: &SourceEvent{}}, false, 0); !reflect.DeepEqual(drop, []int{5}) {
+	if _, drop := r.Step(Event{T: "source", Source: &SourceEvent{}}, nil); !reflect.DeepEqual(drop, []int{5}) {
 		t.Fatalf("seam dropped %v, want [5]", drop)
 	}
-	if res, _ := r.Step(user("Chen: after the seam"), false, 0); len(res) != 0 {
+	if res, _ := r.Step(user("Chen: after the seam"), nil); len(res) != 0 {
 		t.Fatalf("a turn after the seam resolved the dropped record: %v", res)
 	}
 }

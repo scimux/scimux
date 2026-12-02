@@ -233,7 +233,11 @@ func ReadTurnWindow(path string, segment, record, before, after int) (window []t
 		if ev.T == "meta" && ev.Meta != nil && ev.Meta.Agent != "" {
 			agent = ev.Meta.Agent
 		}
-		resolved, _ := rule.Step(ev, seg == segment && rec == record, 0)
+		var targets []int
+		if seg == segment && rec == record {
+			targets = []int{0}
+		}
+		resolved, _ := rule.Step(ev, targets)
 		for _, r := range resolved {
 			anchorOwner, anchored = r.Owner, true
 		}
@@ -438,13 +442,13 @@ type Resolved struct {
 	Owner Owner
 }
 
-// Step advances the rule past one parsed record. When target is true the record
-// is a target identified by key. Step returns the targets this record resolves
+// Step advances the rule past one parsed record. Each key in targets names a
+// target that is this record. Step returns the targets this record resolves
 // (the record itself, or the waiting targets a visible turn now owns), and the
 // keys a seam dropped unresolved.
-func (r *OwnerRule) Step(ev Event, target bool, key int) (resolved []Resolved, dropped []int) {
+func (r *OwnerRule) Step(ev Event, targets []int) (resolved []Resolved, dropped []int) {
 	turn := (ev.T == "user" || ev.T == "assistant") && strings.TrimSpace(ev.Text) != ""
-	if target {
+	for _, key := range targets {
 		if r.haveLast && !turn {
 			resolved = append(resolved, Resolved{Key: key, Owner: r.last})
 		} else {
