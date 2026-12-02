@@ -1270,7 +1270,7 @@ export function createSearchFeature(deps){
     if (!g) return;
     const input = root("searchinput");
     const text = fieldText();
-    const comp = input && fnav.zone === nav.ZONE_FIELD && caretOf(input) === text.length
+    const comp = fnav.zone === nav.ZONE_FIELD && caretOf(input) === text.length
       ? keyCompletion(text, { composing: fnav.composing }) : null;
     g.innerHTML = comp ? `<span class="findghosttyped">${esc(text)}</span><span class="findghosttail">${esc(comp.ghost)}</span>` : "";
     g.hidden = !comp;
@@ -1287,7 +1287,7 @@ export function createSearchFeature(deps){
   function acceptGhost(){
     const input = root("searchinput");
     const comp = keyCompletion(fieldText());
-    if (!input || !comp) return;
+    if (!comp) return;
     input.value = fieldText() + comp.ghost;
     setCaretEnd(input);
     pin = null;
@@ -1299,7 +1299,6 @@ export function createSearchFeature(deps){
   function completionKey(e){
     if (fnav.zone !== nav.ZONE_FIELD) return false;
     const input = root("searchinput");
-    if (!input) return false;
     const text = fieldText();
     const comp = keyCompletion(text, { composing: fnav.composing });
     const act = completionKeyAction(e.key, { ghost: comp ? comp.ghost : "", atEnd: caretOf(input) === text.length,

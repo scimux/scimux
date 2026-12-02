@@ -516,3 +516,8 @@ test("G10F3-U10 Tab takes the chooser's highlighted option first, then the ghost
   assert.equal(fq.completionKeyAction("ArrowRight", { ghost: "", atEnd: true, chooserOpen: false }), null);
   assert.equal(fq.completionKeyAction("Enter", { ghost: "iles:", atEnd: true, chooserOpen: true }), null, "Enter is not completion");
 });
+
+test("G10F3-U10 coverage: no text at all is no completion (the empty fallback)", () => {
+  assert.equal(fq.keyCompletion(null), null);
+  assert.equal(fq.keyCompletion(undefined), null);
+});

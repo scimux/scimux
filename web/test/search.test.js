@@ -1154,7 +1154,7 @@ function findFlow(overrides = {}){
     if (url.startsWith("/api/preview")){
       return overrides.previewFn ? overrides.previewFn(url, opts) : { ok: true, status: 200, json: async () => previewWindow() };
     }
-    if (url.startsWith("/api/nodes/")){
+    if (url.includes("/api/nodes/")){
       return overrides.assetFn ? overrides.assetFn(url, opts) : { ok: false, status: 404 };
     }
     requests.push(url);
@@ -1173,6 +1173,7 @@ function findFlow(overrides = {}){
       zone: "UTC",
       onJump: overrides.onJump || (t => jumps.push(t)),
       onOwnerTurn: overrides.onOwnerTurn || (o => owners.push(o)),
+      assetURL: overrides.assetURL,
       focusJump: overrides.focusJump || ((plan, t) => focusJumps.push({ plan, kind: t.kind, via: t.via })),
       download: t => downloads.push(t),
       checkTarget: overrides.checkTarget,
@@ -3554,4 +3555,95 @@ test("G10F3-U10 a draft in the composer keeps its text when its caret is placed 
   focusAtEnd(fx.prompt);
   assert.equal(fx.node.data, "draft keeps here", "the draft is not overwritten");
   assert.equal(caretOf(fx.doc, fx.body).at, "draft keeps here".length, "the caret is at the end of the draft");
+});
+
+/* ---------- G10F3 coverage fill: the arms of the new code that the flows above do not take ---------- */
+test("G10F3 coverage: the shell's transport seam (assetURL) carries the text read and the image", async () => {
+  const asked = [];
+  const h = findFlow({
+    answers: [g10FileAnswer(g10FileRow())],
+    assetURL: (p) => "https://seam.example" + p,
+    assetFn: (url) => { asked.push(url); return { ok: true, status: 200, text: async () => "plan" }; },
+  });
+  await typeQuery(h, "plan");
+  key(h, "ArrowDown"); key(h, "ArrowRight"); await settle();
+  assert.equal(asked[0], "https://seam.example/api/nodes/poller-timeout/assets/cccccccccccccccc");
+  const img = find.findPreviewHTML(g10FileRow({ title: "p.png" }), { esc, assetHref: (p) => "/seamed" + p });
+  assert.match(img, /src="\/seamed\/api\/nodes\/poller-timeout\/assets\/cccccccccccccccc"/);
+});
+
+test("G10F3 coverage: moving to another row aborts the read in flight, and a superseded read writes nothing", async () => {
+  const pending = [];
+  const one = g10FileRow({ id: "file|one", title: "one.md" });
+  const two = g10FileRow({ id: "file|two", title: "two.md", file: { asset_id: "dddddddddddddddd", version: "e", availability: "present" } });
+  const h = findFlow({
+    answers: [findAnswerFixture({ sections: [{ name: "this_chat", total: 2, more: 0, next: "", rows: [one, two] }] })],
+    assetFn: (url, opts) => new Promise((resolve) => { pending.push({ url, opts, resolve }); }),
+  });
+  await typeQuery(h, "plan");
+  key(h, "ArrowDown"); key(h, "ArrowRight"); await settle();
+  assert.equal(pending.length, 1, "the first read starts");
+  key(h, "ArrowDown"); await settle();
+  assert.equal(pending[0].opts.signal.aborted, true, "moving on aborts the read in flight");
+  pending[1] && pending[1].resolve({ ok: true, status: 200, text: async () => "second" });
+  pending[0].resolve({ ok: true, status: 200, text: async () => "late" });
+  await settle();
+  assert.doesNotMatch(h.roots.searchpreview.innerHTML, /late/, "a superseded read writes nothing");
+});
+
+test("G10F3 coverage: a file that is not text starts no read; leaving a text file's preview ends its read", async () => {
+  const asked = [];
+  const h = findFlow({
+    answers: [g10FileAnswer(g10FileRow({ title: "archive.zip" }))],
+    assetFn: (url) => { asked.push(url); return { ok: true, status: 200, text: async () => "x" }; },
+  });
+  await typeQuery(h, "plan");
+  key(h, "ArrowDown"); key(h, "ArrowRight"); await settle();
+  assert.equal(asked.length, 0, "a non-text file asks for no bytes");
+  assert.match(h.roots.searchpreview.innerHTML, /No preview for this file type\./);
+});
+
+test("G10F3 coverage: a read that fails in transport says so, and an unreadable owner keeps the jump", async () => {
+  const h = findFlow({
+    answers: [g10FileAnswer(g10FileRow())],
+    assetFn: () => Promise.reject(new Error("offline")),
+    previewFn: () => Promise.reject(new Error("offline")),
+  });
+  await typeQuery(h, "plan");
+  key(h, "ArrowDown"); key(h, "ArrowRight"); await settle();
+  assert.match(h.roots.searchpreview.innerHTML, /The preview could not be loaded\./);
+  key(h, "ArrowLeft");
+  key(h, "Enter"); await settle();
+  assert.equal(h.jumps.length, 1, "the jump still happens");
+});
+
+test("G10F3 coverage: a file of a chat without a uid is jumped to with no owner lookup", async () => {
+  const h = findFlow({
+    answers: [g10FileAnswer(g10FileRow({ chat: { kind: "live", node: "poller-timeout", uid: "", title: "poller timeout", archived: false } }))],
+  });
+  await typeQuery(h, "plan");
+  key(h, "ArrowDown"); key(h, "Enter"); await settle();
+  assert.equal(h.jumps.length, 1);
+  assert.equal(h.owners.length, 0);
+  assert.equal(h.calls.filter((c) => c.url.startsWith("/api/preview")).length, 0, "no preview is asked for an uid-less chat");
+});
+
+test("G10F3 coverage: a click on the ghost with nothing to complete changes nothing", () => {
+  const h = findFlow();
+  typeRaw(h, "poller");
+  h.roots.searchghost.dispatch("click", { target: h.roots.searchghost });
+  assert.equal(h.roots.searchinput.value, "poller", "nothing to accept");
+});
+
+test("G10F3 coverage: a page with no ghost element and no field to draw it on still types and navigates", () => {
+  const h = createFeature({});
+  delete h.roots.searchghost;
+  h.roots.searchinput.parentNode = null;
+  h.feature.bind();
+  h.feature.open();
+  h.flush(0);
+  typeRaw(h, "f");
+  assert.equal(h.roots.searchinput.value, "f", "the field still takes the text");
+  assert.equal(h.roots.searchghost, undefined, "no element is drawn");
+  h.feature.destroy();
 });
