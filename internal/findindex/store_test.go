@@ -456,6 +456,11 @@ func TestUnusableSnapshotIsIgnoredWithItsStoreUntouched(t *testing.T) {
 				t.Fatal(err)
 			}
 		},
+		"future format": func(t *testing.T, _ string, file string) {
+			if err := os.WriteFile(file, gzipBytes(t, []byte(`{"format":2,"schema":1}`)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		},
 		"garbled document": func(t *testing.T, _ string, file string) {
 			if err := os.WriteFile(file, gzipBytes(t, []byte(`{"format":`)), 0o600); err != nil {
 				t.Fatal(err)
