@@ -1144,9 +1144,14 @@ function findFlow(overrides = {}){
     removeItem(k){ this._map.delete(k); },
   };
   const requests = [];
+  const calls = [];
   const answers = overrides.answers || [findAnswerFixture()];
   let turn = 0;
-  const fetchFn = async (url) => {
+  const fetchFn = async (url, opts) => {
+    calls.push({ url, opts: opts || {} });
+    if (url.startsWith("/api/preview")){
+      return overrides.previewFn ? overrides.previewFn(url, opts) : { ok: true, status: 200, json: async () => previewWindow() };
+    }
     requests.push(url);
       const body = answers[Math.min(turn++, answers.length - 1)];
     /* the server's envelope: a find object rides in `find`; a legacy body is as is */
@@ -1168,7 +1173,7 @@ function findFlow(overrides = {}){
   });
   h.feature.bind();
   h.feature.open();
-  return { ...h, jumps, downloads, origins, writes, requests, storage };
+  return { ...h, jumps, downloads, origins, writes, requests, calls, storage };
 }
 
 function key(h, k, extra = {}){
@@ -2039,4 +2044,127 @@ test("G7-2/G7-4 coverage: a row with no kind or an unknown one still renders; a 
   await typeQuery(h, "retry ");
   h.roots.searchtokens.dispatch("click", { target: { closest: sel => sel === "[data-chip]" ? { dataset: { chip: "9" } } : null } });
   assert.equal(h.roots.searchinput.value, "retry ", "an unknown chip index restores nothing");
+});
+
+/* ---------- G8: polish (G7-16) and the message preview window ---------- */
+
+/* previewWindow is GET /api/preview's body for the fixture's message (uid aaaa…):
+   five turns, the anchor in the middle; the window shows the anchor and one turn
+   either side. */
+function previewWindow(extra = {}){
+  return {
+    uid: "aaaaaaaaaaaaaaaa", node: "poller-timeout", title: "poller timeout", anchor: 2,
+    turns: [
+      { role: "user", text: "Ben: an earlier line", time: "2026-11-01T07:58:00Z", segment: 0, record: 0 },
+      { role: "user", text: "Ben: the question", time: "2026-11-01T07:59:00Z", segment: 0, record: 1 },
+      { role: "assistant", text: "Ada: retry the poller now", time: "2026-11-01T08:00:00Z", segment: 0, record: 2 },
+      { role: "user", text: "Ben: thanks, the next line", time: "2026-11-01T08:01:00Z", segment: 0, record: 3 },
+      { role: "user", text: "Ben: a much later line", time: "2026-11-01T08:09:00Z", segment: 0, record: 9 },
+    ],
+    ...extra,
+  };
+}
+
+test("G7-16(c): an evidence phrase that repeats the kind is dropped; the phrases that inform stay", () => {
+  const row = (kind, field) => find.findRowHTML({ kind, id: "x", field, excerpt: { match: "m" }, chat: {} }, { index: 0 });
+  assert.doesNotMatch(row("message", "text"), /in message/, "Message in message repeats the kind");
+  assert.doesNotMatch(row("bookmark", "text"), /in bookmark/, "Bookmark in bookmark repeats the kind");
+  assert.doesNotMatch(row("chat", "title"), /in title/, "the chat title is the primary line itself");
+  assert.match(row("note", "text"), /in note section/);
+  assert.match(row("note", "title"), /in title/);
+  assert.match(row("file", "filename"), /in file name/);
+  assert.match(row("file", "source"), /in its message/);
+});
+
+test("G7-16(a,b,d): result rows are upright, the meta line stays on one line, the row's bottom padding is tight", () => {
+  const css = readFileSync(join(__dirname, "../css/layout.css"), "utf8");
+  const rule = (sel) => {
+    const m = css.match(new RegExp("(^|\\n)" + sel.replace(/[.[\]()]/g, "\\$&") + " \\{([^}]*)\\}", "m"));
+    return m ? m[2] : "";
+  };
+  assert.doesNotMatch(rule(".findsection"), /italic/, "no group in a result list is italic");
+  assert.match(rule(".findmeta"), /white-space: nowrap/, "the owning chat and the local time share one line");
+  assert.match(rule(".findrow"), /padding: 8px 16px 6px 19px/, "no empty band under the last line");
+});
+
+test("G7-16(e): a thumbnail that fails to load becomes the file icon", () => {
+  const fb = find.thumbFallbackHTML();
+  assert.match(fb, /class="findthumb findthumbfallback"/);
+  assert.match(fb, /data-icon="file"/);
+  const h = createFeature({});
+  h.feature.bind();
+  let replaced = null;
+  const img = { tagName: "IMG", classList: { contains: c => c === "findthumb" }, set outerHTML(v){ replaced = v; } };
+  h.roots.searchfeed.dispatch("error", { target: img });
+  assert.equal(replaced, fb, "the failed image is replaced by the fallback");
+  const other = { tagName: "IMG", classList: { contains: () => false }, set outerHTML(v){ replaced = "other " + v; } };
+  h.roots.searchfeed.dispatch("error", { target: other });
+  assert.equal(replaced, fb, "an image that is not a thumbnail is left alone");
+});
+
+test("G8(f): a message preview shows its turn in full and the turns either side dimmed, nothing further", () => {
+  const row = findAnswerFixture().sections[0].rows[0];
+  const win = previewWindow();
+  const html = find.findPreviewHTML(row, { esc, win });
+  assert.match(html, /<p class="findpreviewturn anchor" data-role="assistant">Ada: retry the <mark>poller<\/mark> now<\/p>/);
+  assert.match(html, /<p class="findpreviewturn dim" data-role="user">Ben: the question<\/p>/);
+  assert.match(html, /<p class="findpreviewturn dim" data-role="user">Ben: thanks, the next line<\/p>/);
+  assert.doesNotMatch(html, /earlier line|a much later line/, "turns beyond one either side are not shown");
+  assert.match(html, /data-action="jump"/, "Open stays the primary action");
+});
+
+test("G8(f): a window that failed says so truthfully and offers no Open", () => {
+  const row = findAnswerFixture().sections[0].rows[0];
+  const gone = find.findPreviewHTML(row, { esc, win: { error: "This chat was deleted." } });
+  assert.match(gone, /This chat was deleted\./);
+  assert.doesNotMatch(gone, /data-action="jump"/);
+  assert.match(find.findPreviewHTML(row, { esc, win: { turns: [], anchor: 0 } }), /<mark>poller<\/mark>/,
+    "an empty window falls back to the excerpt");
+});
+
+test("G8(f): previewing a message fetches its window with GET only, and no prompt is sent", async () => {
+  const h = findFlow();
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  key(h, "ArrowRight");
+  await settle();
+  const pv = h.calls.find(c => c.url.startsWith("/api/preview"));
+  assert.ok(pv, "a preview request was made");
+  assert.match(pv.url, /^\/api\/preview\?uid=aaaaaaaaaaaaaaaa&seg=0&rec=2&at=2026-11-01T08%3A00%3A00Z$/);
+  assert.match(h.roots.searchpreview.innerHTML, /findpreviewturn anchor/);
+  assert.ok(h.calls.every(c => !c.opts.method || c.opts.method === "GET"), "every call is a GET");
+  assert.ok(h.calls.every(c => !/\/send/.test(c.url)), "no prompt is sent");
+});
+
+test("G8(f,E66): a window that arrives after the selection moved never replaces the newer one", async () => {
+  const pending = [];
+  const h = findFlow({ previewFn: (url) => new Promise(res => pending.push({ url, res })) });
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  key(h, "ArrowRight");
+  await settle();
+  assert.equal(pending.length, 1, "the message asked for its window");
+  key(h, "ArrowLeft");
+  key(h, "ArrowDown");
+  key(h, "ArrowRight");
+  await settle();
+  assert.equal(pending.length, 2, "the bookmark asked for its own window");
+  pending[1].res({ ok: true, status: 200, json: async () => previewWindow({ turns: [
+    { role: "user", text: "Ben: the bookmarked line", time: "2026-10-30T09:00:00Z", segment: 0, record: 3 }], anchor: 0 }) });
+  await settle();
+  assert.match(h.roots.searchpreview.innerHTML, /the bookmarked line/);
+  pending[0].res({ ok: true, status: 200, json: async () => previewWindow() });
+  await settle();
+  assert.match(h.roots.searchpreview.innerHTML, /the bookmarked line/, "the late message window is ignored");
+  assert.doesNotMatch(h.roots.searchpreview.innerHTML, /retry the/);
+});
+
+test("G8(2): a deleted chat's window says it was deleted, with no content and no Open", async () => {
+  const h = findFlow({ previewFn: () => ({ ok: false, status: 410, json: async () => ({}) }) });
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  key(h, "ArrowRight");
+  await settle();
+  assert.match(h.roots.searchpreview.innerHTML, /This chat was deleted\./);
+  assert.doesNotMatch(h.roots.searchpreview.innerHTML, /data-action="jump"/);
 });
