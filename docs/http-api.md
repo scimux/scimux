@@ -360,7 +360,7 @@ Historical external nodes with `adopted:true` return `409`; their panes are
 no longer accessed. Saved conversation history remains available through
 `GET /api/nodes/{id}/chat` and its `?history=1` view.
 
-### `GET /api/search?q=<query>[&origin=<chat>][&cursor=<c>][&tz=<zone>][&now=<time>]`
+### `GET /api/search?q=<query>[&origin=<chat>][&chat=<key>][&cursor=<c>][&tz=<zone>][&now=<time>]`
 
 Find (plan D5). One request answers two shapes in the same JSON object. The
 `groups` field keeps the pre-find shape for a page that predates Find: full-text
@@ -405,8 +405,15 @@ Parameters (all optional):
   header-less live node. A value that names no chat is an origin with no
   This chat section. Without an origin, `in:here` is a `no_current_chat`
   correction.
+- `chat` (G10F-2, additive, read-only): a chat's key, as a candidate of an
+  `ambiguous_chat` answer names it (its `uid`, or `node:<id>` for a header-less
+  live node). The answer is scoped to that chat, as `in:here` is to the origin,
+  and it overrides any `in:` title in `q`. The answer is flat (`rows`, no
+  sections). A key that no chat has is `status: "unknown_chat"`. The cursor
+  names the chat, so a scoped cursor is not valid for an unscoped query. A cold
+  answer (before the first generation) has no chat identity and ignores `chat`.
 - `cursor`: opaque; it names the generation, the section and the position, and
-  must come from the same query and origin. A cursor of another query is
+  must come from the same query, origin and chat. A cursor of another query is
   `status: "invalid"`.
 - `tz`: an IANA zone for calendar keywords and `HH:MM`. An unknown zone is not an
   error: the answer uses UTC and sets `zone_invalid: true`. Absent means UTC.
@@ -417,8 +424,14 @@ Parameters (all optional):
 
 - `status`: `ok` (zero matches is `ok` with no rows), `partial` (a scan or page
   cap tripped), `indexing` (no generation is published yet; see below),
-  `invalid` (a bad cursor), `no_current_chat`, `unknown_chat`, `ambiguous_chat`
-  (with `candidates`), or `results_changed` (the cursor's generation was evicted).
+  `invalid` (a bad cursor), `no_current_chat`, `unknown_chat` (an `in:` title no
+  chat has, or a `chat` key no chat has), `ambiguous_chat` (with `candidates`), or
+  `results_changed` (the cursor's generation was evicted).
+- `candidates` (with `ambiguous_chat`): one per chat that has the title. Each
+  names its `key` (pass it back as `chat`), `title`, `time` (the chat's creation
+  time, RFC 3339 UTC), `archived` (the Activities Archived tab) and
+  `last_activity` (the chat's newest message time, RFC 3339 UTC; `""` when the
+  chat has no message). The duplicates are told apart by these.
 - `generation`: the index generation that answered.
 - `tokens` and `corrections`: rune spans into `q`, as the grammar reports them.
   An unsupported or contradictory token is a correction, never a zero result.
