@@ -118,7 +118,7 @@ import {
 } from "./harness.js";
 import { createMenuReleaseView } from "./burger-menu.js";
 import { createAssetPreview, bindAssetPreviewLinks, assetDownload } from "./asset-preview.js";
-import { createSearchFeature, buildPendingJump } from "./search.js";
+import { createSearchFeature, buildPendingJump, previewURL } from "./search.js";
 import {
   makeReturnContext, returnAfterSelection, chatBackState, returnPillState,
   mapJumpReturnKind,
@@ -1221,6 +1221,8 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, document, win
     if (t.kind === "note") return void notesFeature.openAt({ note_id: t.noteId, section_id: t.sectionId });
     if (t.kind === "bookmark" && t.sourceUid) return void openPreview(t.sourceUid, t.segment, t.record, t.time, RETURN_SEARCH);
     if (t.node){
+      /* the chat was removed after the answer: Find stays open with its visit (item 5) */
+      if (!nodeById(t.node)){ toast("That chat is no longer here."); return false; }
       if (t.kind !== "chat"){ pendingJump = buildPendingJump(t.node, t.time, { uid: t.uid, segment: t.segment, record: t.record }, Date.now()); chatFeature.invalidate(); }
       setReturnContext(RETURN_SEARCH); select(t.node, "jump");
       return;
@@ -1505,6 +1507,8 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, document, win
 
   function select(id, how){
     returnCtx = returnAfterSelection(returnCtx, how);
+    /* U-7: only a jump keeps Find's visit; any other chat chosen ends it */
+    if (how !== "jump" && searchFeature) searchFeature.dropVisit();
     renderChatBack();
     const changed = sel !== id;
     if (changed){ chatFeature.onSelectChange(); mapFeature.invalidate(); selGen = bubbleController.selectVisit(id); }   /* history is per-visit, reloaded on demand */
@@ -1861,9 +1865,9 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, document, win
     try {
       /* anchor by the hit's stable (seg, rec) ordinal — duplicate/empty timestamps
          can't mis-anchor the window; `at` rides along only as a server-side fallback */
-      renderPreview(await api("/api/preview?uid=" + encodeURIComponent(uid) +
-        "&seg=" + encodeURIComponent(seg || 0) + "&rec=" + encodeURIComponent(rec || 0) +
-        "&at=" + encodeURIComponent(at || "")));
+      /* Find's own window asks with live=1 (U-6): a deleted chat is refused there */
+      renderPreview(await api(previewURL(uid, { segment: seg, record: rec, time: at },
+        from === RETURN_SEARCH)));
     } catch (err) {
       /* U-5: a deleted chat is named as deleted, never as a failed load */
       const why = err && err.status === 410 ? "This chat was deleted." : "This chat could not be loaded.";

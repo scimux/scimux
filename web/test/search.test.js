@@ -13,6 +13,7 @@ import {
   RECENTS_KEY,
   RECENTS_CAP,
   RECENTS_SHOW,
+  previewURL,
   normalizeSearchQuery,
   isSearchQueryReady,
   loadRecents,
@@ -2131,7 +2132,7 @@ test("G8(f): previewing a message fetches its window with GET only, and no promp
   await settle();
   const pv = h.calls.find(c => c.url.startsWith("/api/preview"));
   assert.ok(pv, "a preview request was made");
-  assert.match(pv.url, /^\/api\/preview\?uid=aaaaaaaaaaaaaaaa&seg=0&rec=2&at=2026-11-01T08%3A00%3A00Z$/);
+  assert.match(pv.url, /^\/api\/preview\?uid=aaaaaaaaaaaaaaaa&seg=0&rec=2&at=2026-11-01T08%3A00%3A00Z&live=1$/, "Find asks with the live=1 opt-in (U-6)");
   assert.match(h.roots.searchpreview.innerHTML, /findpreviewturn anchor/);
   assert.ok(h.calls.every(c => !c.opts.method || c.opts.method === "GET"), "every call is a GET");
   assert.ok(h.calls.every(c => !/\/send/.test(c.url)), "no prompt is sent");
@@ -2230,7 +2231,7 @@ test("G8 coverage: a message without an address or time asks with zeros and no t
   key(h, "ArrowDown");
   key(h, "ArrowRight");
   await settle();
-  assert.ok(h.calls.some(c => c.url === "/api/preview?uid=aaaaaaaaaaaaaaaa&seg=0&rec=0&at="), "zeros and an empty time");
+  assert.ok(h.calls.some(c => c.url === "/api/preview?uid=aaaaaaaaaaaaaaaa&seg=0&rec=0&at=&live=1"), "zeros and an empty time");
   key(h, "ArrowLeft");
   key(h, "ArrowDown");
   key(h, "ArrowDown");
@@ -2455,4 +2456,36 @@ test("item 5: a jump whose target is gone keeps Find open with its visit, as lef
   assert.equal(asked.length, 1, "the jump was asked");
   assert.equal(h.roots.searchoverlay.hidden, false, "Find stays open when its target is gone");
   assert.equal(h.roots.searchinput.value, "poller");
+});
+
+test("previewURL: the live=1 opt-in is added only when asked; an empty address asks with zeros", () => {
+  assert.equal(previewURL("aaaa", { segment: 1, record: 2, time: "t" }, false), "/api/preview?uid=aaaa&seg=1&rec=2&at=t");
+  assert.equal(previewURL("aaaa", { segment: 1, record: 2, time: "t" }, true), "/api/preview?uid=aaaa&seg=1&rec=2&at=t&live=1");
+  assert.equal(previewURL("aaaa", {}, false), "/api/preview?uid=aaaa&seg=0&rec=0&at=");
+});
+
+test("U-7: a visit left from the field comes back in the field, with its text", async () => {
+  const h = createFeature({ nodeById: () => null });
+  h.feature.bind();
+  h.feature.open();
+  h.roots.searchinput.value = "ab";
+  const hit = makeHit({ kind: "archived", id: "", uid: "u9", segment: "3", record: "4", turn: "TA" });
+  h.roots.searchfeed.appendChild(hit);
+  h.roots.searchfeed.dispatch("click", { target: hit });
+  assert.equal(h.feature.isOpen(), false, "the preview takes the overlay's place: a leave, not a dismissal");
+  h.feature.open();
+  assert.equal(h.roots.searchinput.value, "ab");
+  assert.equal(h.roots.searchpanel.dataset.zone, "field");
+});
+
+test("U-7: a chat chosen other than by a jump ends the visit: the field is empty and the next open is clean", async () => {
+  const h = findFlow();
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  key(h, "Enter");
+  const asked = h.requests.length;
+  h.feature.dropVisit();
+  h.feature.open();
+  assert.equal(h.roots.searchinput.value, "");
+  assert.equal(h.requests.length, asked, "nothing is asked again");
 });

@@ -244,6 +244,14 @@ export function findTarget(row) {
   return t;
 }
 
+/* previewURL is GET /api/preview for one turn window. Find asks with live=1 (U-6): a
+   deleted chat is refused there with 410. Any other caller keeps the base window. */
+export function previewURL(uid, addr, live) {
+  return "/api/preview?uid=" + encodeURIComponent(uid) + "&seg=" + (addr.segment || 0) +
+    "&rec=" + (addr.record || 0) + "&at=" + encodeURIComponent(addr.time || "") +
+    (live ? "&live=1" : "");
+}
+
 /* chatTarget opens a chat by its identity alone (a chooser candidate). */
 export function chatTarget(uid) {
   return { kind: "chat", node: "", uid, segment: 0, record: 0, time: "", noteId: "", sectionId: "",
@@ -613,18 +621,71 @@ export function createSearchFeature(deps){
     }
     const ov = root("searchoverlay");
     if (ov) ov.hidden = false;
-    /* The visit freezes its origin now; the focus starts in the field. */
-    origin = typeof d.origin === "function" ? d.origin() : null;
+    /* The focus starts in the field. A visit that was left comes back as it was (U-7);
+       any other open is a new visit with its own frozen origin. */
+    const visit = fnav.returnTo;
     fnav = { ...fnav, zone: nav.ZONE_FIELD, chooser: null };
     syncWide();
-    const val = composed();
-    if (normalizeSearchQuery(val).length < SEARCH_MIN && !bareCategory(val)) searchBlank();
-    renderAll();
-    rAF(() => focusInput());
+    if (visit) restoreVisit(visit);
+    else {
+      /* a new visit: its origin is frozen now (a dismissed visit already left the field empty) */
+      origin = typeof d.origin === "function" ? d.origin() : null;
+      const val = composed();
+      if (normalizeSearchQuery(val).length < SEARCH_MIN && !bareCategory(val)) searchBlank();
+      renderAll();
+    }
+    rAF(() => focusZone());
   }
 
-  function close(){
+  /* clearField empties Find for its next visit: the field, its chips and the answer on
+     screen. Nothing of an ended visit is asked again (U-7). */
+  function clearField(){
+    chips = [];
+    localTokens = [];
+    root("searchinput").value = "";
+    model = null;
+    flat = [];
+    fnav = { ...nav.reRows(fnav, []).state, query: "", chooser: null };
+    searchBlank();
+  }
+
+  /* restoreVisit brings a left visit back: its frozen origin, its query text and chips,
+     and its selected row and scroll, which apply to the first answer of that query. */
+  function restoreVisit(visit){
+    origin = visit.origin;
+    chips = visit.chips.slice();
+    const input = root("searchinput");
+    input.value = visit.text;
+    setCaretEnd(input);
+    const q = composed();
+    localTokens = lexFind(q, { hasOrigin: !!origin }).tokens;
+    renderField(q);
+    runFind(q, !!bareCategory(q), visit);
+    /* a visit that was in the list comes back in the list, on its row (a preview is
+       not restored: it is one step further in) */
+    fnav = { ...fnav, zone: visit.zone === nav.ZONE_FIELD ? nav.ZONE_FIELD : nav.ZONE_LIST };
+    renderAll();
+  }
+
+  /* leaveVisit freezes what the visit started from, as it is when Find is left: the
+     origin, the field's text and chips, the selection and the list's scroll (px). */
+  function leaveVisit(){
+    fnav = { ...fnav, scroll: root("searchfeed").scrollTop || 0 };
+    return { ...nav.captureVisit(fnav, { origin }), text: fieldText(), chips: chips.slice() };
+  }
+
+  /* close leaves Find. Leaving for a jump or a preview keeps the visit, so ‹ Search,
+     ⌘K and the magnifier reopen it as it was. A dismissal (Esc, ✕, the scrim) ends the
+     visit. Either way an answer or a window still in flight is abandoned, so it cannot
+     land in a later visit (E66). */
+  function close(dismissal){
     if (!isOpen()) return;
+    fnav = { ...fnav, returnTo: dismissal === true ? null : leaveVisit() };
+    if (dismissal === true) clearField();
+    searchSeq++;
+    if (searchAbort){ searchAbort.abort(); searchAbort = null; }
+    pvSeq++;
+    if (pvAbort){ pvAbort.abort(); pvAbort = null; }
     const ov = root("searchoverlay");
     if (ov) ov.hidden = true;
     const back = searchReturnFocus;
@@ -651,7 +712,9 @@ export function createSearchFeature(deps){
     if (feed) feed.innerHTML = `<div class="empty">Search is unavailable right now.</div>`;
   }
 
-  async function runFind(raw, isBare){
+  /* runFind asks the query. A restored visit (visit) passes its selected row and scroll,
+     which the first answer of this query applies; any other query clears them. */
+  async function runFind(raw, isBare, visit = null){
     const q = String(raw).trim().slice(0, MAX_INPUT);
     if (!isBare && normalizeSearchQuery(q).length < SEARCH_MIN){
       searchSeq++;
@@ -669,7 +732,8 @@ export function createSearchFeature(deps){
     searchAbort = new AbortCtrl();
     sent = q;
     bare = !!isBare;
-    fnav = nav.startQuery(fnav, q).state;
+    fnav = { ...nav.startQuery(fnav, q).state,
+      wantSelected: visit ? visit.selected : null, wantScroll: visit ? visit.scroll : null };
     try {
       const r = await fetchFn(urlFor(q), { signal: searchAbort.signal });
       if (!r.ok) throw new Error("search " + r.status);
@@ -703,6 +767,9 @@ export function createSearchFeature(deps){
     flat = flatOf(m);
     if (m.status !== "results_changed") fnav = { ...fnav, cursor: cursorOf(m) };
     renderAll();
+    const feed = root("searchfeed");
+    if (feed) feed.scrollTop = fnav.scroll;
+    if (fnav.zone === nav.ZONE_LIST) focusZone();
     applyEffects(res.effects);
   }
 
@@ -875,8 +942,7 @@ export function createSearchFeature(deps){
     const seq = pvSeq;
     const ctl = new AbortCtrl();
     pvAbort = ctl;
-    const url = "/api/preview?uid=" + encodeURIComponent(uid) + "&seg=" + (t.segment || 0) +
-      "&rec=" + (t.record || 0) + "&at=" + encodeURIComponent(t.time || "");
+    const url = previewURL(uid, t, true);
     const done = (win) => {
       if (seq !== pvSeq) return;
       pvWin = win;
@@ -936,7 +1002,21 @@ export function createSearchFeature(deps){
     if (!row) return;
     recordRecent(sent, storage);
     close();
-    if (typeof d.onJump === "function") d.onJump(findTarget(row));
+    jumpTo(findTarget(row));
+  }
+
+  /* jumpTo hands a result to the shell. When the shell says its target is gone (removed
+     since the answer), Find opens again as it was, with the same visit, and the shell
+     says why (contract item 5). */
+  function jumpTo(target){
+    if (typeof d.onJump === "function" && d.onJump(target) === false) open({ nopop: true });
+  }
+
+  /* dropVisit ends the visit when the chat is chosen some other way than a jump (U-7);
+     the shell calls it, so a reopened Find starts clean. */
+  function dropVisit(){
+    fnav = { ...fnav, returnTo: null };
+    clearField();
   }
 
   function downloadRow(i){
@@ -952,7 +1032,7 @@ export function createSearchFeature(deps){
         case "focus": focusZone(); break;
         case "jump": jumpRow(ef.row); break;
         case "download": downloadRow(ef.row); break;
-        case "close": close(); break;
+        case "close": close(true); break;
         case "append": {
           const input = root("searchinput");
           input.value += ef.text;
@@ -1104,7 +1184,7 @@ export function createSearchFeature(deps){
     if (cand){
       recordRecent(sent, storage);
       close();
-      if (typeof d.onJump === "function") d.onJump(chatTarget(cand.dataset.key));
+      jumpTo(chatTarget(cand.dataset.key));
       return;
     }
     const row = closest(t, "[data-row]");
@@ -1152,8 +1232,8 @@ export function createSearchFeature(deps){
     if (bound) return;
     bound = true;
     on(root("searchbtn"), "click", open);
-    on(root("searchclose"), "click", close);
-    on(root("searchscrim"), "click", close);
+    on(root("searchclose"), "click", () => close(true));
+    on(root("searchscrim"), "click", () => close(true));
     on(doc, "keydown", onDocumentKeydown);
     on(root("searchoverlay"), "keydown", onOverlayKeydown);
     on(root("searchinput"), "input", onInput);
@@ -1183,7 +1263,9 @@ export function createSearchFeature(deps){
     bind,
     destroy,
     open,
-    close,
+    /* the public close is a dismissal (Esc, ✕, the scrim): the visit ends (U-7) */
+    close: () => close(true),
     isOpen,
+    dropVisit,
   };
 }
