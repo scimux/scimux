@@ -217,7 +217,7 @@ export function noteGoneMessage(status) {
 
 /* CLAMP_CHARS: a neighbour turn longer than this is clamped to three lines and offers
    Show more (G9). The matched turn is never clamped. */
-export const CLAMP_CHARS = 200;
+const CLAMP_CHARS = 200;
 const SECTION_LABEL = { this_chat: "This chat", other_chats: "Other chats" };
 
 /* normalizeFindAnswer reads a find object (GET /api/search `find`) into the shape

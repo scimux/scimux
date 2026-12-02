@@ -372,19 +372,6 @@ export function closeTokens(input, caret, closeAll = false) {
   return { text, caret: Math.min(Math.max(0, caret - gone), Array.from(text).length), closed };
 }
 
-export function removeToken(input, tok) {
-  const r = Array.from(input);
-  const head = trim(r.slice(0, tok.start).join(""));
-  const tail = trim(r.slice(tok.end).join(""));
-  return [head, tail].filter((s) => s !== "").join(" ");
-}
-
-export function editToken(input, tok, value) {
-  const r = Array.from(input);
-  const raw = buildToken(tok.key, value);
-  return r.slice(0, tok.start).join("") + raw + r.slice(tok.end).join("");
-}
-
 /* buildToken writes key:value with the quoting the grammar reads back. */
 export function buildToken(key, value) {
   const needsQuote = value === "" || /\p{White_Space}/u.test(value) || value.includes('"');

@@ -13,7 +13,7 @@ import { dirname, join } from "node:path";
 
 import {
   CODES, MAX_INPUT, MAX_TOKENS, MAX_TERMS, MAX_RELATIVE, MAX_SUGGESTIONS,
-  classifyTime, lexFind, removeToken, editToken, buildToken, chooserCommit,
+  classifyTime, lexFind, buildToken, chooserCommit,
   chooserRequest, chooserOptions, intervalLabel,
 } from "../js/find-query.js";
 
@@ -263,28 +263,6 @@ test("a glued or unrecognised key, or a caret that is not after a colon, opens n
 });
 
 /* ---- 5. Token edit and remove keep the rest ----------------------------- */
-
-test("removing a token keeps every other token and the free text", () => {
-  const input = "files:README.md poller in:here from:2026-11-01 until:2026-11-12";
-  const inTok = lex(input, true).tokens.find((t) => t.key === "in");
-  assert.equal(removeToken(input, inTok), "files:README.md poller from:2026-11-01 until:2026-11-12");
-});
-
-test("removing the first or the last token leaves no stray space", () => {
-  const input = "files:README.md poller";
-  const first = lex(input).tokens[0];
-  assert.equal(removeToken(input, first), "poller");
-  assert.equal(removeToken("poller type:file", lex("poller type:file").tokens[0]), "poller");
-  assert.equal(removeToken("type:file", lex("type:file").tokens[0]), "");
-});
-
-test("editing a token replaces only its own span", () => {
-  const input = "type:file poller in:here";
-  const typeTok = lex(input, true).tokens[0];
-  assert.equal(editToken(input, typeTok, "pdf"), "type:pdf poller in:here");
-  const inTok = lex(input, true).tokens[1];
-  assert.equal(editToken(input, inTok, "My notes"), 'type:file poller in:"My notes"');
-});
 
 test("buildToken quotes what the grammar reads back as one value", () => {
   assert.equal(buildToken("from", "2026-11-01"), "from:2026-11-01");

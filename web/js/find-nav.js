@@ -21,7 +21,7 @@ export const PREFETCH = 5;
 
 const NAV_EFFECT = Object.freeze({ focus: "focus", show: "show", jump: "jump", preview: "preview",
   download: "download", close: "close", append: "append", caret: "caret", search: "search",
-  page: "page", chooser: "chooser", navigate: "navigate", restore: "restore", originGone: "origin-removed" });
+  page: "page", chooser: "chooser" });
 
 export function createNav({ wide = false } = {}) {
   return {
@@ -99,13 +99,6 @@ export function answer(state, { req, gen, status = "ok", kinds = [], next = "" }
     effects: [],
     stale: false,
   };
-}
-
-/* scrolledTo reports the last visible row; near the end the next page is requested. */
-export function scrolledTo(state, { scroll, lastVisible }) {
-  const next = { ...state, scroll };
-  if (state.rows.length - 1 - lastVisible <= PREFETCH) return fetchPage(next);
-  return none(next);
 }
 
 /* onKey is the list, preview and field keys, and the chooser's keys while it is open. */
@@ -200,22 +193,6 @@ export function setWide(state, wide) {
   return { state: { ...setZone(state, ZONE_LIST), wide: false }, effects: [eff(NAV_EFFECT.focus, { zone: ZONE_LIST })] };
 }
 
-/* jump / open of a result: the first open of a visit records its origin, so Back
-   restores that origin in one step however many results were inspected. */
-export function openResult(state, ctx = {}) {
-  const returnTo = state.returnTo ?? captureVisit(state, ctx);
-  return { state: { ...state, returnTo }, effects: [eff(NAV_EFFECT.navigate, { row: state.selected })] };
-}
-
-/* back restores the origin of the visit once; a removed origin is said, not hidden. */
-export function back(state, { originGone = false } = {}) {
-  if (!state.returnTo) return none(state);
-  const visit = state.returnTo;
-  const next = { ...state, returnTo: null };
-  if (originGone) return { state: next, effects: [eff(NAV_EFFECT.originGone, { visit })] };
-  return { state: next, effects: [eff(NAV_EFFECT.restore, { visit })] };
-}
-
 /* captureVisit freezes what the visit started from: the origin chat, turn,
    offset, draft and focus, and the query and selection. */
 export function captureVisit(state, ctx = {}) {
@@ -230,13 +207,6 @@ export function captureVisit(state, ctx = {}) {
     scroll: state.scroll,
     zone: state.zone,
   };
-}
-
-/* reopenVisit returns a state for a reopened Find: the query and the origin come
-   back, and the selected row and scroll apply once the first page arrives. */
-export function reopenVisit(visit, { wide = false } = {}) {
-  const base = { ...createNav({ wide }), origin: visit.origin, returnTo: null, wantSelected: visit.selected, wantScroll: visit.scroll };
-  return startQuery(base, visit.query);
 }
 
 /* reRows replaces the list's rows with the kinds of a new arrangement (the shell

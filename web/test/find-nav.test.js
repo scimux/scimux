@@ -9,7 +9,7 @@ import { dirname, join } from "node:path";
 
 import {
   ZONE_FIELD, ZONE_LIST, ZONE_PREVIEW, PREFETCH, createNav, highlight, startQuery, answer,
-  fetchPage, scrolledTo, onKey, onComposition, setWide, openResult, back, captureVisit, reopenVisit,
+  fetchPage, onKey, onComposition, setWide, captureVisit,
 } from "../js/find-nav.js";
 
 import * as navModule from "../js/find-nav.js";
@@ -303,16 +303,6 @@ test("a page with no cursor is never requested", () => {
   assert.deepEqual(fetchPage(loaded()).effects, []);
 });
 
-test("a scroll near the end requests the next page; far from it does not", () => {
-  const s = { ...loaded(Array(20).fill("chat")), cursor: "1.x.5.q" };
-  const far = scrolledTo(s, { scroll: 0, lastVisible: 0 });
-  assert.equal(far.state.scroll, 0);
-  assert.deepEqual(far.effects, []);
-  const near = scrolledTo(s, { scroll: 300, lastVisible: s.rows.length - 1 });
-  assert.equal(near.state.scroll, 300);
-  assert.equal(near.effects[0].type, "page");
-});
-
 test("a page appends to the rows it extends, from the same query and generation", () => {
   const s = { ...loaded(kinds("chat", "note")), cursor: "7.x.2.q" };
   const req = fetchPage(s);
@@ -434,59 +424,6 @@ test("a visit with no context captures empty defaults", () => {
   assert.deepEqual([v.origin, v.turn, v.offset, v.draft, v.focus], [null, null, 0, "", ZONE_FIELD]);
 });
 
-test("Back restores the origin in one step, however many results were inspected", () => {
-  const ctx = { origin: "uid-a", turn: 2, offset: 40, draft: "d", focus: "composer" };
-  let s = { ...loaded(), zone: ZONE_LIST };
-  const first = openResult(s, ctx);
-  assert.equal(first.effects[0].type, "navigate");
-  s = { ...first.state, selected: 3 };
-  const second = openResult(s, { origin: "someone-else" });
-  assert.equal(second.state.returnTo.origin, "uid-a", "one origin per visit");
-  const restored = back(second.state);
-  assert.equal(restored.effects[0].type, "restore");
-  assert.equal(restored.effects[0].visit.origin, "uid-a");
-  assert.equal(restored.state.returnTo, null);
-  assert.deepEqual(back(restored.state).effects, [], "a second Back has nothing to restore");
-});
-
-test("openResult with no context records an empty origin, and Back without a visit does nothing", () => {
-  const opened = openResult({ ...loaded(), zone: ZONE_LIST });
-  assert.equal(opened.state.returnTo.origin, null);
-  assert.deepEqual(back(loaded()).effects, []);
-});
-
-test("a removed origin is said, not restored", () => {
-  const opened = openResult({ ...loaded(), zone: ZONE_LIST }, { origin: "gone" });
-  const r = back(opened.state, { originGone: true });
-  assert.equal(r.effects[0].type, "origin-removed");
-  assert.equal(r.effects[0].visit.origin, "gone");
-  assert.equal(r.state.returnTo, null);
-});
-
-test("Back with the default options restores the origin", () => {
-  const opened = openResult({ ...loaded(), zone: ZONE_LIST }, { origin: "uid-a" });
-  assert.equal(back(opened.state, {}).effects[0].type, "restore");
-});
-
-test("reopening Find restores the query, the selected row, the scroll and the frozen origin", () => {
-  const visit = { origin: "uid-a", query: "files:README.md in:here", selected: 4, scroll: 80 };
-  const reopened = reopenVisit(visit, { wide: true });
-  assert.equal(reopened.state.query, "files:README.md in:here");
-  assert.equal(reopened.state.origin, "uid-a");
-  assert.equal(reopened.state.wide, true);
-  assert.equal(reopened.effects[0].type, "search");
-  assert.equal(reopened.effects[0].query, "files:README.md in:here");
-  const answered = answer(reopened.state, { req: reopened.state.pending, gen: 5, kinds: kinds("file", "file", "file", "file", "file") });
-  assert.equal(answered.state.selected, 4);
-  assert.equal(answered.state.scroll, 80);
-});
-
-test("reopening with no layout given is compact", () => {
-  assert.equal(reopenVisit({ origin: null, query: "x", selected: 0, scroll: 0 }).state.wide, false);
-});
-
-/* ---- 11. R-cache: the state machine touches no storage ------------------ */
-
 test("the state machine touches no browser storage, network or timers", () => {
   const here = dirname(fileURLToPath(import.meta.url));
   const src = readFileSync(join(here, "..", "js", "find-nav.js"), "utf8");
@@ -507,7 +444,7 @@ test("the state machine runs with storage and the network made to throw", () => 
     s = onKey(s, key("ArrowDown")).state;
     s = onKey(s, key("ArrowRight")).state;
     s = onComposition(s, { type: "end", data: "é" }).state;
-    openResult(s, { origin: "uid-a" });
+    captureVisit(s, { origin: "uid-a" });
     assert.deepEqual(touched, []);
   } finally {
     delete globalThis.localStorage;
