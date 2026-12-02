@@ -1864,8 +1864,10 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, document, win
       renderPreview(await api("/api/preview?uid=" + encodeURIComponent(uid) +
         "&seg=" + encodeURIComponent(seg || 0) + "&rec=" + encodeURIComponent(rec || 0) +
         "&at=" + encodeURIComponent(at || "")));
-    } catch {
-      $("#previewbody").innerHTML = `<div class="previewtrunc">This chat could not be loaded.</div>`;
+    } catch (err) {
+      /* U-5: a deleted chat is named as deleted, never as a failed load */
+      const why = err && err.status === 410 ? "This chat was deleted." : "This chat could not be loaded.";
+      $("#previewbody").innerHTML = `<div class="previewtrunc">${why}</div>`;
     }
   }
   function renderPreview(d){
