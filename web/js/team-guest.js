@@ -12,6 +12,9 @@ export { SHARED_CHAT_REMOVE_MESSAGE } from "./team-room.js";
 import { REACTIONS, reactionEligible, reactionControlHTML, reactionChipsHTML, replayReactionEvents, acceptedReactionEvents, projectReactionIntent, reactionParticipants, createReactionInteraction } from "./reactions.js";
 
 const LIST = "/api/team/subscriptions";
+const LEAVE_LANE = "Leave lane";
+/* The one label for leaving a shared chat: the card's aria-label and title. */
+export const LEAVE_LABEL_DEFAULT = "Leave shared chat and remove local copy";
 
 export function guestKey(view) {
   return [view.server, view.owner, view.chat, view.generation].join("/");
@@ -857,7 +860,6 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
   }
   function roomHeader(view) {
     const title = roomHeaderTitle(view);
-    const actions = roomActions(view);
     $("chattitle").textContent = title;
     $("chatmission").dataset.seat = "";
     $("chatmission").textContent = (view.kind === "direct" ? "Direct chat" : "Group") + " · " + view.server_name;
@@ -865,10 +867,6 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
     const refused = Boolean(open?.roomFullByPost);
     $("gueststate").textContent = refused ? ROOM_FULL_TEXT : usage.level === "ok" ? "" : roomUsageText(view.title || title, usage);
     $("gueststate").className = refused || usage.level === "high" || usage.level === "full" ? "warn" : "";
-    if (actions.leave) {
-      $("guestremove").setAttribute("aria-label", actions.leave.label);
-      $("guestremove").title = actions.leave.label;
-    }
     syncHeaderButtons(true);
     renderRoomDetails(view);
   }
@@ -883,11 +881,6 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
     $("chatmission").dataset.seat = view.owner;
     $("chatmission").textContent = "From " + owner + " · " + view.server_name;
     $("gueststate").textContent = guestStateText(view);
-    const button = $("guestremove");
-    const lane = laneForChat(view, answer.subscriptions);
-    const label = lane ? "Leave lane" : "Leave shared chat and remove local copy";
-    button.setAttribute("aria-label", label);
-    button.title = label;
   }
   function openView(view) {
     reactionUI.close();
@@ -898,7 +891,6 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
     $("msgs").innerHTML = '<div class="previewtrunc">Loading…</div>';
     syncNotice(open);
     $("guestnote").textContent = "";
-    $("guestremove").disabled = false;
     $("guestmore").hidden = true;
     startRead();
   }
@@ -1201,12 +1193,11 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
       $("roomsheettitle").focus();
     }
   }
-  /* The remove button: a room's visibility follows its actions, which the app
-     must not override on selection. */
+  /* The header's Rename and ⓘ follow a room's actions, which the app must not
+     override on selection. Leave is on the card (cardActionsHTML). */
   function syncHeaderButtons(received) {
     const room = open?.view?.kind ? open.view : null;
     const actions = room ? roomActions(room) : null;
-    $("guestremove").hidden = !received || Boolean(actions && !actions.leave);
     $("roomrename").hidden = !(received && actions?.rename);
     // D5: a room's ⓘ opens its members and Renamed-by line; the description controls
     // stay with chats. An own chat's ⓘ belongs to the chat, so nothing is set for it here.
@@ -1228,8 +1219,10 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
     open.infoOpen = !open.infoOpen;
     syncHeaderButtons(true);
   }
-  function removeClick() {
-    if (!open || open.removing) return;
+  /* The card's Leave: only the chat that is open can be left. The card opens it
+     first, so the open chat is the one the reader tapped. */
+  function leave(id) {
+    if (!open || "team/" + open.key !== id || open.removing) return;
     const current = open;
     const lane = laneForChat(current.view, answer.subscriptions);
     const actions = current.view.kind ? roomActions(current.view) : null;
@@ -1239,15 +1232,17 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
       : lane
         ? "Leave the shared lane " + lane.name + " and remove its saved chats from this computer? The owner's chats will not be deleted."
         : SHARED_CHAT_REMOVE_MESSAGE;
-    if (!confirmRemove(message)) {
-      $("guestremove").focus();
-      return;
-    }
+    if (!confirmRemove(message)) return;
     if (open !== current) return;
     current.removing = true;
     current.removeNote = true;
-    $("guestremove").disabled = true;
     track(lane ? removeLane(current) : remove(current));
+  }
+  // A room's card names its own leave; "" when it has none (general, a live direct chat).
+  function leaveLabel(id) {
+    const view = answer.subscriptions.find(item => "team/" + guestKey(item) === id);
+    if (view?.kind) return roomActions(view).leave?.label || "";
+    return laneForChat(view, answer.subscriptions) ? LEAVE_LANE : LEAVE_LABEL_DEFAULT;
   }
   async function deleteSubscription(view) {
     const instance = view.people_copy_instance || "";
@@ -1261,13 +1256,7 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
     if (open !== current) return;
     current.removing = false;
     current.removeNote = true;
-    $("guestremove").disabled = false;
-    let code = "";
-    try { code = JSON.parse(error.message).error; } catch {}
-    let text = "That did not work. Try again.";
-    if (code === "unreachable") text = "The server could not be reached. Try again later.";
-    $("guestnote").textContent = text;
-    $("guestremove").focus();
+    $("guestnote").textContent = failureText(errorCode(error));
   }
   function removalFinished(current, keys) {
     if (destroyed) return;
@@ -1279,6 +1268,7 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
     reactionUI.close();
     readGeneration++;
     clearDisclosure();
+    if (current.view.kind) $("cardlist")?.focus?.();
     panel.removed();
   }
   async function removeLane(current) {
@@ -1451,29 +1441,12 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
   }
   async function remove(current) {
     try {
-      const instance = current.view?.people_copy_instance || "";
-      await api(LIST + "/" + current.key + (instance ? "?copy_instance=" + encodeURIComponent(instance) : ""), { method: "DELETE" });
+      await deleteSubscription(current.view);
     } catch (error) {
-      if (error.status !== 404) {
-        if (open !== current) return;
-        current.removing = false;
-        current.removeNote = true;
-        $("guestremove").disabled = false;
-        $("guestnote").textContent = failureText(errorCode(error));
-        $("guestremove").focus();
-        return;
-      }
+      removalFailed(current, error);
+      return;
     }
-    if (destroyed) return;
-    answer.subscriptions = answer.subscriptions.filter(view => guestKey(view) !== current.key);
-    invalidateCards();
-    if (open !== current) return;
-    open = null;
-    reactionUI.close();
-    readGeneration++;
-    clearDisclosure();
-    if (current.view.kind) $("cardlist")?.focus?.();
-    panel.removed();
+    removalFinished(current, [current.key]);
   }
   function panelKeydown(event) {
     if (event.key === "Escape" && event.target?.dataset?.grename === undefined) return;
@@ -1512,7 +1485,6 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
       reactionUI.close();
       (doc.body || doc.documentElement)?.classList?.remove("reaction-input-mouse");
     };
-    $("guestremove").addEventListener("click", removeClick);
     $("roomrename").addEventListener("click", renameClick);
     $("roomsheetprimary").addEventListener("click", () => track(roomSheetSubmit()));
     $("roomsheetcancel").addEventListener("click", roomSheetCancel);
@@ -1528,7 +1500,6 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
       removeBubbleListeners = null;
       removeReactionListeners?.();
       removeReactionListeners = null;
-      $("guestremove").removeEventListener("click", removeClick);
     }
     open = null; owner = null; ownerShare = null; ownerCopies.clear(); actionOwner = null;
     clearDisclosure();
@@ -2201,7 +2172,7 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
     if (!resolved || anchor.getAttribute?.('href') !== resolved) return null;
     return {url:anchor.href || resolved, name:file.name};
   }
-  return { tick, refresh, refreshMarkers, bind, observeUpload, syncHeaderButtons, roomSheetInput,  destroy, settled, selectActivity, setOwnerShare, localIdentityChanged, ownerSnapshot, ownerSnapshots, localReviewContexts, readRetainedPeoplePending, readRetainedPeopleTextPending, retirePeopleText, canPreparePrompt, capturePromptAuthority, sharedPreview, peopleContext, sendPeople, pendingPeople, pendingPeopleText, retryPeople, finishPeople, clearPeoplePending, fencePeoplePending, refreshPeopleRecovery, refreshRetainedPeopleRecovery, jumpToSource, loaded: () => hasAnswer, hasActivity: id => activities().some(view => "team/" + guestKey(view) === id), tab: { tabHTML, activities, groups, mineUnread, mineUnknown, ownerUnread, ownerUnreadStatus, open: openActivity, selected: selectedActivity, hub, hubJoin, hubDirect, hubNew } };
+  return { tick, refresh, refreshMarkers, bind, observeUpload, syncHeaderButtons, roomSheetInput, destroy, settled, selectActivity, setOwnerShare, localIdentityChanged, ownerSnapshot, ownerSnapshots, localReviewContexts, readRetainedPeoplePending, readRetainedPeopleTextPending, retirePeopleText, canPreparePrompt, capturePromptAuthority, sharedPreview, peopleContext, sendPeople, pendingPeople, pendingPeopleText, retryPeople, finishPeople, clearPeoplePending, fencePeoplePending, refreshPeopleRecovery, refreshRetainedPeopleRecovery, jumpToSource, loaded: () => hasAnswer, hasActivity: id => activities().some(view => "team/" + guestKey(view) === id), tab: { tabHTML, activities, groups, mineUnread, mineUnknown, ownerUnread, ownerUnreadStatus, open: openActivity, selected: selectedActivity, hub, hubJoin, hubDirect, hubNew, leave, leaveLabel } };
 }
 
 export function guestStateText(view) {

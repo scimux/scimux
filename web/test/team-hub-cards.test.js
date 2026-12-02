@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createCardsFeature } from '../js/cards.js';
+import { createCardsFeature, cardActionsHTML } from '../js/cards.js';
 import { hubSections } from '../js/team-hub.js';
 import { sharedActivityGroups, sharedActivityId, ACTIVITY_FOLDS_KEY } from '../js/team-guest.js';
 
@@ -341,7 +341,8 @@ test('C1: an ordinary shared card keeps its own title and status', () => {
   f.feature.render();
   const card = cardOf(f.html(), sharedActivityId(ordinary));
   assert.match(card, /<span class="title">Ben chat<\/span>/);
-  assert.match(card, /<div class="status">Can comment<\/div>/);
+  assert.doesNotMatch(card, /<div class="status">/, 'a chat the reader can comment on has no status line (#68)');
+  assert.match(card, /data-card-leave=/, 'an ordinary card keeps its Leave');
   assert.match(card, /<span class="agent-logo" title="Shared activity">/);
 });
 
@@ -358,4 +359,17 @@ test('G7 pin: an entry whose activity the shared tab does not list renders no ca
   assert.equal(f.html().includes('not-listed'), false);
   assert.equal(f.html().includes('seminar'), false, 'no card for the unlisted entry');
   assert.match(f.html(), /general/);
+});
+
+// Merge with #68: Leave is on the card. A room that cannot be left (general, a live
+// direct chat) gets an empty label from team-guest's leaveLabel, and its card shows
+// only the pin; a group shows its own label.
+test('merge #68: a room card shows Leave only with a label', () => {
+  const n = { id: 'team/x', shared: {} };
+  const none = cardActionsHTML(n, { icons: ICONS, leaveLabel: '' });
+  assert.match(none, /data-pin-action="team\/x"/);
+  assert.doesNotMatch(none, /data-card-leave/);
+  const group = cardActionsHTML(n, { icons: ICONS, leaveLabel: 'Leave group' });
+  assert.match(group, /data-card-leave="team\/x" aria-label="Leave group" title="Leave group"/);
+  assert.match(cardActionsHTML(n, { icons: ICONS }), /aria-label="Leave shared chat and remove local copy"/, 'no label: the default');
 });

@@ -2025,7 +2025,6 @@ function makeRoots(){
     chattitle: el("h2", { id: "chattitle" }),
     chatmission: el("div", { id: "chatmission" }),
     chatdetails: el("div", { id: "chatdetails", hidden: true }),
-    chatfoldall: el("button", { id: "chatfoldall", className: "foldall", hidden: true }),
     chatdesc: el("div", { id: "chatdesc" }),
     chatdescinput: el("textarea", { id: "chatdescinput" }),
     chatdot: el("span", { id: "chatdot" }),
@@ -5251,6 +5250,8 @@ test("isSafeElicitationURL accepts only absolute http(s)", () => {
   assert.equal(isSafeElicitationURL("/relative"), false);
   assert.equal(isSafeElicitationURL("//evil.example"), false);
   assert.equal(isSafeElicitationURL("https://user:pass@evil.example"), false);
+  /* Passes the scheme check, then the URL parser rejects it (catch branch). */
+  assert.equal(isSafeElicitationURL("http://"), false);
 });
 
 test("elicitationStatusHTML escapes text and never uses Markdown", () => {
@@ -7856,7 +7857,7 @@ test("the fold action is last and only on the first agent bubble of a foldable t
   ctx.feature.destroy();
 });
 
-test("a short turn has no fold action and the head button stays hidden", async () => {
+test("a short turn has no fold action", async () => {
   const { ctx } = await renderFolded({
     turns: foldAgents(2),
     state: { all: false, turns: [], open: [] },
@@ -7865,11 +7866,10 @@ test("a short turn has no fold action and the head button stays hidden", async (
   ctx.feature.bind();
   tapBubbleTurn(ctx, "i:1");
   assert.doesNotMatch(bubActionRows(ctx)[0].innerHTML, /data-bact="fold"/);
-  assert.equal(ctx.roots.chatfoldall.hidden, true);
   ctx.feature.destroy();
 });
 
-test("a fully folded turn has no fold action and the head button stays hidden", async () => {
+test("a fully folded turn has no fold action", async () => {
   const { ctx, html } = await renderFolded({
     turns: foldAgents(4),
     state: { all: false, turns: ["0/2"], open: [] },
@@ -7879,7 +7879,6 @@ test("a fully folded turn has no fold action and the head button stays hidden", 
   tapBubbleTurn(ctx, "i:1");
   assert.equal(html().includes(">a3<"), false);
   assert.doesNotMatch(bubActionRows(ctx)[0].innerHTML, /data-bact="fold"/);
-  assert.equal(ctx.roots.chatfoldall.hidden, true);
   ctx.feature.destroy();
 });
 
@@ -7946,7 +7945,6 @@ test("a Show click opens that range only and keeps the row at the same distance"
     deps: twoRangeDeps(),
   });
   ctx.feature.bind();
-  assert.equal(ctx.roots.chatfoldall.hidden, true);
   primeFoldScroll(ctx, 40);
   clickFoldRow(ctx, "open", "0/3", 500);
   await foldSettle();
@@ -7960,7 +7958,6 @@ test("a Show click opens that range only and keeps the row at the same distance"
   assert.deepEqual(readStoredFold(store).open, ["0/3", "0/4"]);
   assert.deepEqual(readStoredFold(store).turns, ["0/2"]);
   assert.equal(ctx.roots.msgs.scrollTop, 340);
-  assert.equal(ctx.roots.chatfoldall.hidden, false);
   ctx.feature.destroy();
 });
 
@@ -8020,19 +8017,28 @@ test("opening a range leaves the reader put when the new row has no position", a
   ctx.feature.destroy();
 });
 
-test("the head button shows when a foldable bubble is visible", async () => {
-  const { ctx } = await renderFolded({
+test("Collapse steps on the selected, loaded chat stores the fold and hides the steps", async () => {
+  const { ctx, store, html } = await renderFolded({
     turns: foldAgents(4),
     state: { all: false, turns: [], open: [] },
     echo: false,
     deps: { icons: FOLD_ICONS },
   });
-  assert.equal(ctx.roots.chatfoldall.hidden, false);
-  assert.equal(ctx.roots.chatfoldall.innerHTML, "<svg fold>Fold all intermediate agent bubbles");
+  ctx.feature.bind();
+  assert.ok(html().includes(">a3<"));
+  ctx.feature.foldAllFor("n1");
+  await foldSettle();
+  assert.equal(html().includes(">a3<"), false);
+  assert.equal(html().includes(">a4<"), false);
+  assert.ok(html().includes(foldShowHTML(2, "0/3")));
+  assert.deepEqual(readStoredFold(store), { all: true, turns: [], open: [] });
+  clickFoldRow(ctx, "open", "0/3", 500);
+  await foldSettle();
+  assert.ok(html().includes(">a3<"));
   ctx.feature.destroy();
 });
 
-test("the head button shows when only a loaded history surface can fold", async () => {
+test("Collapse steps folds a chat whose only foldable steps are in loaded history", async () => {
   const store = foldMemory();
   const ctx = makeFeature({
     histSegs: [{
@@ -8056,19 +8062,25 @@ test("the head button shows when only a loaded history surface can fold", async 
     },
   });
   await ctx.feature.loadHistory("n1", "");
-  assert.equal(ctx.roots.chatfoldall.hidden, false);
+  ctx.feature.foldAllFor("n1");
+  await foldSettle();
+  assert.deepEqual(readStoredFold(store), { all: true, turns: [], open: [] });
   ctx.feature.destroy();
 });
 
-test("a chat without a uid keeps the head button hidden", async () => {
+test("Collapse steps on a chat without a uid writes nothing and does not throw", async () => {
   const turns = [1, 2, 3, 4].map(record => ({
     role: record === 1 ? "user" : "assistant",
     text: record === 1 ? "prompt-one" : "body-" + record,
     segment: 0, record,
     time: "2026-01-01T00:0" + record + ":00Z",
   }));
-  const { ctx } = await renderFolded({ turns, echo: false });
-  assert.equal(ctx.roots.chatfoldall.hidden, true);
+  const { ctx, store, html } = await renderFolded({ turns, echo: false });
+  ctx.feature.bind();
+  assert.doesNotThrow(() => ctx.feature.foldAllFor("n1"));
+  await ctx.feature.render();
+  assert.equal(store.map.size, 0);
+  assert.ok(html().includes(">body-3<"));
   ctx.feature.destroy();
 });
 
@@ -8080,18 +8092,13 @@ test("folding the whole chat hides opened ranges and does not offer to open ever
     deps: { icons: FOLD_ICONS },
   });
   ctx.feature.bind();
-  assert.equal(ctx.roots.chatfoldall.hidden, false);
-  const fn = firstListener(ctx.roots.chatfoldall, "click");
-  assert.equal(typeof fn, "function");
-  fn({ target: ctx.roots.chatfoldall });
+  ctx.feature.foldAllFor("n1");
   await foldSettle();
   const page = html();
   assert.equal(page.includes(">a3<"), false);
   assert.equal(page.includes(">a4<"), false);
   assert.ok(page.includes(foldShowHTML(2, "0/3")));
   assert.deepEqual(readStoredFold(store), { all: true, turns: [], open: [] });
-  assert.equal(ctx.roots.chatfoldall.hidden, true);
-  assert.doesNotMatch(ctx.roots.chatfoldall.innerHTML, /Unfold|Show all/);
   assert.doesNotMatch(page, /Unfold all|Show all intermediate/);
   ctx.feature.destroy();
 });
@@ -8100,17 +8107,96 @@ test("the page has no control that opens every folded bubble", () => {
   assert.doesNotMatch(indexHtmlChat, /Unfold all|Show all intermediate|data-fold="all"/);
 });
 
-test("the chat head markup offers one fold-all button after the detail meta", () => {
-  const details = indexHtmlChat.slice(
-    indexHtmlChat.indexOf('id="chatdetails"'),
-    indexHtmlChat.indexOf('id="chatdesc"'),
-  );
-  assert.match(details,
-    /<button type="button" class="foldall" id="chatfoldall" hidden>Fold all intermediate agent bubbles<\/button>/);
+test("the chat head has no fold-all button: collapse steps lives on the card", () => {
+  assert.doesNotMatch(indexHtmlChat, /chatfoldall|class="foldall"/);
 });
 
-test("the fold-all control stays hidden when its rule sets display", () => {
-  assert.match(chatCssSrc, /\.foldall\[hidden\]\s*\{[^}]*display:\s*none/);
+test("the obsolete fold-all rule is gone from the chat stylesheet", () => {
+  assert.doesNotMatch(chatCssSrc, /\.foldall\b/);
+});
+
+/* Collapse steps is requested for the selected chat. Two chats with their own
+ * logs (log-1 for n1, log-2 for n2) show whether a request reaches the chat it
+ * was made for, and only that one. */
+function twoChatFeature(store){
+  const turnsFor = id => foldAgents(4, 0, id === "n2" ? "log-2" : "log-1");
+  const nodes = ["n1", "n2"].map(id => ({
+    id, title: id, agent: "claude", model: "sonnet",
+    live: "quiet", attention: "", lane_id: "L1", description: "d",
+  }));
+  return makeFeature({
+    nodes,
+    chatConditional: path => ({
+      status: 200,
+      etag: '"' + path + '"',
+      data: {
+        turns: turnsFor(path.includes("/nodes/n2/") ? "n2" : "n1"),
+        live: "quiet", delivery: "ok", source: "tmux",
+        chat_started: "2026-01-01T00:00:00Z", prior_turns: 0, assets: {},
+      },
+    }),
+    deps: {
+      fmtWhen: t => "T(" + t + ")",
+      bubbleTitle: (role, time) => role + "|" + time,
+      md: s => String(s ?? ""),
+      foldStorage: store,
+      icons: FOLD_ICONS,
+    },
+  });
+}
+
+test("Collapse steps on a chat that is still loading is applied once, when it loads", async () => {
+  const store = foldMemory();
+  const writes = [];
+  const setItem = store.setItem;
+  store.setItem = (key, value) => { writes.push(key); setItem(key, value); };
+  const ctx = twoChatFeature(store);
+  ctx.feature.bind();
+  await ctx.feature.render();
+  ctx.setSel("n2");
+  ctx.feature.onSelectChange();
+  ctx.feature.foldAllFor("n2");
+  assert.equal(store.map.size, 0);
+  await ctx.feature.render();
+  assert.deepEqual(readStoredFold(store, "log-2"), { all: true, turns: [], open: [] });
+  assert.equal(readStoredFold(store, "log-1"), null);
+  assert.equal(writes.filter(key => key === "scimux:fold:v1:log-2").length, 1);
+  clickFoldRow(ctx, "open", "0/3", 500);
+  await foldSettle();
+  await ctx.feature.render();
+  assert.ok(ctx.roots.msgs.innerHTML.includes(">a3<"));
+  assert.deepEqual(readStoredFold(store, "log-2").open, ["0/3", "0/4"]);
+  assert.equal(writes.filter(key => key === "scimux:fold:v1:log-2").length, 2);
+  ctx.feature.destroy();
+});
+
+test("Collapse steps is dropped when the selection moves to another chat before it loads", async () => {
+  const store = foldMemory();
+  const ctx = twoChatFeature(store);
+  ctx.feature.bind();
+  ctx.feature.foldAllFor("n1");
+  ctx.setSel("n2");
+  ctx.feature.onSelectChange();
+  await ctx.feature.render();
+  assert.ok(ctx.roots.msgs.innerHTML.includes(">a3<"));
+  ctx.setSel("n1");
+  ctx.feature.onSelectChange();
+  await ctx.feature.render();
+  assert.ok(ctx.roots.msgs.innerHTML.includes(">a3<"));
+  assert.equal(store.map.size, 0);
+  ctx.feature.destroy();
+});
+
+test("Collapse steps for a chat that is not selected does nothing", async () => {
+  const store = foldMemory();
+  const ctx = twoChatFeature(store);
+  ctx.feature.bind();
+  await ctx.feature.render();
+  ctx.feature.foldAllFor("n2");
+  await ctx.feature.render();
+  assert.ok(ctx.roots.msgs.innerHTML.includes(">a3<"));
+  assert.equal(store.map.size, 0);
+  ctx.feature.destroy();
 });
 
 test("a jump to a hidden bubble opens its range and no other", async () => {
@@ -8231,12 +8317,16 @@ test("an expired jump does not open a hidden range", async () => {
   ctx.feature.destroy();
 });
 
-test("destroy removes the fold-all listener", () => {
+test("bind and destroy work on a page with no fold-all control", () => {
   const { feature, roots } = makeFeature();
   feature.bind();
-  assert.equal(roots.chatfoldall.listenerCount("click"), 1);
+  assert.equal(roots.infobtn.listenerCount("click"), 1);
   feature.destroy();
-  assert.equal(roots.chatfoldall.listenerCount("click"), 0);
+  assert.equal(roots.infobtn.listenerCount("click"), 0);
+});
+
+test("chat.js has no header fold-all control left", () => {
+  assert.doesNotMatch(chatSrc, /chatfoldall|onFoldAllClick|syncFoldAll|foldCanAny/);
 });
 
 /* Keyboard focus after a fold. The rebuild destroys the control that was
@@ -8580,7 +8670,7 @@ test("fold action without focus does not move focus", async () => {
   ctx.feature.destroy();
 });
 
-test("focused Fold all control returns focus to the info button", async () => {
+test("Collapse steps leaves focus on the info button where it is", async () => {
   const focus = foldFocusDoc();
   const { ctx } = await renderFolded({
     turns: foldAgents(4),
@@ -8592,19 +8682,17 @@ test("focused Fold all control returns focus to the info button", async () => {
   focus.watch(ctx.roots.infobtn, { role: "infobtn" });
   holdFoldScroll(ctx.roots.msgs, 120);
   installFoldFocus(ctx.roots.msgs, focus.doc, focus.log, 800);
-  focus.doc.activeElement = ctx.roots.chatfoldall;
-  firstListener(ctx.roots.chatfoldall, "click")({ target: ctx.roots.chatfoldall });
+  focus.doc.activeElement = ctx.roots.infobtn;
+  ctx.feature.foldAllFor("n1");
   await foldSettle();
-  assert.equal(ctx.roots.chatfoldall.hidden, true);
-  assert.equal(focus.log.length, 1);
-  assert.equal(focus.log[0].role, "infobtn");
-  assert.deepEqual(focus.log[0].opts, { preventScroll: true });
+  assert.equal(ctx.roots.msgs.innerHTML.includes(">a3<"), false);
+  assert.equal(focus.log.length, 0);
   assert.equal(focus.doc.activeElement, ctx.roots.infobtn);
   assert.equal(ctx.roots.msgs.scrollTop, 120);
   ctx.feature.destroy();
 });
 
-test("Fold all control without focus does not move focus", async () => {
+test("Collapse steps with focus elsewhere does not move focus", async () => {
   const focus = foldFocusDoc();
   const { ctx } = await renderFolded({
     turns: foldAgents(4),
@@ -8616,9 +8704,9 @@ test("Fold all control without focus does not move focus", async () => {
   focus.watch(ctx.roots.infobtn, { role: "infobtn" });
   holdFoldScroll(ctx.roots.msgs, 120);
   installFoldFocus(ctx.roots.msgs, focus.doc, focus.log, 800);
-  firstListener(ctx.roots.chatfoldall, "click")({ target: ctx.roots.chatfoldall });
+  ctx.feature.foldAllFor("n1");
   await foldSettle();
-  assert.equal(ctx.roots.chatfoldall.hidden, true);
+  assert.equal(ctx.roots.msgs.innerHTML.includes(">a3<"), false);
   assert.equal(focus.log.length, 0);
   assert.equal(focus.doc.activeElement, focus.elsewhere);
   assert.equal(ctx.roots.msgs.scrollTop, 120);

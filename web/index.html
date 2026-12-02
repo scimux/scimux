@@ -91,15 +91,13 @@
         <span class="dot" id="chatdot"></span>
         <h2 id="chattitle" tabindex="-1">scimux</h2>
         <button class="headtoggle" id="infobtn" aria-label="show details"></button>
-        <button class="headtoggle" id="sharebtn" aria-label="share chat" title="Share chat" hidden></button>
-        <button class="headtoggle" id="guestremove" type="button" aria-label="Leave shared chat and remove local copy" title="Leave shared chat and remove local copy" hidden></button>
         <button class="headtoggle" id="roomrename" type="button" aria-label="Rename group" title="Rename group" hidden></button>
         <button class="headtoggle" id="bookmarksbtn" aria-label="open bookmarks"></button>
         <!-- dock only: closes the wall map's chat pop-out. Trailing, so it sits
              top-right where the bookmarks chevron does outside the dock. -->
         <button class="headtoggle" id="dockclose" aria-label="close chat">&#10005;</button>
       </div>
-      <button id="sharestatus" hidden></button>
+      <div id="sharestatus" hidden></div>
       <div class="chat-subtitle"><div class="mission" id="chatmission"></div><div id="gueststate" hidden></div></div>
       <div id="guestnote" role="status"></div>
       <div id="chatdetails" aria-hidden="true">
@@ -107,10 +105,10 @@
           <span class="agent-logo" id="chatagentlogo"></span>
           <span class="meta" id="chatmeta"></span>
         </div>
-        <ul class="roommembers" id="chatmembers" hidden></ul>
-        <button type="button" class="foldall" id="chatfoldall" hidden>Fold all intermediate agent bubbles</button>
+        <div id="sharepeople" hidden></div>
         <div class="chatdesc" id="chatdesc"></div>
         <textarea class="chatdescbox" id="chatdescinput"></textarea>
+        <ul class="roommembers" id="chatmembers" hidden></ul>
       </div>
     </div>
     <div id="gauge" hidden><i id="gaugefill"></i></div>

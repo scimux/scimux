@@ -124,6 +124,34 @@ func TestCleanupPreservesUnknownAndReplacedEntries(t *testing.T) {
 		})
 	}
 }
+
+// A filesystem may give a deleted socket's inode number to the next file
+// created at its path. The recorded identity then matches a replacement, as
+// simulated here, and only the file type tells them apart.
+func TestCleanupRefusesANonSocketWithTheRecordedIdentity(t *testing.T) {
+	p, root, socket, state := fixture(t)
+	if err := os.Remove(socket); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(socket, []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	replacement, err := os.Lstat(socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.socketInfo = replacement
+	if err := p.Cleanup(state, nil); !errors.Is(err, ErrIdentity) {
+		t.Fatalf("cleanup of a non-socket = %v", err)
+	}
+	if data, err := os.ReadFile(socket); err != nil || string(data) != "keep" {
+		t.Fatalf("replacement not retained: %v", err)
+	}
+	if _, err := os.Lstat(root); err != nil {
+		t.Fatal("parent lost")
+	}
+}
+
 func TestRejectLongParent(t *testing.T) {
 	base := t.TempDir()
 	for len(base) < 110 {

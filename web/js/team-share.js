@@ -1,4 +1,5 @@
-/* Share button, share sheet, and status line.
+/* Share sheet and status line. There is no share button: the card menu calls
+ * openFor(id). The status line names the people, and #sharepeople lists them all.
  *
  * api, doc, openSheet, closeSheets, and now are injected. This file does not
  * touch document, window, or fetch. Server and share reads run on one queue.
@@ -40,14 +41,31 @@ export function laneCountLine(open, archived, shared){
   return head + " · " + mid + " · " + tail;
 }
 
-export function shareStatusText(view, serverName) {
+const SHOWN_NAMES = 3;
+
+function sortedNames(names) {
+  return [...names].sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }));
+}
+
+export function sharedWithText(names, count) {
+  if (!Array.isArray(names) || names.length === 0 || names.length !== count) return String(count);
+  const sorted = sortedNames(names);
+  if (sorted.length > SHOWN_NAMES) {
+    return sorted.slice(0, SHOWN_NAMES).join(", ") + " and " + (sorted.length - SHOWN_NAMES) + " more";
+  }
+  if (sorted.length === 1) return sorted[0];
+  return sorted.slice(0, -1).join(", ") + " and " + sorted[sorted.length - 1];
+}
+
+export function shareStatusText(view, serverName, names) {
   const count = (view.members || []).length;
   const name = serverName;
+  const shared = "Shared with " + sharedWithText(names, count);
   if (view.state === "stopping") return "Stopping sharing…";
   if (view.state === "lost") return "Sharing ended on " + name;
   if (view.state === "full") return "Sharing paused · " + name + " is full";
   if (view.delivery === "offline") {
-    return "Shared with " + count + " · " + name + " · offline, will retry";
+    return shared + " · " + name + " · offline, will retry";
   }
   if (view.delivery === "refused") {
     return "Sharing stopped · " + name + " ended this computer's access";
@@ -55,7 +73,22 @@ export function shareStatusText(view, serverName) {
   if (view.delivery === "changed") {
     return "Sharing paused · " + name + " is not the same server";
   }
-  return "Shared with " + count + " · " + name;
+  return shared + " · " + name;
+}
+
+function peopleText(serverName, names, count) {
+  const head = "Shared with (" + serverName + "): ";
+  if (names && names.length > 0) return head + sortedNames(names).join(", ");
+  return head + count + (count === 1 ? " person" : " people");
+}
+
+/* Seats from GET /api/team/servers/{id}/seats. Null when the body is invalid. */
+export function parseSeats(body) {
+  if (!body || !Array.isArray(body.seats) || typeof body.self !== "string" || !body.self ||
+      body.seats.some(seat => !seat || typeof seat.id !== "string" || !seat.id || typeof seat.name !== "string")) {
+    return null;
+  }
+  return { self: body.self, seats: body.seats.map(seat => ({ id: seat.id, name: seat.name })) };
 }
 
 export function shareErrorText(code) {
@@ -89,6 +122,10 @@ export function createShareFeature({ api, doc, openSheet, closeSheets, now, onCh
   let laneTicket = 0;
   const side = new Set();
   const cleanups = [];
+  const names = new Map();
+  const asked = new Map();
+  let pendingOpen = "";
+  let loadedGen = -1;
 
   function enqueue(fn) {
     chain = chain.then(fn);
@@ -119,25 +156,91 @@ export function createShareFeature({ api, doc, openSheet, closeSheets, now, onCh
   }
 
   function hideControls() {
-    $("#sharebtn").hidden = true;
     $("#sharestatus").hidden = true;
+    setPeople("");
+  }
+
+  function setPeople(text) {
+    const people = $("#sharepeople");
+    if (!people) return;
+    people.hidden = text === "";
+    people.textContent = text;
+  }
+
+  function rememberNames(server, seats) {
+    const known = new Map();
+    for (const seat of seats) known.set(seat.id, seat.name);
+    names.set(server, known);
+  }
+
+  /* Names of the view's members in roster order, or null while any is unknown. */
+  function memberNames(current) {
+    const known = names.get(current.server);
+    const out = [];
+    for (const member of current.members || []) {
+      if (!member || !known || !known.has(member.seat)) return null;
+      out.push(known.get(member.seat));
+    }
+    return out;
+  }
+
+  /* One seats read per server for each distinct set of unknown members. */
+  function askNames(current) {
+    const known = names.get(current.server);
+    const unknown = (current.members || []).filter(member => member && (!known || !known.has(member.seat))).map(member => member.seat);
+    if (unknown.length === 0) return;
+    const key = unknown.sort().join("\n");
+    const server = current.server;
+    if (asked.get(server) === key) return;
+    asked.set(server, key);
+    const node = selected;
+    track(api(SERVERS + "/" + server + "/seats").then(
+      (body) => {
+        const roster = parseSeats(body);
+        if (destroyed || !roster) return;
+        rememberNames(server, roster.seats);
+        if (node === selected) paintHeader();
+      },
+      () => {},
+    ));
   }
 
   function paintHeader() {
-    const btn = $("#sharebtn");
     const status = $("#sharestatus");
-    if (joined.length === 0) {
-      btn.hidden = true;
+    if (joined.length === 0 || !view) {
       status.hidden = true;
+      setPeople("");
       return;
     }
-    btn.hidden = false;
-    if (!view) {
-      status.hidden = true;
-      return;
-    }
+    askNames(view);
+    const serverName = nameOf(view.server);
+    const list = memberNames(view);
+    const line = shareStatusText(view, serverName, list);
     status.hidden = false;
-    status.textContent = shareStatusText(view, nameOf(view.server));
+    status.textContent = line;
+    setPeople(line.startsWith("Shared with") ? peopleText(serverName, list, (view.members || []).length) : "");
+  }
+
+  /* A card asks for the sheet after select(id). It opens once that load lands. */
+  function settleOpen(gen, node, err) {
+    loadedGen = gen;
+    if (pendingOpen !== node) return;
+    pendingOpen = "";
+    onOpen();
+    if (err && err.status !== 404) showNote(codeOf(err));
+  }
+
+  function openFor(id) {
+    if (destroyed) return;
+    if (id === selected && loadedGen === generation) {
+      onOpen();
+      return;
+    }
+    pendingOpen = id;
+  }
+
+  function hasServers() {
+    return joined.length > 0;
   }
 
   function beginLoad(node) {
@@ -165,6 +268,7 @@ export function createShareFeature({ api, doc, openSheet, closeSheets, now, onCh
     if (stale(gen)) return;
     if (serverErr) {
       if (serverErr.status === 404) onChange(node, null);
+      settleOpen(gen, node, serverErr);
       return;
     }
     let shareBody = null;
@@ -183,12 +287,14 @@ export function createShareFeature({ api, doc, openSheet, closeSheets, now, onCh
         paintHeader();
       }
       refreshLanes(gen);
+      settleOpen(gen, node, shareErr);
       return;
     }
     view = shareBody && typeof shareBody === "object" ? shareBody : null;
     onChange(node, view);
     paintHeader();
     refreshLanes(gen);
+    settleOpen(gen, node, null);
   }
 
   function refreshLanes(gen) {
@@ -234,7 +340,7 @@ export function createShareFeature({ api, doc, openSheet, closeSheets, now, onCh
   function select(node) {
     if (destroyed) return;
     const shown = sheetNode;
-    if (node !== selected) { view = null; hideControls(); }
+    if (node !== selected) { view = null; hideControls(); pendingOpen = ""; }
     selected = node;
     if (shown && shown !== node) {
       sheetNode = "";
@@ -552,13 +658,13 @@ export function createShareFeature({ api, doc, openSheet, closeSheets, now, onCh
     const node = selected;
     $("#sh_people").textContent = "Loading people…";
     const pending = api(SERVERS + "/" + serverId + "/seats").then(
-      (body) => applySeats(gen, node, body, null),
-      (err) => applySeats(gen, node, null, err),
+      (body) => applySeats(gen, node, body, null, serverId),
+      (err) => applySeats(gen, node, null, err, serverId),
     );
     track(pending);
   }
 
-  function applySeats(gen, node, body, err) {
+  function applySeats(gen, node, body, err, serverId) {
     if (gen !== seatsGen) return;
     if (node !== selected) return;
     const host = $("#sh_people");
@@ -567,13 +673,15 @@ export function createShareFeature({ api, doc, openSheet, closeSheets, now, onCh
       syncApply();
       return;
     }
-    if (!body || !Array.isArray(body.seats) || typeof body.self !== "string" || !body.self ||
-        body.seats.some(seat => !seat || typeof seat.id !== "string" || !seat.id || typeof seat.name !== "string")) {
+    const roster = parseSeats(body);
+    if (!roster) {
       host.textContent = shareErrorText("");
       syncApply();
       return;
     }
-    const others = body.seats.filter(seat => seat.id !== body.self);
+    rememberNames(serverId, roster.seats);
+    paintHeader();
+    const others = roster.seats.filter(seat => seat.id !== roster.self);
     if (drawnMembers.some(member => (member && (member.access === "read" || member.access === "write")) && !others.some(seat => seat.id === member.seat))) {
       host.textContent = shareErrorText("unknown_member");
       syncApply();
@@ -754,12 +862,16 @@ export function createShareFeature({ api, doc, openSheet, closeSheets, now, onCh
 
   function bind() {
     if (destroyed) return;
-    const btn = $("#sharebtn");
-    btn.innerHTML = SHARE_ICON;
-    listen(btn, "click", onOpen);
-    listen($("#sharestatus"), "click", onOpen);
     listen($("#sharesheet"), "click", onSheetClick);
     listen($("#sharesheet"), "change", onSheetChange);
+    track(api(SERVERS).then(
+      (body) => {
+        if (destroyed) return;
+        joined = serverList(body);
+        paintHeader();
+      },
+      () => {},
+    ));
   }
 
   function destroy() {
@@ -823,5 +935,5 @@ export function createShareFeature({ api, doc, openSheet, closeSheets, now, onCh
     return nameOf(id);
   }
 
-  return { select, ensureSelected, tick, bind, destroy, settled, openLane, laneShare, serverName };
+  return { select, ensureSelected, tick, bind, destroy, settled, openLane, laneShare, serverName, openFor, hasServers };
 }
