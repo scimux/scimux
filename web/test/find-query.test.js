@@ -63,7 +63,7 @@ test("an input over the rune limit is cut with a correction at the limit", () =>
   assert.equal(got.corrections[0].code, CODES.inputTooLong);
   assert.equal(got.corrections[0].start, MAX_INPUT);
   assert.equal(got.corrections[0].end, MAX_INPUT + 40);
-  assert.equal(got.terms.length, MAX_INPUT);
+  assert.equal(got.terms.length, MAX_TERMS, "the terms are cut to the legacy cap");
 });
 
 test("terms over the legacy 128-rune cap are cut, with a correction", () => {
@@ -297,7 +297,8 @@ test("a chooser-built filter serialises to the text that was typed", () => {
   const built = chooserCommit(chooserCommit("", "files", "README.md"), "in", "here");
   assert.equal(built, "files:README.md in:here");
   assert.equal(chooserCommit("  ", "type", "file"), "type:file");
-  const typed = lex("files:README.md in:here");
+  assert.equal(chooserCommit(undefined, "type", "file"), "type:file", "an absent input is empty");
+  const typed = lex("files:README.md in:here", true);
   assert.deepEqual(shape(lex(built, true).tokens), shape(typed.tokens));
 });
 
@@ -313,7 +314,7 @@ test("a pasted full expression becomes the same tokens as typing it", () => {
 
 test("type and kind offer the kinds, their plurals and the file subsets", () => {
   const all = chooserOptions("type", { max: 20 });
-  assert.equal(all.length, MAX_SUGGESTIONS);
+  assert.equal(all.length, 9, "five kinds and four file subsets");
   const values = chooserOptions("kind", { max: 20 }).map((o) => o.value);
   assert.ok(values.includes("file") && values.includes("pdf") && values.includes("csv"));
   assert.equal(chooserOptions("type", { filter: "bo" })[0].value, "bookmark");
@@ -322,8 +323,10 @@ test("type and kind offer the kinds, their plurals and the file subsets", () => 
 
 test("the suggestion count is bounded by the caller's max and the hard cap", () => {
   assert.equal(chooserOptions("type", { max: 3 }).length, 3);
-  assert.equal(chooserOptions("type").length, MAX_SUGGESTIONS);
-  assert.equal(chooserOptions("type", { max: 100 }).length, MAX_SUGGESTIONS);
+  assert.equal(chooserOptions("type").length, 9, "the full set fits the default bound");
+  assert.equal(chooserOptions("type", { max: 100 }).length, 9);
+  const many = Array.from({ length: 12 }, (_, i) => ({ title: `chat ${i}` }));
+  assert.equal(chooserOptions("in", { chats: many, max: 100 }).length, MAX_SUGGESTIONS, "capped at the hard bound");
 });
 
 test("in: offers This chat only with an origin, and completes titles by prefix", () => {

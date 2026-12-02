@@ -75,7 +75,7 @@ test("the field keeps its own typing, caret and Enter; Esc closes Find from the 
 /* ---- 3. Keys: list ----------------------------------------------------- */
 
 test("↑/↓ move in the list without leaving it, and clamp at the ends", () => {
-  let s = onKey(loaded(), key("ArrowDown")).state;
+  let s = onKey({ ...loaded(), zone: ZONE_LIST }, key("ArrowDown")).state;
   assert.equal(s.selected, 1);
   s = onKey(s, key("ArrowUp")).state;
   assert.equal(s.selected, 0);
@@ -278,15 +278,14 @@ test("a layout change while the field is focused keeps the field", () => {
 
 test("the next page is requested near the end, with the answer's cursor", () => {
   const start = startQuery(createNav({ wide: true }), "poller");
-  const first = answer(start.state, { req: start.state.pending, gen: 4, kinds: kinds("chat", "chat", "chat", "chat", "chat", "chat"), next: "4.x.6.q" });
-  assert.equal(first.state.cursor, "4.x.6.q");
-  const near = onKey({ ...first.state, zone: ZONE_LIST, selected: 0 }, key("ArrowDown"));
-  assert.equal(near.state.selected, 1);
-  assert.equal(types(near.effects).includes("page"), false, "row 1 of 6 is far from the end");
-  const nearEnd = { ...first.state, zone: ZONE_LIST, selected: 0 };
-  const down = onKey({ ...nearEnd, selected: 5 - PREFETCH }, key("ArrowDown"));
-  assert.ok(types(down.effects).includes("page"), "within PREFETCH of the end requests a page");
-  assert.equal(down.state.pending, down.state.req);
+  const first = answer(start.state, { req: start.state.pending, gen: 4, kinds: Array(20).fill("chat"), next: "4.x.20.q" });
+  assert.equal(first.state.cursor, "4.x.20.q");
+  const far = onKey({ ...first.state, zone: ZONE_LIST, selected: 0 }, key("ArrowDown"));
+  assert.equal(far.state.selected, 1);
+  assert.equal(types(far.effects).includes("page"), false, "row 1 of 20 is far from the end");
+  const near = onKey({ ...first.state, zone: ZONE_LIST, selected: 20 - 1 - PREFETCH }, key("ArrowDown"));
+  assert.ok(types(near.effects).includes("page"), "within PREFETCH of the end requests a page");
+  assert.equal(near.state.pending, near.state.req);
 });
 
 test("never two outstanding page requests", () => {
@@ -302,7 +301,7 @@ test("a page with no cursor is never requested", () => {
 });
 
 test("a scroll near the end requests the next page; far from it does not", () => {
-  const s = { ...loaded(), cursor: "1.x.5.q" };
+  const s = { ...loaded(Array(20).fill("chat")), cursor: "1.x.5.q" };
   const far = scrolledTo(s, { scroll: 0, lastVisible: 0 });
   assert.equal(far.state.scroll, 0);
   assert.deepEqual(far.effects, []);
