@@ -27,7 +27,7 @@ import {
   buildPendingJump,
   createSearchFeature,
 } from "../js/search.js";
-import { esc } from "../js/format.js";
+import { esc, fmtWhen } from "../js/format.js";
 import * as find from "../js/search.js";
 import * as fq from "../js/find-query.js";
 
@@ -2890,4 +2890,13 @@ test("G10F-F1 a plain sentence from the shell stops a bookmark jump and is said;
   assert.equal(h.jumps.length, 0, "the removed bookmark is not handed over");
   assert.deepEqual(h.effects.toasts, ["This bookmark was removed."]);
   assert.equal(h.roots.searchoverlay.hidden, false, "Find reopens with its visit");
+});
+
+test("G10F-F2 a duplicate-title candidate shows its time in the viewer's format; the raw UTC stays in its title", () => {
+  const html = find.findSectionsHTML(find.normalizeFindAnswer({ status: "ambiguous_chat", rows: [], sections: [], candidates: [
+    { key: "aaaaaaaaaaaaaaaa", title: "poller timeout", time: "2026-09-20T12:00:00Z", archived: true }] }), { esc });
+  assert.match(html, /class="findcandtime" title="2026-09-20T12:00:00Z">/, "the raw time is the title");
+  assert.equal(html.includes(">2026-09-20T12:00:00Z<"), false, "the visible text is not raw ISO");
+  assert.equal(html.includes(">" + esc(fmtWhen("2026-09-20T12:00:00Z")) + "<"), true, "the visible text is the viewer's format");
+  assert.match(html, /findarchived">Archived</, "an archived candidate says so");
 });
