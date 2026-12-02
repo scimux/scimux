@@ -4,7 +4,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
@@ -58,11 +57,6 @@ func doPreviewSegRec(t *testing.T, a *app, uid string, seg, rec int, at string) 
 	return doPreviewURL(t, a, fmt.Sprintf("/api/preview?uid=%s&seg=%d&rec=%d&at=%s", uid, seg, rec, at))
 }
 
-func doPreviewRawSegRec(t *testing.T, a *app, uid string, seg, rec int, at string) (int, previewResp, string) {
-	t.Helper()
-	return doPreviewRaw(t, a, fmt.Sprintf("/api/preview?uid=%s&seg=%d&rec=%d&at=%s", uid, seg, rec, at))
-}
-
 func doPreviewURL(t *testing.T, a *app, u string) (int, previewResp) {
 	t.Helper()
 	code, out, _ := doPreviewRaw(t, a, u)
@@ -84,13 +78,12 @@ func doPreviewRaw(t *testing.T, a *app, u string) (int, previewResp, string) {
 	return rec.Code, out, rec.Body.String()
 }
 
-// A live chat's log serves a bounded window of turns around the hit, anchored by
-// the hit's turn time, with truncation flags when turns fall outside the window.
-// The response also carries the meta's launch config.
+// A deleted chat's on-disk log serves a bounded window of turns around the hit,
+// anchored by the hit's turn time, with truncation flags when turns fall outside
+// the window. The response also carries the meta's launch config for fork.
 func TestPreviewWindowsAroundHit(t *testing.T) {
 	f := &fakeTmux{}
 	a := newTestApp(t, f)
-	liveNode(a, &Node{ID: "dead", Title: "Dead", Agent: "codex", CreatedAt: "2026-07-10T00:00:00Z"})
 
 	evs := []sessionlog.Event{sessionlog.NewMeta("dead", "codex", "sonnet", "high", a.home)}
 	for i := 0; i < 25; i++ {
@@ -104,10 +97,11 @@ func TestPreviewWindowsAroundHit(t *testing.T) {
 		}
 		evs = append(evs, sessionlog.Event{T: role, Text: text, Time: fmt.Sprintf("2026-07-10T%02d:00:00Z", i)})
 	}
-	appendLog(t, a, "dead.jsonl", evs...)
+	appendLog(t, a, filepath.Join("archive", "dead.jsonl"), evs...)
 
-	// The uid and the hit's turn time, from the scanner the search used.
-	hit, uid := liveChatHit(t, a, "dead", "needle")
+	// The uid and the hit's turn time, read off the archived log directly: Find
+	// never presents a deleted chat (U-5), so the search path has no hit here.
+	hit, uid := deadChatHit(t, a, "dead.jsonl", "needle")
 	at := hit.Time
 	if uid == "" {
 		t.Fatal("archived group carried no uid")
@@ -136,9 +130,9 @@ func TestPreviewWindowsAroundHit(t *testing.T) {
 	if ar.Agent != "codex" || ar.Model != "sonnet" {
 		t.Errorf("launch config = %+v", ar)
 	}
-	// Live: the node is named, so the head can offer Open chat.
-	if ar.Node != "dead" {
-		t.Errorf("a live chat named node %q, want dead", ar.Node)
+	// Deleted: there is no node to go into, and the head must not offer one.
+	if ar.Node != "" {
+		t.Errorf("a deleted chat named node %q", ar.Node)
 	}
 }
 
@@ -149,7 +143,6 @@ func TestPreviewAnchorsBySegRec(t *testing.T) {
 	f := &fakeTmux{}
 	a := newTestApp(t, f)
 
-	liveNode(a, &Node{ID: "dead", Title: "Dead", Agent: "codex", CreatedAt: "2026-07-10T00:00:00Z"})
 	// Five turns all stamped with the same time; the needle is the fourth.
 	evs := []sessionlog.Event{sessionlog.NewMeta("dead", "codex", "sonnet", "high", a.home)}
 	dupTime := "2026-07-10T00:00:00Z"
@@ -164,9 +157,9 @@ func TestPreviewAnchorsBySegRec(t *testing.T) {
 		}
 		evs = append(evs, sessionlog.Event{T: role, Text: text, Time: dupTime})
 	}
-	appendLog(t, a, "dead.jsonl", evs...)
+	appendLog(t, a, filepath.Join("archive", "dead.jsonl"), evs...)
 
-	hit, uid := liveChatHit(t, a, "dead", "needle")
+	hit, uid := deadChatHit(t, a, "dead.jsonl", "needle")
 
 	// Anchor by ordinal — must land on the needle (the 4th turn, index 3), even
 	// though four other turns share its timestamp.
@@ -190,13 +183,12 @@ func TestPreviewAnchorsBySegRec(t *testing.T) {
 func TestPreviewNoAnchor(t *testing.T) {
 	f := &fakeTmux{}
 	a := newTestApp(t, f)
-	liveNode(a, &Node{ID: "dead", Title: "Dead", Agent: "claude", CreatedAt: "2026-07-10T00:00:00Z"})
-	appendLog(t, a, "dead.jsonl",
+	appendLog(t, a, filepath.Join("archive", "dead.jsonl"),
 		sessionlog.NewMeta("dead", "claude", "", "", a.home),
 		sessionlog.Event{T: "user", Text: "first needle", Time: "2026-07-10T00:00:00Z"},
 		sessionlog.Event{T: "assistant", Text: "second line", Time: "2026-07-10T01:00:00Z"},
 	)
-	_, uid := liveChatHit(t, a, "dead", "needle")
+	_, uid := deadChatHit(t, a, "dead.jsonl", "needle")
 	code, ar := doPreview(t, a, uid, "")
 	if code != 200 {
 		t.Fatalf("code = %d", code)
@@ -216,11 +208,12 @@ func TestPreviewLegacyConfined(t *testing.T) {
 		sessionlog.Event{T: "user", Text: "legacy needle", Time: "2026-07-10T00:00:00Z"},
 	)
 	// The real legacy uid the search path emits for a header-less log: a path
-	// relative to the archive dir, not the absolute on-disk path. It is a deleted
-	// chat, so U-5 refuses it; the traversal guard below still runs first.
+	// relative to the archive dir, not the absolute on-disk path.
 	legacyUID := "legacy:ancient.jsonl"
-	if code, _ := doPreview(t, a, legacyUID, ""); code != http.StatusGone {
-		t.Fatalf("a header-less archived log is a deleted chat: code=%d, want 410", code)
+	if code, ar := doPreview(t, a, legacyUID, ""); code != 200 || len(ar.Turns) != 1 {
+		t.Fatalf("legacy log should serve: code=%d turns=%d", code, len(ar.Turns))
+	} else if ar.Node != "" {
+		t.Errorf("a header-less archived log named node %q", ar.Node)
 	}
 
 	// A traversal attempt must not escape the archive directory.
@@ -231,13 +224,14 @@ func TestPreviewLegacyConfined(t *testing.T) {
 }
 
 // An unknown uid is a clean 404, never a 500 or a leak.
-// TestNoteAddressIsRefusedAfterDeletion: the durable address a note stamps at
-// capture time — read straight off the chat read path (a.segment), exactly as the
-// client copies it — resolves the same source turn through /api/preview while the
-// node is live. After the node is deleted and its log archived, U-5 says a deleted
-// chat is never presented, so the same address is refused (this reverses the
-// Phase 0d survival of a notes-pane jump across deletion).
-func TestNoteAddressIsRefusedAfterDeletion(t *testing.T) {
+// TestNoteAddressResolvesAfterDeletion is the load-bearing Phase 0d contract:
+// the durable address a note stamps at capture time — read straight off the
+// chat read path (a.segment), exactly as the client copies it — resolves the
+// same source turn through /api/preview after the source node is deleted and
+// its log archived. This is what lets a notes-pane jump survive node deletion,
+// where the old node+turnTime scan gave up entirely. It also proves the read
+// path (0a) and the archived resolver name a turn by the same (uid, seg, rec).
+func TestNoteAddressResolvesAfterDeletion(t *testing.T) {
 	f := &fakeTmux{}
 	a := newTestApp(t, f)
 	n := &Node{ID: "alpha", Title: "Alpha", Agent: "claude", CreatedAt: "2026-07-14T00:00:00Z"}
@@ -267,11 +261,15 @@ func TestNoteAddressIsRefusedAfterDeletion(t *testing.T) {
 	// is gone (a notes-pane jump discovers this via nodeById == nil).
 	a.archiveSessionLog("alpha")
 
-	// The stamped triple no longer resolves: the chat is deleted (U-5).
-	if code, _, body := doPreviewRawSegRec(t, a, captured.UID, captured.Segment, captured.Record, captured.Time); code != http.StatusGone {
-		t.Fatalf("deleted chat address code = %d, want 410", code)
-	} else if strings.Contains(body, "the captured turn") {
-		t.Errorf("a deleted chat's turn leaked: %q", body)
+	// Resolving the stamped triple through the archived surface lands on the
+	// exact captured turn — not the same-segment neighbour, not the pre-clear
+	// turn — even though the live node no longer exists.
+	code, ar := doPreviewSegRec(t, a, captured.UID, captured.Segment, captured.Record, captured.Time)
+	if code != 200 {
+		t.Fatalf("archived resolve code = %d", code)
+	}
+	if ar.Turns[ar.Anchor].Text != "the captured turn" {
+		t.Errorf("archived anchor = %q, want %q", ar.Turns[ar.Anchor].Text, "the captured turn")
 	}
 }
 
@@ -343,12 +341,11 @@ func TestPreviewResolvesAssetsOnALiveChat(t *testing.T) {
 func TestPreviewOffersNoFork(t *testing.T) {
 	f := &fakeTmux{}
 	a := newTestApp(t, f)
-	liveNode(a, &Node{ID: "dead", Title: "Dead", Agent: "codex", CreatedAt: "2026-07-10T00:00:00Z"})
-	appendLog(t, a, "dead.jsonl",
+	appendLog(t, a, filepath.Join("archive", "dead.jsonl"),
 		sessionlog.NewMeta("dead", "codex", "sonnet", "high", a.home),
 		sessionlog.Event{T: "user", Text: "hello needle", Time: "2026-07-10T00:00:00Z"},
 	)
-	_, uid := liveChatHit(t, a, "dead", "needle")
+	_, uid := deadChatHit(t, a, "dead.jsonl", "needle")
 
 	code, _, body := doPreviewRaw(t, a, "/api/preview?uid="+uid)
 	if code != 200 {
@@ -373,58 +370,5 @@ func TestPreviewNotFound(t *testing.T) {
 	}
 	if code, _ := doPreview(t, a, "", ""); code != 400 {
 		t.Errorf("missing uid code = %d, want 400", code)
-	}
-}
-
-// deadChatHit is the first hit of q in a deleted chat's log, read with the same
-// scanner the legacy search used, and that log's uid. Find never presents a
-// deleted chat (U-5), but /api/preview still opens such a log by its uid, so
-// these tests address the log directly.
-func deadChatHit(t *testing.T, a *app, file, q string) (sessionlog.Hit, string) {
-	t.Helper()
-	return scanFirstHit(t, filepath.Join(a.sessionsDir, "archive", file), q)
-}
-
-// liveChatHit is the first hit of q in a live node's log, and that log's uid.
-func liveChatHit(t *testing.T, a *app, node, q string) (sessionlog.Hit, string) {
-	t.Helper()
-	return scanFirstHit(t, a.sessionLogPath(node), q)
-}
-
-func scanFirstHit(t *testing.T, path, q string) (sessionlog.Hit, string) {
-	t.Helper()
-	res := sessionlog.ScanLog(path, q, sessionlog.ScanOptions{Before: searchCtxBefore, After: searchCtxAfter,
-		MaxHits: searchHitsPerFile, MaxBytes: searchBytesCap})
-	if len(res.Hits) == 0 {
-		t.Fatalf("no hit of %q in %s", q, path)
-	}
-	return res.Hits[0], res.UID
-}
-
-// U-5: a deleted chat is never presented, not even its window. The archived
-// log's uid is refused with 410 and a truthful message, and no turn text leaks
-// into the body. The legacy (header-less) form is refused the same way.
-func TestPreviewRefusesADeletedChat(t *testing.T) {
-	f := &fakeTmux{}
-	a := newTestApp(t, f)
-	appendLog(t, a, filepath.Join("archive", "dead.jsonl"),
-		sessionlog.NewMeta("dead", "codex", "sonnet", "high", a.home),
-		sessionlog.Event{T: "user", Text: "the deleted needle", Time: "2026-07-10T00:00:00Z"},
-	)
-	appendLog(t, a, filepath.Join("archive", "ancient.jsonl"),
-		sessionlog.Event{T: "user", Text: "the legacy needle", Time: "2026-07-10T00:00:00Z"},
-	)
-	_, uid := deadChatHit(t, a, "dead.jsonl", "needle")
-	for _, u := range []string{uid, "legacy:ancient.jsonl"} {
-		code, _, body := doPreviewRaw(t, a, "/api/preview?uid="+u)
-		if code != http.StatusGone {
-			t.Errorf("deleted uid %q code = %d, want %d", u, code, http.StatusGone)
-		}
-		if !strings.Contains(body, "This chat was deleted") {
-			t.Errorf("deleted uid %q body = %q, want the truthful message", u, body)
-		}
-		if strings.Contains(body, "needle") {
-			t.Errorf("deleted uid %q leaked its content: %q", u, body)
-		}
 	}
 }
