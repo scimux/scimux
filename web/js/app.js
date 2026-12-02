@@ -118,7 +118,7 @@ import {
 } from "./harness.js";
 import { createMenuReleaseView } from "./burger-menu.js";
 import { createAssetPreview, bindAssetPreviewLinks, assetDownload } from "./asset-preview.js";
-import { createSearchFeature, buildPendingJump, previewURL } from "./search.js";
+import { createSearchFeature, buildPendingJump } from "./search.js";
 import {
   makeReturnContext, returnAfterSelection, chatBackState, returnPillState,
   mapJumpReturnKind,
@@ -1866,8 +1866,9 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, document, win
       /* anchor by the hit's stable (seg, rec) ordinal — duplicate/empty timestamps
          can't mis-anchor the window; `at` rides along only as a server-side fallback */
       /* Find's own window asks with live=1 (U-6): a deleted chat is refused there */
-      renderPreview(await api(previewURL(uid, { segment: seg, record: rec, time: at },
-        from === RETURN_SEARCH)));
+      renderPreview(await api("/api/preview?uid=" + encodeURIComponent(uid) +
+        "&seg=" + encodeURIComponent(seg || 0) + "&rec=" + encodeURIComponent(rec || 0) +
+        "&at=" + encodeURIComponent(at || "") + (from === RETURN_SEARCH ? "&live=1" : "")));
     } catch (err) {
       /* U-5: a deleted chat is named as deleted, never as a failed load */
       const why = err && err.status === 410 ? "This chat was deleted." : "This chat could not be loaded.";
