@@ -59,6 +59,7 @@ var productionJSURLs = []string{
 	"/js/team-share.js",
 	"/js/team-ui.js",
 	"/js/usage.js",
+	"/js/message-edits.js",
 }
 
 // TestProductionJSServeHeadersAndBytes locks exact embedded JS bytes plus

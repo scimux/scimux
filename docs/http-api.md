@@ -94,9 +94,9 @@ The local routes are scoped by server, owner, chat, and generation:
   validated retained event is read back. A retry after an uncertain response
   must repeat the exact body and key. Pending writes are never replayed
   automatically. `400 bad_request`, `403 read_only`, `404 not_found`,
-  `409 not_active|copy_changed|copy_instance_required`, `413` for an oversized
-  body, `500` for local storage/identity failure, and `502 refused|offline|changed`
-  are possible. Writes require current live write access, an online joined
+  `409 not_active|copy_changed|copy_instance_required`, `413 too_large` when the
+  relay refuses the record as too large, `500` for local storage/identity
+  failure, `502 refused|offline|changed`, and `507 server_full` are possible. Writes require current live write access, an online joined
   server, and an unchanged generation, copy identity, membership and server
   configuration. These are local UI routes; no relay upgrade is needed.
 
@@ -107,6 +107,65 @@ remain unread, and unknown gaps remain unknown. Classification does not
 advance `/seen`. Older clients skip the opaque reaction body and preserve the
 conversation, but their existing unknown-unread fallback may trigger when
 skipped sequence numbers make the comments projection discontinuous.
+
+### People edit records
+
+A person can correct the text of a People comment they wrote. An edit is an
+ordinary append to the same authenticated comments log; the relay treats the
+body as opaque and needs no upgrade. scimux application records use this shape:
+
+```json
+{"v":1,"t":"edit","target":42,"text":"corrected text"}
+```
+
+A valid edit has these properties:
+
+* `target` is an earlier valid People comment (text, or file-only with files).
+  An edit cannot target a reaction, another edit, or a missing or later record.
+* The authenticated relay envelope author of the edit equals the target's
+  author. Only the author edits; other members cannot.
+* The body has exactly `v` (1), `t`, `target`, and `text`. `text` is valid
+  UTF-8, at most 16384 bytes, and not blank. Blank text is allowed only when the
+  target carries files, so its caption may be cleared; the files never change.
+* The key is `e/` followed by 16 lowercase hexadecimal digits, scoped by the
+  route's generation like reaction keys.
+
+The current text of a comment is the text of its latest valid edit by sequence
+number. Every earlier version stays in the log and in every copy; no history
+view is built, and an edit never rewrites or removes a record.
+
+The local route is scoped by server, owner, chat, and generation. It accepts
+`POST` only; any other method is `404 not_found`, as for reactions:
+
+* `POST /api/team/subscriptions/{server}/{owner}/{chat}/{generation}/edits?copy_instance=HEX`
+  requires `copy_instance` (the only query parameter) and the ordinary
+  `X-Scimux-CSRF` header. JSON is exactly
+  `{ "target": 42, "text": "corrected text", "key": "0123456789abcdef" }`.
+  The body is limited to 64 KiB, and unknown fields are rejected. `200` returns
+  `{ "seq": N }`, which does not by itself confirm the edit: clients confirm
+  only when a matching validated edit is read back. A retry after an uncertain
+  response repeats the exact body and key; the relay then answers the same
+  sequence. Errors: `400 bad_request` (malformed or oversized body, missing or
+  zero target, a target that is not a People comment, blank text on a text-only
+  comment, or text over 16384 bytes), `403 not_author` (the target was written by
+  someone else), `403 read_only`, `404 not_found`,
+  `409 not_active|copy_changed|copy_instance_required`, `413 too_large`,
+  `500` for local storage or identity failure, `502 refused|offline|changed`,
+  and `507 server_full`. Writes require the same live, joined, unchanged state as
+  reaction writes, and a relay outcome never ends the subscription.
+
+The comments read response (`GET .../comments`) gains an `edits` array, always
+present and possibly empty. Each element is a validated edit: `v`, `t`, `seq`,
+`key`, `target`, `text`, `at`, `author`, and viewer-relative `mine`. Invalid
+records are omitted. Edits never appear in `entries`, and the array is served
+from the retained local copy, so it is available offline. Edit records are
+neutral for unread classification, like reactions. Older clients skip the
+unknown body and keep showing the original text, which is the documented
+fallback for any unrecognised People record.
+
+Reference-media captures of a People comment with files capture its current
+text, the latest valid edit, so a bookmark taken after an edit carries the
+edited text. Bookmarks created earlier keep their snapshot.
 
 ### `GET /api/state`
 

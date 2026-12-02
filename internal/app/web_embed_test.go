@@ -63,6 +63,7 @@ var productionJSModules = []string{
 	"web/js/team-share.js",
 	"web/js/team-ui.js",
 	"web/js/usage.js",
+	"web/js/message-edits.js",
 }
 
 func TestWebFSEmbeddedProductionFiles(t *testing.T) {
