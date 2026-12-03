@@ -69,8 +69,9 @@ func (st *peopleState) clone() *peopleState {
 
 // syncPeople brings one copy's projection up to its files. It returns the
 // projection to keep and whether any of its items changed. The old projection
-// is never changed: the pass works on a clone.
-func syncPeople(dir string, subs []team.Subscription, src PeopleSource, old *peopleState) (*peopleState, bool, error) {
+// is never changed: the pass works on a clone. admit, when set, admits the
+// attachment manifest of each comment.
+func syncPeople(dir string, subs []team.Subscription, src PeopleSource, admit func(team.MirrorRecord) (PeopleComment, bool), old *peopleState) (*peopleState, bool, error) {
 	var st *peopleState
 	if old == nil {
 		var err error
@@ -87,10 +88,18 @@ func syncPeople(dir string, subs []team.Subscription, src PeopleSource, old *peo
 		}
 		_, err := cur.Read(func(rec team.MirrorRecord) error {
 			entry, ok := st.fold.Feed(log, rec)
-			if ok {
-				st.apply(log, entry)
-				changed = true
+			if !ok {
+				return nil
 			}
+			var files []PeopleFile
+			if entry.Kind == team.CopyComment && admit != nil {
+				if c, admitted := admit(rec); admitted {
+					entry.Text, files = c.Text, c.Files
+				}
+			}
+			st.apply(log, entry)
+			st.applyFiles(entry, files)
+			changed = true
 			return nil
 		})
 		return err
@@ -130,6 +139,23 @@ func (st *peopleState) apply(log string, e team.CopyEntry) {
 	}
 }
 
+// applyFiles adds one file row per admitted attachment of a comment. A file row
+// names its comment as its owner, so it opens that comment's turn, and carries
+// the comment's text as its context. Availability follows the seat's read
+// access to the copy.
+func (st *peopleState) applyFiles(e team.CopyEntry, files []PeopleFile) {
+	addr := Address{Log: team.CommentsLog, Seq: e.Seq}
+	av := AvailMissing
+	if st.src.Readable {
+		av = AvailPresent
+	}
+	for _, f := range files {
+		st.set.upsert(Item{Kind: KindFile, ID: st.itemID(team.CommentsLog, e.Seq) + "|file|" + f.ID, Chat: st.ref, Time: e.At,
+			Title: f.Name, Context: e.Text, Address: addr, Owner: &addr, Author: e.Author, People: st.scope,
+			File: &FileInfo{AssetID: f.ID, Version: f.SHA256, Availability: av}})
+	}
+}
+
 // itemID is the stable identity of one copy record's item.
 func (st *peopleState) itemID(log string, seq uint64) string {
 	return fmt.Sprintf("people|%s|%s|%d", st.ref.Key(), log, seq)
@@ -160,7 +186,7 @@ func (m *Maintainer) syncAllPeople(in Input, rep *Report) (map[string]*peopleSta
 	for _, src := range in.People {
 		key := peopleRef(src.ID).Key()
 		old := m.people[key]
-		st, moved, err := syncPeople(in.PeopleDir, in.Subs, src, old)
+		st, moved, err := syncPeople(in.PeopleDir, in.Subs, src, in.PeopleFiles, old)
 		switch {
 		case peopleStale(err):
 			changed = changed || old != nil
