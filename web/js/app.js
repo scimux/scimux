@@ -118,7 +118,7 @@ import {
 } from "./harness.js";
 import { createMenuReleaseView } from "./burger-menu.js";
 import { createAssetPreview, bindAssetPreviewLinks, assetDownload } from "./asset-preview.js";
-import { createSearchFeature, buildPendingJump, bookmarkGoneMessage, noteGoneMessage, jumpLanding } from "./search.js";
+import { createSearchFeature, buildPendingJump, bookmarkGoneMessage, noteGoneMessage, jumpLanding, FA_USERS } from "./search.js";
 import {
   makeReturnContext, returnAfterSelection, chatBackState, returnPillState,
   mapJumpReturnKind,
@@ -333,7 +333,7 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, document, win
      Inlined like every other glyph (no webfont dependency); filled, so these use
      fill="currentColor" over the project's usual stroke icons. */
   /* Font Awesome Free 6.7.2 classic solid users, CC BY 4.0; see legal/font-awesome.LICENSE. */
-  const ICON_USERS = `<svg viewBox="0 0 640 512" fill="currentColor" data-icon="users" aria-hidden="true"><path d="M144 0a80 80 0 1 1 0 160A80 80 0 1 1 144 0zM512 0a80 80 0 1 1 0 160A80 80 0 1 1 512 0zM0 298.7C0 239.8 47.8 192 106.7 192l42.7 0c15.9 0 31 3.5 44.6 9.7c-1.3 7.2-1.9 14.7-1.9 22.3c0 38.2 16.8 72.5 43.3 96c-.2 0-.4 0-.7 0L21.3 320C9.6 320 0 310.4 0 298.7zM405.3 320c-.2 0-.4 0-.7 0c26.6-23.5 43.3-57.8 43.3-96c0-7.6-.7-15-1.9-22.3c13.6-6.3 28.7-9.7 44.6-9.7l42.7 0C592.2 192 640 239.8 640 298.7c0 11.8-9.6 21.3-21.3 21.3l-213.3 0zM224 224a96 96 0 1 1 192 0 96 96 0 1 1 -192 0zM128 485.3C128 411.7 187.7 352 261.3 352l117.3 0C452.3 352 512 411.7 512 485.3c0 14.7-11.9 26.7-26.7 26.7l-330.7 0c-14.7 0-26.7-11.9-26.7-26.7z"/></svg>`;
+  const ICON_USERS = `<svg viewBox="${FA_USERS.viewBox}" fill="currentColor" data-icon="users" aria-hidden="true"><path d="${FA_USERS.d}"/></svg>`;
   const ICON_PERSON = `<svg viewBox="0 0 448 512" fill="currentColor" data-icon="person" aria-hidden="true"><path d="M224 256A128 128 0 1 0 224 0a128 128 0 1 0 0 256zm-45.7 48C79.8 304 0 383.8 0 482.3C0 498.7 13.3 512 29.7 512H418.3c16.4 0 29.7-13.3 29.7-29.7C448 383.8 368.2 304 269.7 304H178.3z"/></svg>`;
   const ICON_PIN = `<svg width="13" height="13" viewBox="0 0 640 640" fill="currentColor" aria-hidden="true">
     <path d="M160 96C160 78.3 174.3 64 192 64L448 64C465.7 64 480 78.3 480 96C480 113.7 465.7 128 448 128L418.5 128L428.8 262.1C465.9 283.3 494.6 318.5 507 361.8L510.8 375.2C513.6 384.9 511.6 395.2 505.6 403.3C499.6 411.4 490 416 480 416L160 416C150 416 140.5 411.3 134.5 403.3C128.5 395.3 126.5 384.9 129.3 375.2L133 361.8C145.4 318.5 174 283.3 211.2 262.1L221.5 128L192 128C174.3 128 160 113.7 160 96zM288 464L352 464L352 576C352 593.7 337.7 608 320 608C302.3 608 288 593.7 288 576L288 464z"/></svg>`;

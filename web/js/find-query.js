@@ -464,10 +464,13 @@ export function intervalLabel(bound, { zone = "UTC", locale = "en-GB", isUntil =
 }
 
 /* categoryOf: the single kind a field names (bare or with terms), which the field
-   shows as its category icon. Two kinds, or none, name no category. */
+   shows as its category icon. Two kinds name no category. With no kind, a People
+   scope names its own category (P2): people: → "people", groups:/group: → "groups". */
 export function categoryOf(input) {
-  const { kinds } = lexFind(input);
-  return kinds.length === 1 ? kinds[0] : "";
+  const { kinds, people } = lexFind(input);
+  if (kinds.length === 1) return kinds[0];
+  if (kinds.length === 0 && people) return people === "group" ? "groups" : "people";
+  return "";
 }
 
 /* chooserReplace writes a chosen value over the partial key at the caret: the
