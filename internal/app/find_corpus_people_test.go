@@ -91,19 +91,39 @@ func (g *findGen) people() {
 	if err := team.AppendCopy(g.dataDir, shared, team.MirrorLog, mirror); err != nil {
 		t.Fatal(err)
 	}
+	sharedText, groupPNG := peopleFixtureFiles(t)
+	sharedFile := peopleFileStage(t, peopleSharedFileID, peopleSharedFileName, peopleSharedFileMIME, sharedText)
+	groupFile := peopleFileStage(t, peopleGroupFileID, peopleGroupFileName, peopleGroupFileMIME, groupPNG)
 	comments := []team.MirrorRecord{
 		{Seq: 1, Key: "c/0000000000000001", Author: peopleAda, At: at(4), Body: json.RawMessage(`{"v":1,"t":"comment","text":"Ada on the ` + peopleCommentToken + ` lane","anchor":0}`)},
 		{Seq: 2, Key: "c/0000000000000002", Author: peopleBen, At: at(5), Body: json.RawMessage(`{"v":1,"t":"comment","text":"Ben on the ` + peopleCommentToken + ` lane too","anchor":0}`)},
 		{Seq: 3, Key: "c/0000000000000003", Author: peopleChen, At: at(6), Body: json.RawMessage(`{"v":1,"t":"comment","text":"Chen first wrote ` + peopleEditOldToken + ` here","anchor":0}`)},
 		{Seq: 4, Key: "e/0000000000000004", Author: peopleChen, At: at(7), Body: json.RawMessage(`{"v":1,"t":"edit","target":3,"text":"Chen now says ` + peopleEditNewToken + ` here"}`)},
+		{Seq: peopleSharedFileSeq, Key: "c/0000000000000005", Author: peopleBen, At: at(10), Body: peopleFileBody(t, "Plan attached for the harbor sync.", sharedFile)},
 	}
 	if err := team.AppendCopy(g.dataDir, shared, team.CommentsLog, comments); err != nil {
 		t.Fatal(err)
 	}
 	groupComments := []team.MirrorRecord{
 		{Seq: 1, Key: "c/0000000000000001", Author: peopleBen, At: at(8), Body: json.RawMessage(`{"v":1,"t":"comment","text":"Ben about the ` + peopleGroupToken + ` seminar","anchor":0}`)},
+		{Seq: peopleGroupFileSeq, Key: "c/0000000000000002", Author: peopleChen, At: at(10), Body: peopleFileBody(t, "Photo of the seminar board.", groupFile)},
 	}
 	if err := team.AppendCopy(g.dataDir, group, team.CommentsLog, groupComments); err != nil {
+		t.Fatal(err)
+	}
+	// The app establishes a copy's identity when it lists the copy (U-9), before any
+	// retained bytes exist; the same order here. The identity is random per run.
+	for _, id := range []team.CopyID{shared, group} {
+		if _, err := team.EnsurePeopleCopyInstance(g.dataDir, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The retained bytes sit under the comment's sequence: the download route
+	// serves them from there, with no server fetch.
+	if err := team.SavePeoplePublished(g.dataDir, shared, peopleSharedFileSeq, sharedFile); err != nil {
+		t.Fatal(err)
+	}
+	if err := team.SavePeoplePublished(g.dataDir, group, peopleGroupFileSeq, groupFile); err != nil {
 		t.Fatal(err)
 	}
 	// The server's general channel and a direct chat are server-owned copies too:
@@ -130,6 +150,8 @@ func (g *findGen) people() {
 		findTruth{Kind: "people", Chat: sharedUID, Log: "comments", Seq: 1, Role: "comment", Author: peopleAda, Scope: "shared", Text: "Ada on the " + peopleCommentToken + " lane", Time: at(4)},
 		findTruth{Kind: "people", Chat: sharedUID, Log: "comments", Seq: 2, Role: "comment", Author: peopleBen, Scope: "shared", Text: "Ben on the " + peopleCommentToken + " lane too", Time: at(5)},
 		findTruth{Kind: "people", Chat: sharedUID, Log: "comments", Seq: 3, Role: "comment", Author: peopleChen, Scope: "shared", Text: "Chen now says " + peopleEditNewToken + " here", Time: at(7)},
+		findTruth{Kind: "people", Chat: sharedUID, Log: "comments", Seq: peopleSharedFileSeq, Role: "file", Author: peopleBen, Scope: "shared", Text: peopleSharedFileName, Time: at(10)},
+		findTruth{Kind: "people", Chat: groupUID, Log: "comments", Seq: peopleGroupFileSeq, Role: "file", Author: peopleChen, Scope: "group", Text: peopleGroupFileName, Time: at(10)},
 		findTruth{Kind: "people", Chat: groupUID, Log: "comments", Seq: 1, Role: "comment", Author: peopleBen, Scope: "group", Text: "Ben about the " + peopleGroupToken + " seminar", Time: at(8)},
 		findTruth{Kind: "people", Chat: generalUID, Log: "comments", Seq: 1, Role: "comment", Author: peopleBen, Scope: "shared", Text: "Ben in the " + peopleGeneralToken + " thread", Time: at(9)},
 		findTruth{Kind: "people", Chat: directUID, Log: "comments", Seq: 1, Role: "comment", Author: peopleBen, Scope: "shared", Text: "Ben in the " + peopleDirectToken + " thread", Time: at(9)},
@@ -161,23 +183,27 @@ func peopleTruth(t *testing.T, path string) []findTruth {
 // uid and its address (log and sequence number).
 func peopleIdentity(it findTruth) string {
 	kind := "message"
-	if it.Role == "comment" {
+	switch it.Role {
+	case "comment":
 		kind = "comment"
+	case "file":
+		kind = "file"
 	}
 	return fmt.Sprintf("%s|%s|%s|%d", kind, it.Chat, it.Log, it.Seq)
 }
 
 // peopleOracle is the expectation for one query: a plain token matches any People
-// item whose text contains it; people: keeps the human-written items (the seats'
-// comments and the sharer's own turns, never forwarded or agent text), group: keeps
-// group items only, and type:comment keeps comments only.
+// item whose text contains it (a file's text is its name); people: keeps the
+// human-written items (the seats' comments and files, and the sharer's own turns,
+// never forwarded or agent text), group: keeps group items only, type:comment keeps
+// comments only and type:file keeps files only.
 func peopleOracle(items []findTruth, key, kind, token string) []string {
 	set := map[string]bool{}
 	for _, it := range items {
 		if !strings.Contains(strings.ToLower(it.Text), strings.ToLower(token)) {
 			continue
 		}
-		human := it.Role == "comment" || (it.Role == "user" && it.Provenance == "")
+		human := it.Role == "comment" || it.Role == "file" || (it.Role == "user" && it.Provenance == "")
 		if key == "people" && !human {
 			continue
 		}
@@ -185,6 +211,9 @@ func peopleOracle(items []findTruth, key, kind, token string) []string {
 			continue
 		}
 		if kind == "comment" && it.Role != "comment" {
+			continue
+		}
+		if kind == "file" && it.Role != "file" {
 			continue
 		}
 		set[peopleIdentity(it)] = true
@@ -277,6 +306,13 @@ var peopleParityQueries = []struct {
 	{"direct-not-group", "groups: " + peopleDirectToken, "group", "", peopleDirectToken},
 	{"comment-kind", "type:comment " + peopleCommentToken, "", "comment", peopleCommentToken},
 	{"plain-comments", peopleCommentToken, "", "", peopleCommentToken},
+	// G13e: the attachments. A file is a human comment's item, named by its file name.
+	{"file-shared", "people: " + peopleSharedFileToken, "people", "", peopleSharedFileToken},
+	{"file-shared-plain", peopleSharedFileToken, "", "", peopleSharedFileToken},
+	{"file-kind", "type:file " + peopleSharedFileToken, "", "file", peopleSharedFileToken},
+	{"file-group", "group: " + peopleGroupFileToken, "group", "", peopleGroupFileToken},
+	{"file-group-under-people", "people: " + peopleGroupFileToken, "people", "", peopleGroupFileToken},
+	{"file-shared-not-group", "groups: " + peopleSharedFileToken, "group", "", peopleSharedFileToken},
 }
 
 // TestFindCorpusPeopleParity runs the real handler over a scratch copy of the
