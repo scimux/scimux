@@ -92,3 +92,30 @@ func TestPeopleDamagedFromTheStartIsAnUnreadableSource(t *testing.T) {
 		t.Fatal("a damaged People copy with no earlier state must be reported, not answered")
 	}
 }
+
+// An edit whose comment has no item in the projection changes nothing (ledger: people.go apply).
+func TestPeopleEditOfAnUnknownCommentChangesNothing(t *testing.T) {
+	st := &peopleState{fold: team.NewCopyFold(), set: newItemSet(), scope: "shared", ref: peopleRef(team.CopyID{Server: pServer, Owner: pSharer, Chat: pChat, Generation: pGen})}
+	st.apply(team.CommentsLog, team.CopyEntry{Kind: team.CopyEdit, Seq: 9, Author: pAda, Target: 4, Text: "ghost-1"})
+	if len(st.set.items) != 0 {
+		t.Fatalf("an edit of a comment with no row created %d rows", len(st.set.items))
+	}
+}
+
+// An own share has no mirror cursor; a second pass clones it without one (ledger: people.go clone).
+func TestPeopleOwnShareSecondPassKeepsItsComments(t *testing.T) {
+	dir, in, id := peopleSetup(t)
+	in.People[0].Access = "owner"
+	in.Subs = []team.Subscription{pSub(pSharer, pChat, pGen, "owner")}
+	m := NewMaintainer()
+	mustUpdate(t, m, in)
+	if err := team.AppendCopy(dir, id, team.CommentsLog, []team.MirrorRecord{
+		pRec(6, "c/0000000000000006", pBen, `{"v":1,"t":"comment","text":"birch-44 owned","anchor":0}`),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mustUpdate(t, m, in)
+	if n := len(peopleOf(m.items(), KindComment)); n != 3 {
+		t.Fatalf("own share second pass comment rows = %d, want 3", n)
+	}
+}
