@@ -1054,7 +1054,6 @@ export function createSearchFeature(deps){
 
   async function sendGenieQuestion(){
     const mode = genieState;
-    if (mode.busy || !String(mode.question || "").trim()) return;
     mode.busy = true;
     mode.status = "";
     renderAll();
@@ -1124,7 +1123,6 @@ export function createSearchFeature(deps){
     const rows = genieRows();
     const selected = fnav.zone === nav.ZONE_LIST ? rows[fnav.selected] : null;
     const answer = selected?.kind === "answer" ? selected.answer : [...genieState.answers].at(-1);
-    if (!answer) return;
     const result = d.copyText(answer.text);
     const confirm = () => { if (typeof d.toast === "function") d.toast("Copied."); };
     const refuse = () => { if (typeof d.toast === "function") d.toast("Could not copy."); };
@@ -1783,7 +1781,7 @@ export function createSearchFeature(deps){
     if (fnav.zone !== nav.ZONE_FIELD) return false;
     const input = root("searchinput");
     const text = fieldText();
-    const comp = keyCompletion(text, { composing: fnav.composing });
+    const comp = keyCompletion(text, { composing: fnav.composing }) || genieNameCompletion(text, genies);
     const act = completionKeyAction(e.key, { ghost: comp ? comp.ghost : "", atEnd: caretOf(input) === text.length,
       chooserOpen: !!fnav.chooser });
     if (act === "chooser"){
