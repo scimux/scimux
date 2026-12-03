@@ -758,6 +758,7 @@ body.cards-open #msgs { overflow: hidden; }
 #keyrow .qc-opt .ci-label, #keyrow .ci-card .ci-option .ci-label { font-weight: 650; }
 #keyrow .qc-rec { display: inline-block; margin-left: 6px; padding: 1px 8px; border-radius: 999px; font-size: 11px; font-weight: 650; color: var(--work); background: color-mix(in srgb, var(--work) 14%, var(--surface)); }
 #keyrow .qc-card .ci-desc, #keyrow .ci-card .ci-option .ci-desc, #keyrow .ci-preview { display: block; }
+#keyrow .qc-opt .ci-desc { font-weight: normal; display: block; }
 #keyrow .ci-preview { font: 12px/1.45 ui-monospace, "SF Mono", monospace; color: var(--dim); background: var(--code-bg); }
 #keyrow .ci-card .ci-answer.ci-primary { font-weight: 650; background: var(--work); color: #fff; border-radius: 999px; padding: 8px 18px; }
 .peekblock.folded { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
