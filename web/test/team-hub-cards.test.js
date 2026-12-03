@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createCardsFeature, cardActionsHTML } from '../js/cards.js';
+import { createCardsFeature, cardActionsHTML, pinOrderAfterDrag } from '../js/cards.js';
 import { hubSections } from '../js/team-hub.js';
 import { sharedActivityGroups, sharedActivityId, ACTIVITY_FOLDS_KEY } from '../js/team-guest.js';
 
@@ -400,4 +400,11 @@ test('merge #68: a room card shows Leave only with a label', () => {
   const group = cardActionsHTML(n, { icons: ICONS, leaveLabel: 'Leave group' });
   assert.match(group, /data-card-leave="team\/x" aria-label="Leave group" title="Leave group"/);
   assert.match(cardActionsHTML(n, { icons: ICONS }), /aria-label="Leave shared chat and remove local copy"/, 'no label: the default');
+});
+
+test('pin drag: a drop with no DOM order and no stored order gives an empty order, and an unknown stored order is kept after the DOM order', () => {
+  const hubCardId = sharedActivityId(generalSub);
+  assert.deepEqual(pinOrderAfterDrag(undefined, undefined), []);
+  assert.deepEqual(pinOrderAfterDrag([hubCardId, ''], undefined), [hubCardId]);
+  assert.deepEqual(pinOrderAfterDrag(undefined, [hubCardId]), [hubCardId]);
 });
