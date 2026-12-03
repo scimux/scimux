@@ -2075,6 +2075,9 @@ export function createSearchFeature(deps){
     }
     if (!isOpen()) return;
     if (genieState) {
+      if (e.key === "Backspace" && fnav.zone === nav.ZONE_FIELD && fieldText() === ""){
+        e.preventDefault(); removeGenieChip(); return;
+      }
       const ev = { key: e.key, isComposing: !!e.isComposing, ctrlKey: !!e.ctrlKey, metaKey: !!e.metaKey,
         altKey: !!e.altKey, shiftKey: !!e.shiftKey };
       if (e.key === "ArrowDown" || e.key === "ArrowUp") { genieArrowKey(e); return; }
@@ -2082,9 +2085,6 @@ export function createSearchFeature(deps){
       if (action) { e.preventDefault(); if (e.key === "Escape") e.stopPropagation(); performGenieAction(action); return; }
       if (e.key === "Escape") e.stopPropagation();
       return;
-    }
-    if (e.key === "Backspace" && fnav.zone === nav.ZONE_FIELD && genieState && fieldText() === ""){
-      e.preventDefault(); removeGenieChip(); return;
     }
     if (e.key === "Backspace" && fnav.zone === nav.ZONE_FIELD && chips.length && fieldText() === ""){
       e.preventDefault(); restoreChip(chips.length - 1); return;
