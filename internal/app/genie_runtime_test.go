@@ -136,6 +136,31 @@ func TestGenieWarmStartLaunchesAndSendsNoPrompt(t *testing.T) {
 	}
 }
 
+func TestGenieSessionExitedUsesTheAvailableOwner(t *testing.T) {
+	a := newTestApp(t, &fakeTmux{})
+	if !a.genieSessionExited(nil) {
+		t.Fatal("nil node must be treated as exited")
+	}
+	n := &Node{ID: "genie-node", Agent: "claude", Transport: "tmux"}
+	a.testProc = &stubProc{live: "exited"}
+	if !a.genieSessionExited(n) {
+		t.Fatal("a process manager that reports exited must not be reused")
+	}
+	a.testProc = &stubProc{live: "unavailable"}
+	if a.genieSessionExited(n) {
+		t.Fatal("uncertain liveness must not cause a duplicate launch")
+	}
+	a.testProc = nil
+	a.workers = &workerManager{entries: map[string]*workerEntry{}, dataDir: t.TempDir()}
+	if !a.genieSessionExited(n) {
+		t.Fatal("the worker manager must report an absent Claude worker as exited")
+	}
+	a.workers = nil
+	if !a.genieSessionExited(n) {
+		t.Fatal("without a process owner, the saved node is not a live session")
+	}
+}
+
 func TestGenieWarmAndAskRecoverWhenBoundSessionWorkerExited(t *testing.T) {
 	t.Run("warm replaces dead bound node without prompting", func(t *testing.T) {
 		a := newTestApp(t, &fakeTmux{})

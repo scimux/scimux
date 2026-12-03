@@ -33,7 +33,7 @@ func (a *app) genieWarmStart(g genie) (*Node, error) {
 	for _, id := range evicted {
 		a.genieEvict(id)
 	}
-	if n := a.genieNode(g); n != nil {
+	if n := a.genieNode(g); n != nil && !a.genieSessionExited(n) {
 		return n, nil
 	}
 	n := &Node{Title: g.Name, Agent: g.Harness, Model: g.Model, Effort: g.Effort, Dir: g.ScratchDir}
@@ -48,6 +48,24 @@ func (a *app) genieWarmStart(g genie) (*Node, error) {
 		return nil, err
 	}
 	return n, nil
+}
+
+// genieSessionExited checks the existing process manager's liveness before
+// reusing a durable Genie binding. A muxer restart can leave genies.json and
+// nodes.jsonl intact after the old worker has exited; an unavailable worker is
+// not assumed dead, so we never launch a duplicate session on uncertain state.
+func (a *app) genieSessionExited(n *Node) bool {
+	if n == nil {
+		return true
+	}
+	pm := a.proc(n)
+	if pm == nil {
+		if a.workers != nil {
+			return a.workers.Live(n.ID) == "exited"
+		}
+		return true
+	}
+	return pm.Live(n.ID) == "exited"
 }
 
 // forgetGenieWarm drops a Genie from the warm set when its warm start failed.
