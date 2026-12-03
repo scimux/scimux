@@ -4683,3 +4683,30 @@ test("DP-4b a remote file the transport no longer holds, or cannot read, says th
     assert.match(h.roots.searchpreview.innerHTML, /The preview could not be loaded\./);
   }
 });
+
+/* DP-7: the wide preview's image was hidden by the list's thumbnail rule and loaded lazily, so it never
+   rendered. The pane's image must be its own element: not a list thumbnail, not deferred. */
+test("DP-7: a file preview's image is not a list thumbnail and is not lazy", () => {
+  const ans = findAnswerFixture();
+  const row = { ...ans.sections[0].rows[1], title: "shot.png", file: { asset_id: "a_2", version: 1, availability: "present" } };
+  const tag = find.findPreviewHTML(row, {}).match(/<img [^>]*>/);
+  assert.ok(tag, "the preview carries its image");
+  assert.doesNotMatch(tag[0], /findthumb/, "the list's thumbnail class is hidden on wide layouts");
+  assert.match(tag[0], /class="findpreviewimg"/);
+  assert.doesNotMatch(tag[0], /loading="lazy"/, "the pane's image is not deferred");
+});
+
+test("DP-7 layout: the wide layout hides only the list's thumbnails; the pane image is sized for the pane", () => {
+  const css = readFileSync(join(__dirname, "../css/layout.css"), "utf8");
+  const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(m => ({ sel: m[1].trim(), body: m[2] }));
+  const hidden = rules.filter(r => /display:\s*none/.test(r.body))
+    .flatMap(r => r.sel.split(",").map(s => s.trim()));
+  assert.ok(hidden.includes("#searchfeed .findthumb"), "the hiding rule is scoped to the list");
+  assert.ok(!hidden.includes(".findthumb"), "no bare .findthumb rule hides the preview image");
+  const pane = rules.find(r => r.sel === ".findpreviewimg");
+  assert.ok(pane, "the pane image has its own rule");
+  assert.match(pane.body, /max-width: 100%/);
+  assert.match(pane.body, /max-height: /, "a tall image is bounded");
+  assert.match(pane.body, /object-fit: contain/);
+  assert.doesNotMatch(pane.body, /display:\s*none/);
+});

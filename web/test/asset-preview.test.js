@@ -227,3 +227,11 @@ test("DP-4c a pending thumbnail names its route, so Find can watch it and ask on
   const loaded = assetInlineHTML({ name: "photo.png", src: "blob:x", availability: "present", path: "/api/nodes/n/assets/a" });
   assert.doesNotMatch(loaded, /data-thumb/, "a thumbnail that has its source needs no watch");
 });
+
+/* DP-7: the list's thumbnail stays lazy (DP-4c); the pane's image is its own element, loaded eagerly. */
+test("DP-7: a list thumbnail stays lazy; a pane image has its own class and no lazy loading", () => {
+  const list = assetInlineHTML({ name: "shot.png", src: "/a", availability: "present" });
+  assert.match(list, /^<img class="findthumb" src="\/a" alt="shot\.png" loading="lazy">$/);
+  const pane = assetInlineHTML({ name: "shot.png", src: "/a", availability: "present", pane: true });
+  assert.equal(pane, '<img class="findpreviewimg" src="/a" alt="shot.png">');
+});
