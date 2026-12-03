@@ -12,11 +12,18 @@ import (
 // genieWarmStart returns the Genie's warm node, launching it with no first
 // prompt when it is not already live. Nothing is sent to the agent here.
 func (a *app) genieWarmStart(g genie) (*Node, error) {
+	a.genieWarmMu.Lock()
+	evicted := a.genieWarm.touch(g.ID)
+	a.genieWarmMu.Unlock()
+	for _, id := range evicted {
+		a.genieEvict(id)
+	}
 	if n := a.genieNode(g); n != nil {
 		return n, nil
 	}
 	n := &Node{Title: g.Name, Agent: g.Harness, Model: g.Model, Effort: g.Effort, Dir: g.ScratchDir}
 	if status, _, err := a.createNodeFor(n, nil, true); err != nil {
+		a.forgetGenieWarm(g.ID)
 		return nil, fmt.Errorf("genie warm start (%d): %w", status, err)
 	}
 	if err := a.setGenieNodeID(g.ID, n.ID); err != nil {
@@ -26,6 +33,35 @@ func (a *app) genieWarmStart(g genie) (*Node, error) {
 		return nil, err
 	}
 	return n, nil
+}
+
+// forgetGenieWarm drops a Genie from the warm set when its warm start failed.
+func (a *app) forgetGenieWarm(id string) {
+	a.genieWarmMu.Lock()
+	defer a.genieWarmMu.Unlock()
+	a.genieWarm.forget(id)
+}
+
+// genieEvict stops a Genie's warm session and unbinds its node, so the next
+// question starts a new warm session on demand. The node's log stays.
+func (a *app) genieEvict(id string) {
+	list, err := a.listGenies()
+	if err != nil {
+		return
+	}
+	at := indexGenie(list, id)
+	if at < 0 || list[at].NodeID == "" {
+		return
+	}
+	a.mu.Lock()
+	n := a.byID[list[at].NodeID]
+	a.mu.Unlock()
+	if n != nil {
+		if pm := a.proc(n); pm != nil {
+			_ = pm.Kill(n.ID)
+		}
+	}
+	_ = a.setGenieNodeID(id, "")
 }
 
 // genieNode returns the Genie's bound node while the muxer still knows it.
@@ -54,9 +90,36 @@ func claudeLaunchDeliversFirstPrompt(req sessionworker.LaunchRequest) bool {
 // genieWarmCap is how many Genies stay warm at once (DECISIONS GN-5).
 const genieWarmCap = 2
 
-// genieWarmSet orders warm Genie ids most recently used first. G2 red stub.
+// genieWarmSet orders warm Genie ids most recently used first.
 type genieWarmSet struct{ order []string }
 
-func (w *genieWarmSet) touch(id string) []string { return nil }
-func (w *genieWarmSet) forget(id string)         {}
-func (w *genieWarmSet) warm() []string           { return nil }
+// touch marks id most recently used and returns the ids that fell past the
+// cap, least recently used first. The caller stops those sessions.
+func (w *genieWarmSet) touch(id string) []string {
+	w.forget(id)
+	w.order = append([]string{id}, w.order...)
+	var evicted []string
+	for len(w.order) > genieWarmCap {
+		last := w.order[len(w.order)-1]
+		evicted = append(evicted, last)
+		w.order = w.order[:len(w.order)-1]
+	}
+	return evicted
+}
+
+// forget removes id from the warm set; a Genie that is stopped or evicted
+// is no longer warm.
+func (w *genieWarmSet) forget(id string) {
+	kept := w.order[:0]
+	for _, other := range w.order {
+		if other != id {
+			kept = append(kept, other)
+		}
+	}
+	w.order = kept
+}
+
+// warm returns the warm ids, most recently used first.
+func (w *genieWarmSet) warm() []string {
+	return append([]string(nil), w.order...)
+}

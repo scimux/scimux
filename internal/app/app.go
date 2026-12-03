@@ -593,9 +593,12 @@ type app struct {
 	// geniesPath is the server-owned Genie list (genies.json, DECISIONS GN-3).
 	// genieDir holds one private folder per Genie. genieMu serializes the
 	// read-modify-write of the list.
-	geniesPath      string
-	genieDir        string
-	genieMu         sync.Mutex
+	geniesPath string
+	genieDir   string
+	genieMu    sync.Mutex
+	// genieWarm orders the warm Genies (GN-5); genieWarmMu guards it.
+	genieWarm       genieWarmSet
+	genieWarmMu     sync.Mutex
 	storageMu       sync.Mutex
 	storageSnapshot storagebudget.Status
 	storageAt       time.Time
