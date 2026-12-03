@@ -20,6 +20,7 @@ const (
 	KindNote     Kind = "note"
 	KindBookmark Kind = "bookmark"
 	KindFile     Kind = "file"
+	KindComment  Kind = "comment" // a People comment a seat wrote (human)
 )
 
 // Format is a file subset. A format filter implies the file kind.
@@ -109,6 +110,7 @@ type Env struct {
 type Query struct {
 	Terms       string
 	Kinds       []Kind
+	People      string // "" | "people" (human-written People messages) | "rooms" (room messages)
 	Formats     []Format
 	Scope       Scope
 	From        Bound

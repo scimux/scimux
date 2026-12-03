@@ -1,0 +1,55 @@
+package findquery
+
+import (
+	"strings"
+	"testing"
+	"time"
+)
+
+// peopleEnv is the fixed clock and zone of the People key tests.
+var peopleEnv = Env{Now: time.Date(2026, 11, 14, 10, 0, 0, 0, time.UTC), Loc: time.UTC}
+
+func TestPeopleAndRoomKeysSetThePeopleScope(t *testing.T) {
+	cases := []struct {
+		in     string
+		people string
+		terms  string
+		kinds  []Kind
+	}{
+		{"people: quarry", "people", "quarry", nil},
+		{"people:", "people", "", nil},
+		{"rooms: lantern", "rooms", "lantern", nil},
+		{"rooms: people: lantern", "rooms", "lantern", nil}, // rooms is the narrower scope
+		{"people: rooms:", "rooms", "", nil},
+		{"type:comment quarry", "", "quarry", []Kind{KindComment}},
+		{"kind:comments", "", "", []Kind{KindComment}},
+	}
+	for _, c := range cases {
+		q := Parse(c.in, peopleEnv)
+		if q.People != c.people {
+			t.Fatalf("Parse(%q).People = %q, want %q", c.in, q.People, c.people)
+		}
+		if q.Terms != c.terms {
+			t.Fatalf("Parse(%q).Terms = %q, want %q", c.in, q.Terms, c.terms)
+		}
+		if len(q.Kinds) != len(c.kinds) || (len(c.kinds) == 1 && q.Kinds[0] != c.kinds[0]) {
+			t.Fatalf("Parse(%q).Kinds = %v, want %v", c.in, q.Kinds, c.kinds)
+		}
+	}
+}
+
+func TestPeopleKeyIsLiteralWhenItIsNotAKey(t *testing.T) {
+	q := Parse("peoplex: quarry", peopleEnv)
+	if q.People != "" || !strings.Contains(q.Terms, "peoplex:") {
+		t.Fatalf("Parse(peoplex:) = %+v, want the word kept as literal text", q)
+	}
+}
+
+func TestPeopleScopeRoundTripsThroughCanonical(t *testing.T) {
+	if got := Parse("rooms: lantern", peopleEnv).Canonical(); got != "rooms: lantern" {
+		t.Fatalf("Canonical() = %q, want %q", got, "rooms: lantern")
+	}
+	if got := Parse("people: quarry", peopleEnv).Canonical(); got != "people: quarry" {
+		t.Fatalf("Canonical() = %q, want %q", got, "people: quarry")
+	}
+}
