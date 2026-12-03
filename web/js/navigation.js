@@ -197,3 +197,6 @@ export function journeyToggleState(open){
     ariaLabel: open ? "close journeys" : "open journeys",
   };
 }
+
+/* DP-6 red stub: today's behaviour (no pane change after a chat is chosen). */
+export function chatPaneAfterSelection(){ return null; }
