@@ -4832,6 +4832,28 @@ test("Escape stops an active Genie before closing the bar, then resets it", asyn
   assert.equal(calls.filter(([path]) => path.endsWith("/reset")).length, 1);
 });
 
+test("Escape cancels an already scheduled answer poll while stopping a busy Genie", async () => {
+  let releaseAsk;
+  const pendingAsk = new Promise(resolve => { releaseAsk = resolve; });
+  const calls = [];
+  const h = createFeature({ extraDeps: { api: async path => {
+    calls.push(path);
+    if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+    if (path.endsWith("/ask")) return pendingAsk;
+    if (path.includes("/answers?")) return { answers: [], busy: false, next: 0 };
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle();
+  await inputSearch(h, "Ada: count files"); await settle();
+  const pollTimer = h.timers.findLast(timer => !timer.cleared);
+  assert.ok(pollTimer, "pre-warm polling scheduled a retry");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  h.roots.searchoverlay.dispatch("keydown", { key: "Escape", preventDefault(){}, stopPropagation(){} });
+  releaseAsk({}); await settle();
+  assert.equal(pollTimer.cleared, true);
+  assert.equal(calls.filter(path => path.endsWith("/stop")).length, 1);
+});
+
 test("answer polling appends follow-ups in memory and keyboard, shortcut, and tap copy the right row", async () => {
   const calls = [], copies = [];
   let askCount = 0, genieLists = 0;
