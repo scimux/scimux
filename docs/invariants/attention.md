@@ -58,6 +58,10 @@ node never raises inspect from quietness, AX, owing or transcript faults.
   liveness, does not authorize pane-text attention, and does not apply to
   legacy or unsupported sessions. Those keep the existing policy.
   Stopping or failing hooks are not required to clear it.
+- A visible Claude permission dialog raises attention unless an armed lease
+  covers it (`claudeVisibleDialog`'s `Armed`, which the poller reads). A
+  read-only lease covers only read and search dialogs (GN-6); a write dialog
+  under it raises attention.
 - `handlePeek` runs the same quiet-branch predicate one-shot when a human
   opens the terminal view, so a late-flush dialog is visible without an
   unresolved call in the transcript. It is deliberately *not* quiet-gated —
