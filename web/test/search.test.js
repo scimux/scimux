@@ -4150,7 +4150,8 @@ test("S6: a room reads as a Room and a shared chat as a People chat, both with t
 });
 
 test("S6: forwarded AI text is never a person's words; agent output names its agent", () => {
-  const forwarded = find.findRowHTML(peopleRow({ kind: "message",
+  const plain = { excerpt: { before: "", match: "quarry", after: "" } };
+  const forwarded = find.findRowHTML(peopleRow({ ...plain, kind: "message",
     people: { ...peopleRow().people, provenance: "forwarded" } }), { esc });
   assert.match(forwarded, /Forwarded AI text/);
   assert.doesNotMatch(forwarded, /Ada/, "the forwarder is not the text's author");
@@ -4238,4 +4239,27 @@ test("S6: Enter on a People comment jumps to it by key, with its copy identity a
   assert.equal(h.jumps[0].people.log, "comments");
   assert.equal(h.jumps[0].people.seq, 1);
   assert.equal(h.roots.searchoverlay.hidden, true);
+});
+
+/* G13c S6 coverage: a People row with no address, copy instance or title names empty parts,
+   never "undefined" (each fallback is one branch arm of the People target and path). */
+test("S6 coverage: a People file with no address, asset, copy instance or title, and a People chat with no address, names empty parts", () => {
+  const noAddr = { ...peopleFileRow("photo.png"), address: undefined };
+  const a = find.findTarget(noAddr);
+  assert.equal(a.path, PEOPLE_ATTACH + "/attachments/0/" + "b".repeat(16) + "?copy_instance=" + PEOPLE_INSTANCE);
+  const noAsset = peopleFileRow("photo.png");
+  noAsset.file = { availability: "present" };
+  assert.equal(find.findTarget(noAsset).path, PEOPLE_ATTACH + "/attachments/1/?copy_instance=" + PEOPLE_INSTANCE);
+  const noInstance = peopleFileRow("photo.png");
+  noInstance.people = { ...noInstance.people, copy_instance: undefined };
+  const b = find.findTarget(noInstance);
+  assert.equal(b.people.copy_instance, "");
+  assert.match(b.path, /copy_instance=$/);
+  const untitled = find.findTarget(peopleFileRow(""));
+  assert.equal(untitled.name, "");
+  const chat = find.findTarget({ kind: "chat", id: "chat|r", chat: { kind: "people", uid: PEOPLE_UID, title: "seminar" },
+    people: { scope: "room", server: PEOPLE_IDS.server, owner: PEOPLE_IDS.owner, chat: PEOPLE_IDS.chat, generation: PEOPLE_IDS.generation } });
+  assert.deepEqual(chat.people, { server: PEOPLE_IDS.server, owner: PEOPLE_IDS.owner, chat: PEOPLE_IDS.chat,
+    generation: PEOPLE_IDS.generation, copy_instance: "", log: "", seq: 0 });
+  assert.equal(chat.path, undefined, "a chat has no attachment path");
 });
