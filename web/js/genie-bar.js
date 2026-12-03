@@ -113,7 +113,7 @@ export function genieFeedHTML(state = {}, escape) {
       `<span>Claude asks to trust ${e(state.name || "the Genie")}’s folder</span>` +
       `<button type="button" data-genie-trust>Trust</button></div>`);
   }
-  const pulse = state.busy ? `<div class="genieprogress" aria-label="Working"></div>` : "";
+  const pulse = state.busy || state.warming ? `<div class="genieprogress" aria-label="Working"></div>` : "";
   const status = state.status ? `<div class="geniestatus" role="status">${e(state.status)}</div>` : "";
   return pulse + status + `<div class="genieanswers">${row}${actionRows.join("")}</div>`;
 }

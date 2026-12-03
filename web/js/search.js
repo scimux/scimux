@@ -972,7 +972,7 @@ export function createSearchFeature(deps){
     genieState = { name: g.name, genie: g, via: parsed.via, question: parsed.question,
       defaultPlaceholder: input.dataset?.defaultPlaceholder || input.placeholder || "Search, or type type: in: from:",
       answers: [], steps: 0, step_list: [], next: 0, pending_permission: null, trust_needed: false,
-      busy: false, accepted: false, status: "", zone: nav.ZONE_FIELD, selected: 0 };
+      busy: false, warming: false, accepted: false, status: "", zone: nav.ZONE_FIELD, selected: 0 };
     fnav = { ...fnav, zone: nav.ZONE_FIELD, chooser: null, rows: [], selected: 0, cursor: "", pending: 0 };
     root("searchpanel").dataset.mode = "genie";
     renderAll();
@@ -980,16 +980,23 @@ export function createSearchFeature(deps){
     return true;
   }
 
-  function warmGenie(mode){
+  function warmGenie(mode, { keepStatus = false } = {}){
     const seq = ++geniePollSeq;
+    mode.warming = true;
+    mode.status = `${mode.name} is starting…`;
+    renderAll();
     mode.warmPromise = Promise.resolve(genieAPI(`/api/genies/${encodeURIComponent(mode.name)}/warm`, { method: "POST" }));
     mode.warmPromise.then(() => {
       if (genieState !== mode || seq !== geniePollSeq) return;
+      mode.warming = false;
+      if (!keepStatus) mode.status = "";
       fetchGenies();
-      pollGenieAnswers(mode, seq);
+      if (keepStatus) renderAll();
+      else pollGenieAnswers(mode, seq);
     }).catch(() => {
       if (genieState !== mode || seq !== geniePollSeq) return;
-      mode.status = "Could not prepare this Genie.";
+      mode.warming = false;
+      mode.status = `Could not prepare ${mode.name}. Try again.`;
       renderAll();
     });
   }
@@ -1075,10 +1082,14 @@ export function createSearchFeature(deps){
       if (genieState !== mode) return;
       mode.busy = false;
       const reason = parseGenieReason(err);
-      if (reason === "trust_needed") { mode.trust_needed = true; mode.status = "Claude needs workspace trust."; }
-      else if (reason === "not_ready") mode.status = "Genie is still starting.";
-      else if (err?.status === 409) mode.status = "Genie is still answering.";
-      else mode.status = "Could not ask this Genie.";
+      if (reason === "trust_needed") { mode.trust_needed = true; mode.status = `Claude needs workspace trust for ${mode.name}.`; }
+      else if (reason === "not_ready") {
+        mode.status = `${mode.name} is starting…`;
+        warmGenie(mode, { keepStatus: true });
+        return;
+      }
+      else if (err?.status === 409) mode.status = `${mode.name} is still answering.`;
+      else mode.status = `Could not ask ${mode.name}. Try again.`;
       renderAll();
     }
   }

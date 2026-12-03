@@ -5081,11 +5081,11 @@ test("permission and trust requests are inline rows with keyboard and tap action
 
 test("Genie refusals show brief not-ready and busy status text", async () => {
   for (const [status, message, expected] of [
-    [0, JSON.stringify({ reason: "not_ready" }), "still starting"],
-    [409, JSON.stringify({ reason: "busy" }), "still answering"],
-    [409, JSON.stringify({ reason: "trust_needed" }), "workspace trust"],
-    [500, "synthetic failure", "Could not ask this Genie"],
-    [500, "", "Could not ask this Genie"],
+    [0, JSON.stringify({ reason: "not_ready" }), "Ada is starting"],
+    [409, JSON.stringify({ reason: "busy" }), "Ada is still answering"],
+    [409, JSON.stringify({ reason: "trust_needed" }), "workspace trust for Ada"],
+    [500, "synthetic failure", "Could not ask Ada"],
+    [500, "", "Could not ask Ada"],
   ]) {
     const h = createFeature({ extraDeps: { api: async (path) => {
       if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
@@ -5106,7 +5106,7 @@ test("every Genie ask refusal names the Genie and keeps the question available f
   for (const [status, message, expected] of [
     [409, JSON.stringify({ reason: "not_ready" }), "Ada is starting"],
     [409, JSON.stringify({ reason: "busy" }), "Ada is still answering"],
-    [409, JSON.stringify({ reason: "trust_needed" }), "Ada needs workspace trust"],
+    [409, JSON.stringify({ reason: "trust_needed" }), "Claude needs workspace trust for Ada"],
     [0, "network failure", "Could not ask Ada"],
   ]) {
     const h = createFeature({ extraDeps: { api: async path => {
@@ -5226,7 +5226,7 @@ test("Genie discovery and warm failures stay in the bar and answer polling repor
   } } });
   warm.feature.bind(); warm.feature.open(); await settle();
   await inputSearch(warm, "Ada: check files"); await settle();
-  assert.match(warm.roots.searchfeed.innerHTML, /Could not prepare this Genie/);
+  assert.match(warm.roots.searchfeed.innerHTML, /Could not prepare Ada/);
   warm.roots.searchoverlay.dispatch("keydown", { key: "Escape", preventDefault(){}, stopPropagation(){} });
   await settle();
   assert.equal(warmCalls.filter(path => path.endsWith("/reset")).length, 1, "close resets even after warm failed");
