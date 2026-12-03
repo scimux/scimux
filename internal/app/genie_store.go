@@ -86,6 +86,22 @@ func (a *app) updateGenie(id string, in genieInput) (genie, error) {
 	return g, nil
 }
 
+// genieNodeIDs is the set of warm node ids bound to a Genie. Activities hides
+// them; the muxer and Find still know them (GN-3).
+func (a *app) genieNodeIDs() map[string]bool {
+	ids := map[string]bool{}
+	list, err := a.listGenies()
+	if err != nil {
+		return ids
+	}
+	for _, g := range list {
+		if g.NodeID != "" {
+			ids[g.NodeID] = true
+		}
+	}
+	return ids
+}
+
 // setGenieNodeID records the warm node a Genie is bound to (GN-3).
 func (a *app) setGenieNodeID(id, nodeID string) error {
 	a.genieMu.Lock()
