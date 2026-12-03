@@ -98,6 +98,8 @@ type claudeInteractionOption struct {
 	ID          string
 	Label       string
 	Description string
+	// Preview is the option-level preview string. It is display-only.
+	Preview string
 }
 
 type claudeInteractionAnswer struct {
