@@ -174,3 +174,52 @@ func TestGenieWarmStartEvictsTheLeastRecentlyUsedGenie(t *testing.T) {
 		t.Fatalf("launches=%d prompts=%q, want 3 launches and no prompts", launches, prompts)
 	}
 }
+
+// GN-18: an evicted Genie's old node stays listed under the Genie, so Find can
+// group the Genie's history; Activities keeps hiding every one of them, also
+// after the Genie is deleted.
+func TestGenieEvictedNodesStayListedUnderTheGenie(t *testing.T) {
+	a := newTestApp(t, &fakeTmux{})
+	proc := &genieCountingProc{stubProc: &stubProc{}}
+	a.testProc = proc
+	ada, err := a.createGenie(genieInput{Name: "Ada", Harness: "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := a.genieWarmStart(ada)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"Ben", "Cleo"} {
+		g, err := a.createGenie(genieInput{Name: name, Harness: "codex"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := a.genieWarmStart(g); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ada, _ = a.genieNamed("Ada")
+	second, err := a.genieWarmStart(ada)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.ID == first.ID {
+		t.Fatalf("Ada warm again reused the evicted node %q", first.ID)
+	}
+	ada, _ = a.genieNamed("Ada")
+	if want := []string{first.ID, second.ID}; !reflect.DeepEqual(ada.Nodes, want) {
+		t.Fatalf("Ada's nodes = %v, want every node she used, oldest first: %v", ada.Nodes, want)
+	}
+	ids := a.genieNodeIDs()
+	if !ids[first.ID] || !ids[second.ID] {
+		t.Fatalf("Activities hides %v; want both of Ada's nodes", ids)
+	}
+	if err := a.deleteGenie(ada.ID); err != nil {
+		t.Fatal(err)
+	}
+	ids = a.genieNodeIDs()
+	if !ids[first.ID] || !ids[second.ID] {
+		t.Fatalf("after delete Activities hides %v; want both of Ada's nodes still hidden", ids)
+	}
+}

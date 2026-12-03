@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -52,7 +53,7 @@ func TestGenieCreatePersistsARecordWithAPrivateScratchFolder(t *testing.T) {
 	}
 	// A restart reads the same record back.
 	got, err := reopen(a).listGenies()
-	if err != nil || len(got) != 1 || got[0] != g {
+	if err != nil || len(got) != 1 || !reflect.DeepEqual(got[0], g) {
 		t.Fatalf("after restart listGenies() = %+v, %v; want the created record", got, err)
 	}
 }

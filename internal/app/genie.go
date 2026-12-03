@@ -25,6 +25,9 @@ type genie struct {
 	Default     bool   `json:"default"`
 	ScratchDir  string `json:"scratch_dir"`
 	NodeID      string `json:"node_id"`
+	// Nodes is every warm node this Genie has ever been bound to, oldest first
+	// (GN-18). Find groups them under the Genie; Activities hides them all.
+	Nodes []string `json:"nodes,omitempty"`
 }
 
 // Reason codes a rejected Genie returns. Each names one rule, in the same
