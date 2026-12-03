@@ -22,8 +22,8 @@ func TestPeopleAndGroupKeysSetThePeopleScope(t *testing.T) {
 		{"groups: lantern", "group", "lantern", nil},
 		{"groups: people: lantern", "group", "lantern", nil}, // groups is the narrower scope
 		{"people: groups:", "group", "", nil},
-		{"group: lantern", "group", "lantern", nil},          // the singular alias still works
-		{"GROUP: lantern", "group", "lantern", nil},          // keys are case-insensitive
+		{"group: lantern", "group", "lantern", nil}, // the singular alias still works
+		{"GROUP: lantern", "group", "lantern", nil}, // keys are case-insensitive
 		{"people: group:", "group", "", nil},
 		{"rooms: lantern", "", "rooms: lantern", nil}, // rooms: is no key any more
 		{"type:comment quarry", "", "quarry", []Kind{KindComment}},

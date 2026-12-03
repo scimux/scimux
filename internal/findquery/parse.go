@@ -17,9 +17,10 @@ var keyShortcuts = map[string]Kind{
 	"bookmarks": KindBookmark,
 }
 
-// peopleKeys are the People scope keys. people: names human-written People
-// messages; group: names group messages only, the narrower scope.
-var peopleKeys = map[string]bool{"people": true, "group": true}
+// peopleScopes are the People scope keys and the scope each names. people: names
+// human-written People messages; groups: names group messages only, the narrower
+// scope. group: is the singular alias of groups: (U-16a).
+var peopleScopes = map[string]string{"people": "people", "groups": "group", "group": "group"}
 
 // recognisedKeys are the only words that become tokens. Any other word with a
 // colon is literal text.
@@ -114,7 +115,7 @@ func (p *parser) keyAt(i int) (string, int, bool) {
 		return "", 0, false
 	}
 	key := strings.ToLower(string(p.r[i:j]))
-	if !recognisedKeys[key] && keyShortcuts[key] == "" && !peopleKeys[key] {
+	if !recognisedKeys[key] && keyShortcuts[key] == "" && peopleScopes[key] == "" {
 		return "", 0, false
 	}
 	return key, j + 1, true
@@ -228,17 +229,17 @@ func (p *parser) apply(key string, v value) (Status, string) {
 		return p.applyScope(v)
 	case "from", "until":
 		return p.applyBound(key == "until", v)
-	case "people", "group":
+	case "people", "groups", "group":
 		return p.applyPeople(key, v)
 	}
 	return p.applyShortcut(key, v)
 }
 
-// applyPeople sets the People scope. group: wins over people:, since a group is
-// a narrower scope than the People messages; the value text is free text.
+// applyPeople sets the People scope. The group scope wins over people:, since a
+// group is a narrower scope than the People messages; the value text is free text.
 func (p *parser) applyPeople(key string, v value) (Status, string) {
-	if key == "group" || p.people == "" {
-		p.people = key
+	if scope := peopleScopes[key]; scope == "group" || p.people == "" {
+		p.people = scope
 	}
 	if v.text != "" {
 		p.words = append(p.words, v.text)

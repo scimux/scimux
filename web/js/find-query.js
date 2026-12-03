@@ -44,8 +44,9 @@ const has = (obj, k) => Object.prototype.hasOwnProperty.call(obj, k);
 /* Category keys: type:<kind>, files:... and the bare-word shortcuts. */
 const KEY_SHORTCUTS = { files: "file", chats: "chat", messages: "message", notes: "note", bookmarks: "bookmark" };
 const RECOGNISED = new Set(["type", "kind", "in", "from", "until"]);
-/* U-15: the People scope keys; group: wins over people:, and a value is free text. */
-const PEOPLE_KEYS = new Set(["people", "group"]);
+/* U-15/U-16a: the People scope keys and the scope each names; groups: wins over people:
+   (group: is its alias), and a value is free text. */
+const PEOPLE_SCOPE = { people: "people", groups: "group", group: "group" };
 const TYPE_VALUES = {
   file: { kind: "file" }, files: { kind: "file" },
   chat: { kind: "chat" }, chats: { kind: "chat" },
@@ -181,7 +182,7 @@ function keyAt(r, i) {
   while (j < r.length && isASCIILetter(r[j])) j++;
   if (j === i || j >= r.length || r[j] !== ":") return null;
   const key = r.slice(i, j).join("").toLowerCase();
-  if (!RECOGNISED.has(key) && !has(KEY_SHORTCUTS, key) && !PEOPLE_KEYS.has(key)) return null;
+  if (!RECOGNISED.has(key) && !has(KEY_SHORTCUTS, key) && !has(PEOPLE_SCOPE, key)) return null;
   return { key, vs: j + 1 };
 }
 function findCloser(r, open, closer) {
@@ -261,15 +262,16 @@ function applyBound(st, isUntil, v) {
   return ["ok", ""];
 }
 
-/* applyPeople sets the People scope: group: wins over people:, and a value is free text. */
+/* applyPeople sets the People scope: the group scope wins over people:, and a value is free text. */
 function applyPeople(st, key, v) {
-  if (key === "group" || st.people === "") st.people = key;
+  const scope = PEOPLE_SCOPE[key];
+  if (scope === "group" || st.people === "") st.people = scope;
   if (v.text !== "") st.words.push(v.text);
   return ["ok", ""];
 }
 
 function apply(st, key, v) {
-  if (PEOPLE_KEYS.has(key)) return applyPeople(st, key, v);
+  if (has(PEOPLE_SCOPE, key)) return applyPeople(st, key, v);
   if (key === "type" || key === "kind") return applyType(st, v);
   if (key === "in") return applyScope(st, v);
   if (key === "from" || key === "until") return applyBound(st, key === "until", v);
@@ -506,7 +508,7 @@ export function correctionText(code) {
 /* The filter keys in the order their first letters are offered (U-10): where a prefix fits
    more than one key, the earlier one is the completion (f → files:, but fr → from:). */
 export const COMPLETION_KEYS = Object.freeze(["files:", "from:", "chats:", "messages:", "notes:",
-  "new:", "bookmarks:", "type:", "kind:", "in:", "until:", "people:", "group:"]);
+  "new:", "bookmarks:", "type:", "kind:", "in:", "until:", "people:", "groups:"]);
 
 /* newCommand reads the `new:` command (U-11): the field begins with the key, and the rest is
    the first prompt of a new activity. It is browser-only: the server never sees it as a

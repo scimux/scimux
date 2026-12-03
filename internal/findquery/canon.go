@@ -22,7 +22,7 @@ var textPairs = [][2]string{{`"`, `"`}, {"“", "”"}}
 func (q Query) Canonical() string {
 	var parts []string
 	if q.People != "" {
-		parts = append(parts, q.People+":")
+		parts = append(parts, peopleKeyText(q.People)+":")
 	}
 	for _, k := range q.Kinds {
 		parts = append(parts, "type:"+string(k))
@@ -46,6 +46,15 @@ func (q Query) Canonical() string {
 		parts = append(parts, termsText(q.Terms))
 	}
 	return strings.Join(parts, " ")
+}
+
+// peopleKeyText is the key that writes a People scope: groups: for the group
+// scope (the singular group: is read but never written), people: otherwise.
+func peopleKeyText(scope string) string {
+	if scope == "group" {
+		return "groups"
+	}
+	return scope
 }
 
 // titleText writes a title as it was read: bare when it came unquoted, else
