@@ -180,6 +180,9 @@ func serveClaudeInteraction(dir string, ev claudePermissionEvent, id string, std
 	}
 	model, _ := classifyClaudeInteraction(ev.ToolName, ev.ToolInput)
 	if model.Native {
+		if perm, err := claudePermDir(dir); err == nil {
+			noteClaudeAskedNativeReason(perm, id, model.NativeReason)
+		}
 		return false, nil
 	}
 	if _, err := os.Stat(filepath.Join(dir, "perm", "interact")); err != nil {

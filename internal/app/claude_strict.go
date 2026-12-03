@@ -341,6 +341,69 @@ func (a *app) clearClaudeAttention(n *Node) {
 	}
 }
 
+// claudeContinuedDialogCorroborated reports whether visible pane text
+// corroborates a continued AskUserQuestion dialog. A validated numbered menu
+// or a lettered y/n menu closed by its Enter prompt corroborates it, as does
+// the cancel anchor when the working footer is absent. Pane text only corroborates. It never creates attention.
+func claudeContinuedDialogCorroborated(visible string) bool {
+	if _, ok := dialoghint.NumberedOptions(visible); ok {
+		return true
+	}
+	if _, ok := dialoghint.LetteredOptions(visible); ok {
+		return true
+	}
+	return dialoghint.HasCancelAnchor(visible) && !dialoghint.HasInterruptAnchor(visible)
+}
+
+// claudeContinuedDialogVisible reports whether the node's visible pane
+// corroborates a continued dialog. It is false when the server is missing
+// or the capture fails. Pane text only corroborates. It never creates attention.
+func (a *app) claudeContinuedDialogVisible(n *Node) bool {
+	if a.server == nil || n == nil {
+		return false
+	}
+	visible, err := a.server.Session(n.ID).CaptureVisible()
+	if err != nil {
+		return false
+	}
+	return claudeContinuedDialogCorroborated(visible)
+}
+
+// continueClaudeQuestionOnKey replaces the current AskUserQuestion epoch
+// with a successor when the ask still stands and no structured interaction
+// or standing question owns the session. handleKey and the worker's plain
+// native key (DeliverPermission without a standing question) call it. The
+// structured bridge keeps today's clear. An id or write error returns false
+// so the caller clears the epoch.
+func (a *app) continueClaudeQuestionOnKey(n *Node, epoch string) bool {
+	if n == nil || epoch == "" {
+		return false
+	}
+	a.mu.Lock()
+	bundle, sid := "", ""
+	if a.claudeSupervisionOf(n) == claudeSupStrict {
+		bundle, sid = a.claudePermBundleLocked(n.ID), n.SessionID
+	}
+	a.mu.Unlock()
+	if bundle == "" {
+		return false
+	}
+	perm := filepath.Join(bundle, "perm")
+	cur, ok := readClaudeVisibleEpoch(perm)
+	if !ok || cur.Epoch != epoch || cur.HintTool != "AskUserQuestion" || !standingClaudeAskFor(perm, sid, "AskUserQuestion", time.Now()) {
+		return false
+	}
+	if a.claudeInteractionBlocksNativeKey(n) {
+		return false
+	}
+	outstanding, explicit := standingQuestionsForSession(bundle, sid)
+	if len(outstanding) > 0 || len(explicit) > 0 {
+		return false
+	}
+	_, ok = continueClaudeVisibleEpoch(perm, cur, time.Now())
+	return ok
+}
+
 // retireClaudeVisibleDialog retires only the server-minted visible-dialog
 // epoch. It does not delete any asked notice: Notification has no request
 // id, so a standing ask is not that epoch's identity. Asks retire through
@@ -427,6 +490,9 @@ func (a *app) claudeVisibleDialog(n *Node) claudeVisibleDialog {
 	if !ok || ep.Epoch == "" {
 		return empty
 	}
+	if ep.Continued && !a.claudeContinuedDialogVisible(n) {
+		return empty
+	}
 	// Standing ask tool is the classifier. A generic Notification title
 	// ("Permission Required") must not override AskUserQuestion / ExitPlanMode.
 	tool := ep.HintTool
@@ -470,28 +536,37 @@ func (a *app) claudeVisibleDialog(n *Node) claudeVisibleDialog {
 // empty options — the chat shows a manual-response state instead of invented
 // choices.
 func (a *app) claudeDialogOptions(n *Node, dlg claudeVisibleDialog) []PermOption {
+	opts, _ := a.claudeDialogSurface(n, dlg)
+	return opts
+}
+
+// claudeDialogSurface reads perm_options and, for a question epoch, the
+// description-only perm_question from one CaptureVisible. A pane that is not
+// the AX question layout leaves the question nil. Pane text only describes
+// the dialog. It never creates attention and never adds a key.
+func (a *app) claudeDialogSurface(n *Node, dlg claudeVisibleDialog) ([]PermOption, *dialoghint.AXQuestionView) {
 	if n == nil || dlg.DialogID == "" || a.server == nil {
-		return nil
+		return nil, nil
 	}
 	vis, err := a.server.Session(n.ID).CaptureVisible()
 	if err != nil || vis == "" {
-		return nil
+		return nil, nil
 	}
 	a.mu.Lock()
 	trustID := claudeWorkspaceTrustRequestID(n.SessionID)
 	a.mu.Unlock()
 	if dlg.DialogID == trustID {
 		if !dialoghint.LooksLikeWorkspaceTrust(vis) {
-			return nil
+			return nil, nil
 		}
 		return []PermOption{
 			{Key: "y", Name: "Trust directory", Kind: "allow"},
 			{Key: "n", Name: "Cancel launch", Kind: "reject"},
-		}
+		}, nil
 	}
 	items, ok := dialoghint.NumberedOptions(vis)
 	if !ok {
-		return nil
+		return claudeLetteredSurface(vis, dlg)
 	}
 	out := make([]PermOption, 0, len(items))
 	for _, it := range items {
@@ -505,7 +580,37 @@ func (a *app) claudeDialogOptions(n *Node, dlg claudeVisibleDialog) []PermOption
 			Kind: kind,
 		})
 	}
-	return out
+	var question *dialoghint.AXQuestionView
+	if dlg.Question {
+		if view, parsed := dialoghint.AXQuestion(vis); parsed {
+			question = &view
+		}
+	}
+	return out, question
+}
+
+// claudeLetteredSurface reads the review step of a question epoch: the lettered
+// y/n menu that its Enter prompt closes, with each option's own label. It is
+// used only when no numbered menu validates. A permission dialog never gets
+// lettered options here. The question is the AXReview view when the pane is a
+// review step, else nil. Pane text only describes the dialog.
+func claudeLetteredSurface(vis string, dlg claudeVisibleDialog) ([]PermOption, *dialoghint.AXQuestionView) {
+	if !dlg.Question {
+		return nil, nil
+	}
+	lettered, ok := dialoghint.LetteredOptions(vis)
+	if !ok {
+		return nil, nil
+	}
+	out := make([]PermOption, 0, len(lettered))
+	for _, opt := range lettered {
+		out = append(out, PermOption{Key: opt.Key, Name: opt.Label})
+	}
+	var question *dialoghint.AXQuestionView
+	if view, parsed := dialoghint.AXReview(vis); parsed {
+		question = &view
+	}
+	return out, question
 }
 
 // resetClaudePermissionTurn tombstones unresolved asked/epoch state

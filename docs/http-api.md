@@ -345,6 +345,24 @@ visible-dialog epoch**. Claude's `Notification(permission_prompt)` payload
 has no PermissionRequest id; scimux does not claim exact request correlation.
 Structured-node turn failures may also set `error`.
 
+When the visible dialog is a question and the pane is Claude's AX question
+layout, the same snapshot adds `perm_question`. It is description-only: it
+does not create attention and it does not add a key. The object is
+
+```json
+{"headers":[{"name":"Colour","answered":true},{"name":"Size","answered":false}],"text":"Which size should the sample box use?","options":[{"key":"1","label":"Small (Recommended)","description":"Fits the narrow column."}]}
+```
+
+`headers` are the names from the `Questions:` line directly above that
+question; `answered` is true when that name carries `(answered)`. `text` is
+the contiguous `> ` run directly above the dialog's numbered options, wrapped
+lines joined with one space. Lines above that block are not part of the
+question. `options` split each numbered row on the first
+` — ` into `key`, `label`, and `description`. An empty description is omitted.
+Without a Notification epoch, or when the pane is not that layout,
+`perm_question` is absent and the generic card is unchanged. `perm_options`
+stay the full pane labels from the same single capture.
+
 `GET /api/nodes/{id}/chat?history=1` returns the whole log as ordered read-only
 surfaces: `{"segments":[{"start","seam","reason","turns","log_uid","segment_index"}, …], "empty_segments":[...]}`. Empty segment addresses are provided separately so owner discussion can attach to a clear seam without changing the ordinary history surfaces. This is the
 on-demand path behind "show earlier history" and earlier metro stops; normal
@@ -1169,6 +1187,8 @@ and plans are never auto-approved, including while a lease is armed.
 
 The current chat snapshot may include `claude_interaction` (`request_id`,
 `phase`, `tool`, questions or plan text, mode choices, `native_keys`).
+Each question option may include `preview`, a display-only string. It is
+omitted when empty. The answer still uses the option id, not the preview.
 An outstanding question may use phases `native`, `manual`, `recorded`, `sent`,
 or `unconfirmed` after the helper expires. Native choices include
 server-resolved question and option ids; `sent` and `unconfirmed` are not

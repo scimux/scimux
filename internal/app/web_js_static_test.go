@@ -46,6 +46,7 @@ var productionJSURLs = []string{
 	"/js/people-retention.js",
 	"/js/people-stage-removal.js",
 	"/js/polling.js",
+	"/js/question-view.js",
 	"/js/qr.js",
 	"/js/qrcodegen.js",
 	"/js/reactions.js",

@@ -410,13 +410,22 @@ func (h *claudeSessionHarness) DeliverPermission(_ context.Context, token string
 		}
 	}
 	if prepared.standingID != "" {
+		// The structured bridge keeps today's clear: its standing question owns
+		// the answer, so the terminal epoch is retired, never continued.
 		if err := h.deliverManualStandingKey(n, prepared); err != nil {
 			return err
 		}
-	} else if err := h.sendPreparedNativeKeys(n, prepared.keys); err != nil {
-		return err
+		h.app.retireClaudeVisibleDialog(n, prepared.dialogID)
+	} else {
+		// A plain native key continues a question exactly as handleKey does, so
+		// the next question in the same dialog is still shown.
+		if err := h.sendPreparedNativeKeys(n, prepared.keys); err != nil {
+			return err
+		}
+		if !h.app.continueClaudeQuestionOnKey(n, prepared.dialogID) {
+			h.app.retireClaudeVisibleDialog(n, prepared.dialogID)
+		}
 	}
-	h.app.retireClaudeVisibleDialog(n, prepared.dialogID)
 	h.app.mu.Lock()
 	prev := h.app.attn[n.ID]
 	h.app.attn[n.ID] = ""
@@ -575,6 +584,9 @@ func (h *claudeSessionHarness) projectState() sessionworker.State {
 			RequestID: dialogID, Title: stringValue(overlay["perm_title"]), ToolKind: stringValue(overlay["perm_tool_kind"]),
 			Reason: stringValue(overlay["perm_reason"]), Options: converted, Dialog: true, Manual: boolValue(overlay["perm_manual"]),
 		}
+		if view, ok := overlay["perm_question"].(*dialoghint.AXQuestionView); ok && view != nil {
+			state.Permission.Question = workerPermissionQuestion(view)
+		}
 	}
 	state.Compacting, _ = overlay["compacting"].(bool)
 	state.CompactTrigger, _ = overlay["compact_trigger"].(string)
@@ -588,6 +600,24 @@ func (h *claudeSessionHarness) projectState() sessionworker.State {
 		state.ClaudeInteraction = &copied
 	}
 	return state
+}
+
+// workerPermissionQuestion copies the description-only question view into the
+// worker protocol's own type, so sessionworker never imports dialoghint. The
+// JSON stays the same as the conversation API's perm_question.
+func workerPermissionQuestion(view *dialoghint.AXQuestionView) *sessionworker.PermissionQuestion {
+	out := &sessionworker.PermissionQuestion{
+		Text:    view.Text,
+		Headers: make([]sessionworker.PermissionQuestionHeader, 0, len(view.Headers)),
+		Options: make([]sessionworker.PermissionQuestionOption, 0, len(view.Options)),
+	}
+	for _, h := range view.Headers {
+		out.Headers = append(out.Headers, sessionworker.PermissionQuestionHeader{Name: h.Name, Answered: h.Answered})
+	}
+	for _, o := range view.Options {
+		out.Options = append(out.Options, sessionworker.PermissionQuestionOption{Key: o.Key, Label: o.Label, Description: o.Description})
+	}
+	return out
 }
 
 func stringValue(value any) string {
