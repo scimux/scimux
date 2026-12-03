@@ -62,6 +62,7 @@ import (
 	"github.com/scimux/scimux/internal/findquery"
 	"github.com/scimux/scimux/internal/notestore"
 	"github.com/scimux/scimux/internal/sessionlog"
+	"github.com/scimux/scimux/internal/team"
 	"github.com/scimux/scimux/internal/tmuxsession"
 )
 
@@ -1273,6 +1274,10 @@ func findCorpusWorkCopy(t *testing.T, root string) string {
 					t.Fatal(err)
 				}
 			}
+		case team.CopiesDir:
+			// The team reader refuses symlinks on a copy's path (G14), so the People
+			// tree is copied as files and directories, with the modes the writer uses.
+			copyTeamCopies(t, src, filepath.Join(dst, e.Name()))
 		default:
 			if err := os.Symlink(src, filepath.Join(dst, e.Name())); err != nil {
 				t.Fatal(err)
@@ -1280,6 +1285,34 @@ func findCorpusWorkCopy(t *testing.T, root string) string {
 		}
 	}
 	return work
+}
+
+// copyTeamCopies copies the team-copies tree under dst: directories 0700, files
+// 0600 (the modes the team writer creates). The corpus holds its files read-only,
+// and the reader accepts only the writer's modes, so the copy writes its own.
+func copyTeamCopies(t *testing.T, src, dst string) {
+	t.Helper()
+	err := filepath.WalkDir(src, func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		rel, err := filepath.Rel(src, p)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(dst, rel)
+		if d.IsDir() {
+			return os.MkdirAll(target, 0o700)
+		}
+		data, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(target, data, 0o600)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 }
 
 // findBuildCorpusEnv names an existing corpus root (data, home, truth.jsonl)

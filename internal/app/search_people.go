@@ -163,7 +163,22 @@ func applyPeopleFields(ans *findAnswerJSON, dataDir string) {
 			}
 			r.People.AuthorName = names[[2]string{r.People.Server, r.People.Author}]
 		}
+		if r.File != nil && r.File.Availability == findindex.AvailMissing && peopleBytesRetained(dataDir, id, r.Address.Seq, r.File.AssetID) {
+			// A copy this seat cannot read still serves its retained bytes (the
+			// attachment route reads them first). The index's own value is not touched.
+			f := *r.File
+			f.Availability = findindex.AvailPresent
+			r.File = &f
+		}
 	}
+}
+
+// peopleBytesRetained says whether an attachment's bytes are retained in the copy
+// under the comment's sequence and verify. The attachment route serves them
+// without asking the server, so they are present whether or not the copy is readable.
+func peopleBytesRetained(dataDir string, id team.CopyID, seq uint64, asset string) bool {
+	_, err := team.ReadPeoplePublished(dataDir, id, seq, asset)
+	return err == nil
 }
 
 // peopleNames maps each seat of the People roster to its name.
