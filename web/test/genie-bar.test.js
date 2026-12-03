@@ -77,9 +77,12 @@ test("Genie command edge inputs cover unavailable and ambiguous configuration", 
   assert.equal(parseGenieCommand("ask: check", [{ name: "Ada", default: true }, { name: "Ben", default: true }]), null);
   assert.equal(genieNameCompletion(null, genies), null);
   assert.equal(genieNameCompletion('"as', genies), null, "quoted text is not a command completion");
+  assert.equal(genieNameCompletion('text " as', genies), null, "a completion inside quotes is not a command");
+  assert.equal(genieNameCompletion("ad", null), null, "missing Genie data is not a completion source");
   assert.equal(genieNameCompletion("as", []), null, "ask requires exactly one default");
   assert.equal(genieNameCompletion("Ada:", genies), null, "a completed key has no ghost");
   assert.equal(genieNameCompletion("ad", [{ name: "Ada" }, null, { name: 7 }]).key, "Ada:");
+  assert.equal(genieNameCompletion("ad", [{ name: "Ada" }, { name: "" }, {}]).key, "Ada:");
 });
 
 test("Genie action guards cover composition, empty copy, modifier variants, and unknown rows", () => {
@@ -87,6 +90,7 @@ test("Genie action guards cover composition, empty copy, modifier variants, and 
   assert.equal(genieBarAction({ question: "x" }, { key: "Enter", isComposing: true }), null);
   assert.equal(genieBarAction({ question: "x", composing: true }, { key: "Enter" }), null);
   assert.equal(genieBarAction({ zone: "field", question: " " }, { key: "Enter" }), null);
+  assert.equal(genieBarAction({ zone: "field" }, { key: "Enter" }), null);
   assert.equal(genieBarAction({ zone: "field", question: "x" }, { key: "ArrowDown" }), null);
   assert.equal(genieBarAction({ zone: "field", rows: [] }, { key: "c", ctrlKey: true }), null);
   assert.equal(genieBarAction({ zone: "field", rows }, { key: "C", ctrlKey: true, altKey: true }), null);
@@ -96,7 +100,7 @@ test("Genie action guards cover composition, empty copy, modifier variants, and 
 
 test("Genie feed handles empty steps, absent choices, fallback labels, and unavailable rows", () => {
   const empty = genieFeedHTML({ answers: null, steps: 2, step_list: null, pending_permission: {
-    options: [{ kind: "other", key: "x" }],
+    options: null,
   }, trust_needed: true, status: "<waiting>" });
   assert.match(empty, /Show steps \(2\)/);
   assert.doesNotMatch(empty, /<ol>/);
