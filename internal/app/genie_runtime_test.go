@@ -14,6 +14,34 @@ type genieCountingProc struct {
 	launchN  int
 	promptIn []string
 	killed   []string
+	clears   int
+	stops    int
+}
+
+func (p *genieCountingProc) Clear(string) error {
+	p.pmu.Lock()
+	defer p.pmu.Unlock()
+	p.clears++
+	return nil
+}
+
+func (p *genieCountingProc) Interrupt(string) error {
+	p.pmu.Lock()
+	defer p.pmu.Unlock()
+	p.stops++
+	return nil
+}
+
+func (p *genieCountingProc) actions() (clears, stops int) {
+	p.pmu.Lock()
+	defer p.pmu.Unlock()
+	return p.clears, p.stops
+}
+
+func (p *genieCountingProc) setLive(state string) {
+	p.stubProc.mu.Lock()
+	defer p.stubProc.mu.Unlock()
+	p.stubProc.live = state
 }
 
 func (p *genieCountingProc) Launch(string, string, string, string, string) (string, error) {
