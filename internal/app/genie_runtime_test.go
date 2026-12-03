@@ -1,6 +1,7 @@
 package app
 
 import (
+	"reflect"
 	"sync"
 	"testing"
 )
@@ -12,6 +13,7 @@ type genieCountingProc struct {
 	pmu      sync.Mutex
 	launchN  int
 	promptIn []string
+	killed   []string
 }
 
 func (p *genieCountingProc) Launch(string, string, string, string, string) (string, error) {
@@ -26,6 +28,19 @@ func (p *genieCountingProc) Send(_ string, text string) error {
 	defer p.pmu.Unlock()
 	p.promptIn = append(p.promptIn, text)
 	return nil
+}
+
+func (p *genieCountingProc) Kill(id string) error {
+	p.pmu.Lock()
+	defer p.pmu.Unlock()
+	p.killed = append(p.killed, id)
+	return nil
+}
+
+func (p *genieCountingProc) killedIDs() []string {
+	p.pmu.Lock()
+	defer p.pmu.Unlock()
+	return append([]string(nil), p.killed...)
 }
 
 func (p *genieCountingProc) counts() (launches int, prompts []string) {
@@ -68,5 +83,66 @@ func TestGenieWarmStartLaunchesAndSendsNoPrompt(t *testing.T) {
 	}
 	if launches, _ := proc.counts(); launches != 1 {
 		t.Fatalf("second warm start launched again (%d launches); a live warm Genie is reused", launches)
+	}
+}
+
+func TestGenieWarmSetKeepsTheTwoMostRecentlyUsed(t *testing.T) {
+	var w genieWarmSet
+	if ev := w.touch("ada"); len(ev) != 0 {
+		t.Fatalf("first warm evicted %v", ev)
+	}
+	if ev := w.touch("ben"); len(ev) != 0 {
+		t.Fatalf("second warm evicted %v; the cap is two", ev)
+	}
+	if ev := w.touch("cleo"); !reflect.DeepEqual(ev, []string{"ada"}) {
+		t.Fatalf("third warm evicted %v, want the least recently used ada", ev)
+	}
+	if ev := w.touch("ben"); len(ev) != 0 {
+		t.Fatalf("touching a warm Genie evicted %v", ev)
+	}
+	if ev := w.touch("dan"); !reflect.DeepEqual(ev, []string{"cleo"}) {
+		t.Fatalf("after ben was used again, dan evicted %v, want cleo", ev)
+	}
+	if got := w.warm(); !reflect.DeepEqual(got, []string{"dan", "ben"}) {
+		t.Fatalf("warm = %v, want most recently used first [dan ben]", got)
+	}
+	w.forget("dan")
+	if got := w.warm(); !reflect.DeepEqual(got, []string{"ben"}) {
+		t.Fatalf("after forget(dan) warm = %v, want [ben]", got)
+	}
+}
+
+func TestGenieWarmStartEvictsTheLeastRecentlyUsedGenie(t *testing.T) {
+	a := newTestApp(t, &fakeTmux{})
+	proc := &genieCountingProc{stubProc: &stubProc{}}
+	a.testProc = proc
+	var nodes = map[string]string{}
+	for _, name := range []string{"Ada", "Ben", "Cleo"} {
+		g, err := a.createGenie(genieInput{Name: name, Harness: "codex"})
+		if err != nil {
+			t.Fatalf("create %s: %v", name, err)
+		}
+		n, err := a.genieWarmStart(g)
+		if err != nil {
+			t.Fatalf("warm %s: %v", name, err)
+		}
+		nodes[name] = n.ID
+	}
+	if killed := proc.killedIDs(); !reflect.DeepEqual(killed, []string{nodes["Ada"]}) {
+		t.Fatalf("killed %v, want only Ada's warm node %q (least recently used)", killed, nodes["Ada"])
+	}
+	saved, err := a.listGenies()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bound := map[string]string{}
+	for _, g := range saved {
+		bound[g.Name] = g.NodeID
+	}
+	if bound["Ada"] != "" || bound["Ben"] != nodes["Ben"] || bound["Cleo"] != nodes["Cleo"] {
+		t.Fatalf("node bindings = %v; Ada must be unbound (starts on demand) and Ben, Cleo bound", bound)
+	}
+	if launches, prompts := proc.counts(); launches != 3 || len(prompts) != 0 {
+		t.Fatalf("launches=%d prompts=%q, want 3 launches and no prompts", launches, prompts)
 	}
 }

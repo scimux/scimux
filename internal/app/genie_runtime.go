@@ -50,3 +50,13 @@ func claudeLaunchEmptyPromptAllowed(req sessionworker.LaunchRequest) bool {
 func claudeLaunchDeliversFirstPrompt(req sessionworker.LaunchRequest) bool {
 	return !req.Warm
 }
+
+// genieWarmCap is how many Genies stay warm at once (DECISIONS GN-5).
+const genieWarmCap = 2
+
+// genieWarmSet orders warm Genie ids most recently used first. G2 red stub.
+type genieWarmSet struct{ order []string }
+
+func (w *genieWarmSet) touch(id string) []string { return nil }
+func (w *genieWarmSet) forget(id string)         {}
+func (w *genieWarmSet) warm() []string           { return nil }
