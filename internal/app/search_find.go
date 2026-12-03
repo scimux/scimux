@@ -193,9 +193,13 @@ func correctionsOf(q findquery.Query) []findquery.Correction {
 func rowsJSON(rows []findindex.Row, heads map[string]searchSource, act map[string]time.Time) []findRowJSON {
 	out := make([]findRowJSON, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, findRowJSON{Kind: string(r.Kind), ID: r.ID, Field: r.Field, Title: r.Title,
+		row := findRowJSON{Kind: string(r.Kind), ID: r.ID, Field: r.Field, Title: r.Title,
 			Section: r.Section, Excerpt: r.Excerpt, Chat: findChatOf(r.Chat, heads), Address: r.Address,
-			File: r.File, Owner: r.Owner, Time: r.Time, Activity: activityOf(r, act), Bookmarked: r.Bookmarked})
+			File: r.File, Owner: r.Owner, Time: r.Time, Activity: activityOf(r, act), Bookmarked: r.Bookmarked}
+		if r.People != "" {
+			row.People = peopleJSONOf(r)
+		}
+		out = append(out, row)
 	}
 	return out
 }
@@ -218,7 +222,11 @@ func findChatOf(c findindex.ChatRef, heads map[string]searchSource) findChatJSON
 		return findChatJSON{}
 	}
 	h := heads[chatRefKey(c)]
-	return findChatJSON{Kind: "live", Node: c.Node, UID: c.UID, Title: h.title, Archived: h.archived}
+	kind := "live"
+	if _, ok := c.PeopleCopy(); ok {
+		kind = "people"
+	}
+	return findChatJSON{Kind: kind, Node: c.Node, UID: c.UID, Title: h.title, Archived: h.archived}
 }
 
 // chatRefKey is the key a chat's catalogue entry is found under.
@@ -260,6 +268,9 @@ func coldRows(groups []searchGroupJSON) []findRowJSON {
 // identity is that uid (a live chat's header uid, an archived chat's uid). The
 // query-time top-up reads that log before the query runs.
 func originLog(ref findindex.ChatRef, chats []findindex.ChatInfo) string {
+	if _, ok := ref.PeopleCopy(); ok {
+		return ref.UID // a People origin is topped up by its copy's key, not a log
+	}
 	for _, c := range chats {
 		if ref.Node != "" && c.Ref.Node == ref.Node || ref.Node == "" && ref.UID != "" && c.Ref.UID == ref.UID {
 			return c.Path

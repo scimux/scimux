@@ -22,7 +22,8 @@ func legacyGroups(rows []findindex.Row, heads map[string]searchSource) ([]search
 	byKey := map[string]*searchGroupJSON{}
 	var groups []*searchGroupJSON
 	for _, r := range rows {
-		if r.Kind == findindex.KindChat || r.Kind == findindex.KindNote {
+		// People rows are a kind pre-find pages do not render: they are left out.
+		if r.Kind == findindex.KindChat || r.Kind == findindex.KindNote || r.People != "" {
 			continue
 		}
 		key := chatRefKey(r.Chat)

@@ -150,12 +150,17 @@ func (a *app) liveCatalog() []searchSource {
 // the ones /api/search scans, so the index and the legacy scan name the same logs.
 // There is no archived reader: a deleted chat's log is never indexed (U-5).
 func (a *app) findSources() findindex.Sources {
+	dataDir := filepath.Dir(a.uiPath) // the data directory holds ui.json and the team files
+	subs := subsReader(dataDir)
 	return findindex.Sources{
-		DataDir: filepath.Dir(a.uiPath), // the data directory holds ui.json
-		Notes:   a.notes,
-		UI:      a.uiPath,
-		ReadUI:  a.searchBookmarks,
-		Live:    func() []findindex.ChatSource { return a.findChats(a.liveCatalog()) },
+		DataDir:     dataDir,
+		Notes:       a.notes,
+		UI:          a.uiPath,
+		ReadUI:      a.searchBookmarks,
+		Live:        func() []findindex.ChatSource { return a.findChats(a.liveCatalog()) },
+		People:      func() []findindex.PeopleSource { return peopleSources(subs()) },
+		Subs:        subs,
+		PeopleFiles: peopleFilesOf,
 	}
 }
 
@@ -241,6 +246,7 @@ func (a *app) handleSearch(w http.ResponseWriter, r *http.Request) {
 		return // cancelled: nothing is published
 	}
 	heads := chatHeads(a.searchCatalog())
+	addPeopleHeads(heads, filepath.Dir(a.uiPath))
 	markArchivedCandidates(res.Candidates, chats, heads)
 	page := res.Rows
 	for _, sec := range res.Sections {
@@ -253,6 +259,7 @@ func (a *app) handleSearch(w http.ResponseWriter, r *http.Request) {
 		resp.Partial = resp.Partial || capped
 	}
 	resp.Find = findWarmAnswer(res, query, vis, heads)
+	applyPeopleNames(resp.Find, filepath.Dir(a.uiPath))
 	writeJSON(w, resp)
 }
 
@@ -402,6 +409,9 @@ func (a *app) searchScan(ctx context.Context, q string) searchResponseJSON {
 // "node:<id>" origin is that live node, headed or not. A bare origin is the chat's
 // uid when a chat has it; otherwise it is the id of a header-less live node.
 func resolveOrigin(ref findindex.ChatRef, chats []findindex.ChatInfo) findindex.ChatRef {
+	if _, ok := ref.PeopleCopy(); ok {
+		return ref // a People origin names its copy; no log stands behind it
+	}
 	for _, c := range chats {
 		if ref.UID != "" && c.Ref.UID == ref.UID || ref.Node != "" && c.Ref.Node == ref.Node {
 			return c.Ref

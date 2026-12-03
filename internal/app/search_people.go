@@ -1,13 +1,20 @@
 package app
 
 import (
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sync"
+
 	"github.com/scimux/scimux/internal/findindex"
 	"github.com/scimux/scimux/internal/team"
 )
 
 // findPeopleJSON is the People part of a find row: the copy the row belongs to,
 // its scope, the author (the writer's id and, resolved at answer time, the name)
-// and the message's provenance (G13b-S5c red: declarations only).
+// and the message's provenance.
 type findPeopleJSON struct {
 	Scope      string `json:"scope"`
 	Server     string `json:"server"`
@@ -20,15 +27,125 @@ type findPeopleJSON struct {
 	Agent      string `json:"agent,omitempty"`
 }
 
-// subsReader returns the subscription list of dataDir (red stub).
+// fileSig is a file's size and modification time: the cheap test of a change.
+type fileSig struct{ size, mtime int64 }
+
+// subsReader returns the subscription list of dataDir. The file is read again
+// only when its size or modification time changed, since a find pass asks every
+// tick. A missing file is no subscriptions; a file that cannot be read keeps the
+// last good list, so a damaged file never purges the copies.
 func subsReader(dataDir string) func() []team.Subscription {
-	return func() []team.Subscription { return nil }
+	var mu sync.Mutex
+	var cached []team.Subscription
+	var sig fileSig
+	known := false
+	return func() []team.Subscription {
+		mu.Lock()
+		defer mu.Unlock()
+		fi, err := os.Stat(filepath.Join(dataDir, team.SubsFile))
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			return nil
+		case err != nil:
+			return cached
+		}
+		now := fileSig{fi.Size(), fi.ModTime().UnixNano()}
+		if !known || now != sig {
+			subs, err := team.LoadSubs(dataDir)
+			if err != nil {
+				return cached
+			}
+			cached, sig, known = subs, now, true
+		}
+		return cached
+	}
 }
 
-// peopleFilesOf admits a comment's attachment manifest (red stub).
+// peopleSources names the People copies a subscription list holds. A copy is
+// readable while its subscription is live and grants read, write or owner access;
+// an ended share keeps its text but is not readable.
+func peopleSources(subs []team.Subscription) []findindex.PeopleSource {
+	out := make([]findindex.PeopleSource, 0, len(subs))
+	for _, s := range subs {
+		readable := s.State == "live" && (s.Access == "read" || s.Access == "write" || s.Access == "owner")
+		out = append(out, findindex.PeopleSource{ID: team.CopyID{Server: s.Server, Owner: s.Owner, Chat: s.Chat, Generation: s.Generation},
+			Title: s.Title, Created: s.FirstSeen, Access: s.Access, Readable: readable})
+	}
+	return out
+}
+
+// peopleFilesOf admits a comment's attachment manifest with the same check the
+// comment's own view uses (projectPeopleAttachments): a manifest that does not
+// pass yields no files, and the comment keeps its wire text.
 func peopleFilesOf(rec team.MirrorRecord) (findindex.PeopleComment, bool) {
-	return findindex.PeopleComment{}, false
+	var body struct {
+		Text *string `json:"text"`
+	}
+	if json.Unmarshal(rec.Body, &body) != nil || body.Text == nil {
+		return findindex.PeopleComment{}, false
+	}
+	entry := map[string]any{}
+	projectPeopleAttachments(rec.Body, *body.Text, entry)
+	files, ok := entry["attachments"].([]map[string]any)
+	if !ok {
+		return findindex.PeopleComment{}, false
+	}
+	text, _ := entry["text"].(string)
+	out := findindex.PeopleComment{Text: text, Files: make([]findindex.PeopleFile, 0, len(files))}
+	for _, f := range files {
+		out.Files = append(out.Files, findindex.PeopleFile{ID: f["id"].(string), SHA256: f["sha256"].(string),
+			Size: f["size"].(int64), Name: f["name"].(string), MIME: f["mime"].(string)})
+	}
+	return out, true
 }
 
-// peopleSources names the People copies a subscription list holds (red stub).
-func peopleSources(subs []team.Subscription) []findindex.PeopleSource { return nil }
+// peopleJSONOf is the People part of a row. The copy identity comes from the
+// row's chat; the author's name is filled in at answer time (applyPeopleNames).
+func peopleJSONOf(r findindex.Row) *findPeopleJSON {
+	id, _ := r.Chat.PeopleCopy()
+	return &findPeopleJSON{Scope: r.People, Server: id.Server, Owner: id.Owner, Chat: id.Chat,
+		Generation: id.Generation, Author: r.Author, Provenance: r.Provenance, Agent: r.Agent}
+}
+
+// addPeopleHeads adds each People copy's chat to the chat heads, so its rows name
+// the copy's title.
+func addPeopleHeads(heads map[string]searchSource, dataDir string) {
+	subs, err := team.LoadSubs(dataDir)
+	if err != nil {
+		return
+	}
+	for _, s := range subs {
+		heads[findindex.PeopleChatRef(team.CopyID{Server: s.Server, Owner: s.Owner, Chat: s.Chat, Generation: s.Generation}).UID] = searchSource{title: s.Title}
+	}
+}
+
+// applyPeopleNames fills in each People row's author name from the seats' names,
+// read once per answer. Names are never stored in the index.
+func applyPeopleNames(ans *findAnswerJSON, dataDir string) {
+	if ans == nil {
+		return
+	}
+	var rows []*findRowJSON
+	collect := func(rs []findRowJSON) {
+		for i := range rs {
+			if rs[i].People != nil && rs[i].People.Author != "" {
+				rows = append(rows, &rs[i])
+			}
+		}
+	}
+	collect(ans.Rows)
+	for i := range ans.Sections {
+		collect(ans.Sections[i].Rows)
+	}
+	if len(rows) == 0 {
+		return
+	}
+	people, _ := team.LoadPeople(dataDir)
+	names := make(map[[2]string]string, len(people))
+	for _, p := range people {
+		names[[2]string{p.Server, p.Seat}] = p.Name
+	}
+	for _, r := range rows {
+		r.People.AuthorName = names[[2]string{r.People.Server, r.People.Author}]
+	}
+}

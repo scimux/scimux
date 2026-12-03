@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"strings"
 
 	"github.com/scimux/scimux/internal/team"
 )
@@ -13,6 +14,23 @@ import (
 // has that UID, so a People chat never collides with a chat of this seat.
 func peopleRef(id team.CopyID) ChatRef {
 	return ChatRef{UID: "team:" + id.Server + "/" + id.Owner + "/" + id.Chat + "/" + id.Generation}
+}
+
+// PeopleChatRef names the People chat of a copy identity: the ref its rows carry.
+func PeopleChatRef(id team.CopyID) ChatRef { return peopleRef(id) }
+
+// PeopleCopy returns the copy identity a People chat's ref names; false for any
+// other chat.
+func (c ChatRef) PeopleCopy() (team.CopyID, bool) {
+	rest, ok := strings.CutPrefix(c.UID, "team:")
+	if !ok {
+		return team.CopyID{}, false
+	}
+	parts := strings.Split(rest, "/")
+	if len(parts) != 4 {
+		return team.CopyID{}, false
+	}
+	return team.CopyID{Server: parts[0], Owner: parts[1], Chat: parts[2], Generation: parts[3]}, true
 }
 
 // peopleScope says what kind of People chat a copy is: a room (its owner is
