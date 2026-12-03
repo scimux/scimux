@@ -9,6 +9,7 @@ import (
 
 	"github.com/scimux/scimux/internal/findquery"
 	"github.com/scimux/scimux/internal/notestore"
+	"github.com/scimux/scimux/internal/team"
 )
 
 // The schedule (plan D2, DECISIONS G0-1): on a tick a log is examined when it is
@@ -33,6 +34,11 @@ type Sources struct {
 	UI      string
 	ReadUI  func() []Bookmark
 	Live    func() []ChatSource
+	// People, Subs and PeopleFiles feed the People copies under DataDir. A nil
+	// function reads as empty. The app supplies them (G13b-S3 red).
+	People      func() []PeopleSource
+	Subs        func() []team.Subscription
+	PeopleFiles func(rec team.MirrorRecord) (PeopleComment, bool)
 }
 
 // Runner keeps one Maintainer current on the schedule; mu serialises its passes.
