@@ -147,3 +147,17 @@ func TestQuestionCardWorkerStateCarriesQuestion(t *testing.T) {
 		t.Fatalf("perm_question options = %v, want Q2's four", q["options"])
 	}
 }
+
+// TestQuestionLetteredMenuWithoutReview: a question epoch whose lettered y/n
+// menu is not a review step still gets the y/n options, with no question view.
+func TestQuestionLetteredMenuWithoutReview(t *testing.T) {
+	f, a, n, _ := contClaude(t)
+	contPane(f, "Do you trust the sample folder?\ny. Yes, trust it\nn. No, exit\nEnter y/n:", "")
+	opts, question := a.claudeDialogSurface(n, claudeVisibleDialog{DialogID: "epoch-lettered", Question: true})
+	if len(opts) != 2 || opts[0].Key != "y" || opts[0].Name != "Yes, trust it" || opts[1].Key != "n" || opts[1].Name != "No, exit" {
+		t.Fatalf("options = %#v, want y and n with their labels", opts)
+	}
+	if question != nil {
+		t.Fatalf("question = %#v, want none outside a review step", question)
+	}
+}
