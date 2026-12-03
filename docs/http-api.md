@@ -437,7 +437,10 @@ and a `people` object: `scope` (`shared`, `room` or `own`), the copy identity
 (`server`, `owner`, `chat`, `generation`), `author` (the writer's installation
 id), `author_name` (read from the seats' names at answer time; absent when
 unknown, never stored), `provenance` (`forwarded` or `agent`; absent for a
-person's own words) and `agent` (the agent's name for agent text). Its `address`
+person's own words) and `agent` (the agent's name for agent text), and `copy_instance` (the copy's
+identity the People attachment routes require; read from the persisted copy
+record, never established by a search, so it is absent until the copy is
+listed). Its `address`
 is `{"log":"comments","seq":n}` for a comment or `{"log":"mirror","seq":n}` for a
 shared-chat turn. Kinds: `comment` (a seat's comment, its current text after an
 edit) and `file` (an attachment of a comment, `file` with `availability`
