@@ -4102,3 +4102,140 @@ test("G10F5 focus: a file's text that arrives after ⇧Enter has closed Find doe
   await settle();
   assert.notEqual(h.document.activeElement, h.roots.searchpreview, "a closed Find takes no focus");
 });
+
+/* ---------- G13c S6: People rows in Find (U-9, U-15, U-8) ---------- */
+const PEOPLE_IDS = { server: "1".repeat(32), owner: "3".repeat(32), chat: "4".repeat(16), generation: "6".repeat(16) };
+const PEOPLE_INSTANCE = "e".repeat(32);
+const PEOPLE_UID = "team:" + [PEOPLE_IDS.server, PEOPLE_IDS.owner, PEOPLE_IDS.chat, PEOPLE_IDS.generation].join("/");
+const PEOPLE_ATTACH = "/api/team/subscriptions/" + [PEOPLE_IDS.server, PEOPLE_IDS.owner, PEOPLE_IDS.chat, PEOPLE_IDS.generation].join("/");
+
+/* peopleRow is a comment row as /api/search carries it: its copy identity, address and writer. */
+function peopleRow(extra = {}) {
+  return {
+    kind: "comment", id: "comment|" + "1".repeat(8) + "|0|1", field: "text", time: "2026-11-14T09:01:00Z",
+    excerpt: { before: "Ada: ", match: "quarry", after: " merged" },
+    chat: { kind: "people", uid: PEOPLE_UID, title: "poller timeout", archived: false },
+    address: { log: "comments", seq: 1 },
+    people: { scope: "shared", server: PEOPLE_IDS.server, owner: PEOPLE_IDS.owner, chat: PEOPLE_IDS.chat,
+      generation: PEOPLE_IDS.generation, copy_instance: PEOPLE_INSTANCE, author: "a".repeat(32), author_name: "Ada", provenance: "" },
+    ...extra,
+  };
+}
+
+/* peopleFileRow is a file a People comment carries: its name, asset id and availability. */
+function peopleFileRow(name = "photo.png") {
+  return peopleRow({
+    kind: "file", id: "file|" + "1".repeat(8) + "|0|1", field: "filename", title: name,
+    excerpt: { before: "", match: name, after: "" },
+    file: { asset_id: "b".repeat(16), version: "c".repeat(64), availability: "present" },
+  });
+}
+
+test("S6: a People comment reads as a Comment by its author in its chat at its local time", () => {
+  const html = find.findRowHTML(peopleRow(), { esc });
+  assert.match(html, /<span class="findkind">Comment<\/span>/);
+  assert.match(html, /<span class="findchat">poller timeout<\/span>/);
+  assert.match(html, /Ada<\/span><span class="findsep"[^>]*> · <\/span><span class="findchat">poller timeout/, "author · chat · time");
+  assert.match(html, /<time class="findwhen" datetime="2026-11-14T09:01:00Z"/);
+});
+
+test("S6: a room reads as a Room and a shared chat as a People chat, both with the chat's icon", () => {
+  const room = find.findRowHTML({ kind: "chat", id: "chat|r", field: "title", time: "", excerpt: {},
+    chat: { kind: "people", uid: PEOPLE_UID, title: "seminar" }, people: { scope: "room" } }, { esc });
+  assert.match(room, /<span class="findkind">Room<\/span>/);
+  assert.match(room, /data-icon="rectangle-list"/);
+  const shared = find.findRowHTML({ kind: "chat", id: "chat|s", field: "title", time: "", excerpt: {},
+    chat: { kind: "people", uid: PEOPLE_UID, title: "poller timeout" }, people: { scope: "shared" } }, { esc });
+  assert.match(shared, /<span class="findkind">People chat<\/span>/);
+});
+
+test("S6: forwarded AI text is never a person's words; agent output names its agent", () => {
+  const forwarded = find.findRowHTML(peopleRow({ kind: "message",
+    people: { ...peopleRow().people, provenance: "forwarded" } }), { esc });
+  assert.match(forwarded, /Forwarded AI text/);
+  assert.doesNotMatch(forwarded, /Ada/, "the forwarder is not the text's author");
+  const named = find.findRowHTML(peopleRow({ kind: "message",
+    people: { ...peopleRow().people, provenance: "agent", agent: "Carla" } }), { esc });
+  assert.match(named, /Carla · agent/);
+  const unnamed = find.findRowHTML(peopleRow({ kind: "message",
+    people: { ...peopleRow().people, provenance: "agent", agent: "" } }), { esc });
+  assert.match(unnamed, /Agent · agent/);
+});
+
+test("S6: a People row with no writer names no one; a writer the roster does not name is an unknown person", () => {
+  const plain = { excerpt: { before: "", match: "quarry", after: "" } };
+  const none = find.findRowHTML(peopleRow({ ...plain, people: { ...peopleRow().people, author: "", author_name: "" } }), { esc });
+  assert.match(none, /<span class="findmeta"><span class="findchat">poller timeout<\/span>/, "the meta starts at the chat");
+  const unknown = find.findRowHTML(peopleRow({ ...plain, people: { ...peopleRow().people, author_name: "" } }), { esc });
+  assert.match(unknown, /Unknown person/);
+});
+
+test("S6: a comment's kind icon is the comments glyph; a missing kind has none", () => {
+  assert.match(find.findIconSVG("comment"), /data-icon="comments"/);
+  assert.equal(find.findIconSVG("nothing"), "");
+});
+
+test("S6: a People row's target carries its copy identity, its address and, for a file, its attachment path and name", () => {
+  const t = find.findTarget(peopleRow());
+  assert.deepEqual(t.people, { server: PEOPLE_IDS.server, owner: PEOPLE_IDS.owner, chat: PEOPLE_IDS.chat,
+    generation: PEOPLE_IDS.generation, copy_instance: PEOPLE_INSTANCE, log: "comments", seq: 1 });
+  const f = find.findTarget(peopleFileRow("photo.png"));
+  assert.equal(f.path, PEOPLE_ATTACH + "/attachments/1/" + "b".repeat(16) + "?copy_instance=" + PEOPLE_INSTANCE);
+  assert.equal(f.name, "photo.png");
+  const local = find.findTarget({ kind: "file", title: "plan.md", file: { asset_id: "9".repeat(16), availability: "present" },
+    chat: { node: "poller-timeout" }, address: {} });
+  assert.equal(local.path, "/api/nodes/poller-timeout/assets/" + "9".repeat(16));
+  assert.equal(local.name, "plan.md");
+});
+
+test("S6 (U-8): a keyboard jump to a People row asks the composer; a tap asks nothing", () => {
+  assert.equal(find.jumpFocusPlan({ ...find.findTarget(peopleRow()), via: "key" }), "composer");
+  assert.equal(find.jumpFocusPlan({ ...find.findTarget(peopleRow()), via: "tap" }), null);
+});
+
+test("S6: a People message's preview asks no turn window: it shows the excerpt and offers Open", async () => {
+  const row = peopleRow({ kind: "message", id: "message|" + "1".repeat(8) + "|0|2", address: { log: "mirror", seq: 2 } });
+  const h = findFlow({ wide: true, answers: [findAnswerFixture({ sections: [{ name: "other_chats", total: 1, more: 0, next: "", rows: [row] }] })] });
+  await typeQuery(h, "quarry");
+  key(h, "ArrowDown");
+  key(h, "ArrowRight");
+  await settle();
+  assert.equal(h.calls.filter(c => c.url.startsWith("/api/preview")).length, 0, "no /api/preview for a team uid");
+  assert.match(h.roots.searchpreview.innerHTML, /Ada/);
+  assert.match(h.roots.searchpreview.innerHTML, /<mark>quarry<\/mark>/);
+  assert.match(h.roots.searchpreview.innerHTML, /data-action="jump"/);
+});
+
+test("S6: a People file's preview shows the image through its attachment route and says its real name", async () => {
+  const h = routeFlow(peopleFileRow("photo.png"), { wide: true });
+  await typeQuery(h, "photo");
+  key(h, "ArrowDown");
+  key(h, "ArrowRight");
+  await settle();
+  assert.match(h.roots.searchpreview.innerHTML, /photo\.png/);
+  assert.match(h.roots.searchpreview.innerHTML, /src="\/api\/team\/subscriptions\/.*\/attachments\/1\/b+\?copy_instance=e+/);
+  assert.equal(h.calls.filter(c => c.url.includes("/api/nodes/")).length, 0, "no local asset route for a People file");
+});
+
+test("S6: Enter in a People file's preview downloads it through the attachment route under its real name", async () => {
+  const h = routeFlow(peopleFileRow("photo.png"), { wide: true });
+  await typeQuery(h, "photo");
+  key(h, "ArrowDown");
+  key(h, "ArrowRight");
+  key(h, "Enter");
+  assert.equal(h.downloads.length, 1);
+  assert.equal(h.downloads[0].name, "photo.png");
+  assert.match(h.downloads[0].path, /\/attachments\/1\/b+\?copy_instance=/);
+  assert.equal(h.roots.searchoverlay.hidden, false, "Find stays open");
+});
+
+test("S6: Enter on a People comment jumps to it by key, with its copy identity and address", async () => {
+  const h = routeFlow(peopleRow(), { wide: true });
+  await typeQuery(h, "quarry");
+  key(h, "ArrowDown");
+  key(h, "Enter");
+  assert.equal(h.jumps.length, 1);
+  assert.equal(h.jumps[0].people.log, "comments");
+  assert.equal(h.jumps[0].people.seq, 1);
+  assert.equal(h.roots.searchoverlay.hidden, true);
+});
