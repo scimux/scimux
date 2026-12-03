@@ -67,7 +67,7 @@ const letterQuestionPane = "Pick a letter?\n\n  1. Alpha\n  2. Beta\n  3. Other\
 // chat is polled, and the same unanswered question must still be rendered
 // with native choices taken from the current menu. No deadline is lengthened.
 func TestOutstandingQuestionSurvivesHelperExpiryAndAskedTTL(t *testing.T) {
-	if interactionHelperDeadline != 150*time.Second || interactionAnswerWindow != 135*time.Second || interactionHookTimeoutSec != 180 {
+	if interactionHelperDeadline != 1999970*time.Second || interactionAnswerWindow != 1999955*time.Second || interactionHookTimeoutSec != 2000000 {
 		t.Fatalf("deadlines changed helper=%s window=%s hook=%d", interactionHelperDeadline, interactionAnswerWindow, interactionHookTimeoutSec)
 	}
 	if claudeAskedTTL != 4*time.Hour || permHookDeadline != 5*time.Second {

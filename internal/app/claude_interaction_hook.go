@@ -25,6 +25,13 @@ const interactionFileMax = 96 * 1024
 
 const interactionTerminalJSON = `{"terminal":true}`
 
+// The helper polls at its caller's interval for interactionPollFastFor, then at
+// interactionPollSlow, so a long wait costs at most four wakeups a second.
+const (
+	interactionPollSlow    = 250 * time.Millisecond
+	interactionPollFastFor = 10 * time.Second
+)
+
 var (
 	errInteractionConflict   = errors.New("claude interaction: conflict")
 	errInteractionAudit      = errors.New("claude interaction: audit failed")
@@ -218,7 +225,11 @@ func serveClaudeInteraction(dir string, ev claudePermissionEvent, id string, std
 		if interactionFileExists(dir, "closed", id) {
 			return finishInteractionTerminal(dir, id)
 		}
-		sleep(every)
+		wait := every
+		if now().Sub(start) >= interactionPollFastFor {
+			wait = interactionPollSlow
+		}
+		sleep(wait)
 	}
 }
 
@@ -551,6 +562,15 @@ func expireInteraction(dir, id string) error {
 }
 
 func expireClaudeInteractionSession(bundle, sessionID string) {
+	expireActiveInteractionIf(bundle, func(rec claudeInteractionRequest) bool {
+		return rec.SessionID == sessionID
+	})
+}
+
+// expireActiveInteractionIf expires the active request when match accepts its
+// record, so the helper exits without stdout. It takes the fence itself, so
+// the caller must not hold the fence.
+func expireActiveInteractionIf(bundle string, match func(claudeInteractionRequest) bool) {
 	unlock, err := lockInteractionFence(bundle)
 	if err != nil {
 		return
@@ -561,7 +581,7 @@ func expireClaudeInteractionSession(bundle, sessionID string) {
 		return
 	}
 	rec, err := readInteractionRequest(bundle, id)
-	if err == nil && rec.SessionID == sessionID {
+	if err == nil && match(rec) {
 		_ = expireInteraction(bundle, id)
 	}
 }

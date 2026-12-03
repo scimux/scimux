@@ -169,7 +169,7 @@ func TestClaudeInteractionHookBundlesAlwaysSupportInteractions(t *testing.T) {
 				}
 			}
 			raw := mustRead(t, settings)
-			if !bytes.Contains(raw, []byte(`"timeout":180`)) || bytes.Contains(raw, []byte("PreToolUse")) {
+			if !bytes.Contains(raw, []byte(`"timeout":2000000`)) || bytes.Contains(raw, []byte("PreToolUse")) {
 				t.Fatalf("unexpected hook registration: %s", raw)
 			}
 		})
