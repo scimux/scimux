@@ -417,6 +417,15 @@ test("categoryOf: the one kind filter a field shows an icon for (bare or with te
   assert.equal(fq.categoryOf(""), "");
 });
 
+test("P2: a People scope with no kind filter is its own category (people:, groups:, group: alias)", () => {
+  assert.equal(fq.categoryOf("people:"), "people");
+  assert.equal(fq.categoryOf("people: Ada"), "people");
+  assert.equal(fq.categoryOf("groups:"), "groups");
+  assert.equal(fq.categoryOf("group: retry"), "groups", "group: is the alias of groups:");
+  assert.equal(fq.categoryOf("groups: people:"), "groups", "groups: wins over people:");
+  assert.equal(fq.categoryOf("people: type:file"), "file", "one kind filter names the category");
+});
+
 test("chooserReplace: the partial key at the caret becomes the chosen token, the rest kept", () => {
   assert.equal(fq.chooserReplace("poller in:", 11, "in", "here"), "poller in:here");
   assert.equal(fq.chooserReplace("poller in:her tail", 13, "in", "here"), "poller in:here tail");

@@ -4173,6 +4173,19 @@ test("S6: a comment's kind icon is the comments glyph; a missing kind has none",
   assert.equal(find.findIconSVG("nothing"), "");
 });
 
+test("P2: people: and groups: show the users and user-group glyphs, the users glyph shared with the app", () => {
+  const users = FA_ICONS.solid_users, group = FA_ICONS["solid_user-group"];
+  const people = find.findIconSVG("people");
+  assert.match(people, /data-icon="users"/);
+  assert.ok(people.includes(`viewBox="${users[0]}"`), "people viewBox");
+  assert.ok(people.includes(`d="${users[1]}"`), "people path is the app's own users glyph, verbatim");
+  const groups = find.findIconSVG("groups");
+  assert.match(groups, /data-icon="user-group"/);
+  assert.ok(groups.includes(`viewBox="${group[0]}"`), "groups viewBox");
+  assert.ok(groups.includes(`d="${group[1]}"`), "groups path is Font Awesome Free user-group, verbatim");
+  assert.ok(find.FA_USERS && find.FA_USERS.d === users[1], "the app's ICON_USERS reads the same exported glyph");
+});
+
 test("S6: a People row's target carries its copy identity, its address and, for a file, its attachment path and name", () => {
   const t = find.findTarget(peopleRow());
   assert.deepEqual(t.people, { server: PEOPLE_IDS.server, owner: PEOPLE_IDS.owner, chat: PEOPLE_IDS.chat,
