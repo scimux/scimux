@@ -5102,6 +5102,55 @@ test("Genie refusals show brief not-ready and busy status text", async () => {
   }
 });
 
+test("every Genie ask refusal names the Genie and keeps the question available for retry", async () => {
+  for (const [status, message, expected] of [
+    [409, JSON.stringify({ reason: "not_ready" }), "Ada is starting"],
+    [409, JSON.stringify({ reason: "busy" }), "Ada is still answering"],
+    [409, JSON.stringify({ reason: "trust_needed" }), "Ada needs workspace trust"],
+    [0, "network failure", "Could not ask Ada"],
+  ]) {
+    const h = createFeature({ extraDeps: { api: async path => {
+      if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+      if (path.endsWith("/ask")) { const err = new Error(message); err.status = status; throw err; }
+      if (path.includes("/answers?")) return { answers: [], busy: false, next: 0 };
+      return {};
+    } } });
+    h.feature.bind(); h.feature.open(); await settle();
+    await inputSearch(h, "Ada: count files");
+    h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+    await settle();
+    assert.match(h.roots.searchfeed.innerHTML, new RegExp(expected));
+    assert.equal(h.roots.searchinput.value, "count files", "a refusal leaves the question ready for retry");
+  }
+});
+
+test("a not-ready refusal re-warms with the named slider and does not retry the question", async () => {
+  const calls = [];
+  let releaseWarm;
+  const rewarm = new Promise(resolve => { releaseWarm = resolve; });
+  let warms = 0;
+  const h = createFeature({ extraDeps: { api: async path => {
+    calls.push(path);
+    if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+    if (path.endsWith("/warm")) return ++warms === 1 ? {} : rewarm;
+    if (path.endsWith("/ask")) { const err = new Error(JSON.stringify({ reason: "not_ready" })); err.status = 409; throw err; }
+    if (path.includes("/answers?")) return { answers: [], busy: false, next: 0 };
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle();
+  await inputSearch(h, "Ada: count files");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  await settle();
+  assert.equal(warms, 2, "not_ready requests a fresh warm attempt");
+  assert.match(h.roots.searchfeed.innerHTML, /class="genieprogress"/);
+  assert.match(h.roots.searchfeed.innerHTML, /Ada is starting/);
+  assert.equal(h.roots.searchinput.value, "count files");
+  assert.equal(calls.filter(path => path.endsWith("/ask")).length, 1, "re-warm never retries a question without Enter");
+  releaseWarm({}); await settle();
+  assert.equal(calls.filter(path => path.endsWith("/ask")).length, 1);
+  assert.equal(h.roots.searchinput.value, "count files");
+});
+
 test("the inline Deny button sends the offered reject key", async () => {
   const calls = [];
   const h = createFeature({ extraDeps: { api: async (path, opts = {}) => {

@@ -77,6 +77,12 @@ test("Genie answer feed places each submitted question above its answer", () => 
   assert.match(html, /class="geniequestion"[^>]*>Summarize files<\/div>[\s\S]*class="genieanswer/);
 });
 
+test("Genie re-warm shows the named starting status and progress slider", () => {
+  const html = genieFeedHTML({ name: "Ada", warming: true, status: "Ada is starting…" });
+  assert.match(html, /class="genieprogress"/);
+  assert.match(html, /role="status">Ada is starting…<\/div>/);
+});
+
 test("Genie command edge inputs cover unavailable and ambiguous configuration", () => {
   assert.equal(parseGenieCommand(null, null), null);
   assert.equal(parseGenieCommand("ask: check", [{ name: "Ada", default: true }, { name: "Ben", default: true }]), null);
