@@ -356,7 +356,7 @@ func TestContinueClaudeQuestionOnKeyBlockedByStructuredInteraction(t *testing.T)
 }
 
 func TestQuestionCardOtherRetireCallersClear(t *testing.T) {
-	t.Run("worker harness", func(t *testing.T) {
+	t.Run("worker harness continues", func(t *testing.T) {
 		f, a, n, perm := contClaude(t)
 		contPane(f, contFirstPart, contSecondPart)
 		ep := contMintQuestion(t, perm)
@@ -368,7 +368,9 @@ func TestQuestionCardOtherRetireCallersClear(t *testing.T) {
 		if err := h.DeliverPermission(context.Background(), prepared.Token); err != nil {
 			t.Fatal(err)
 		}
-		epochGone(t, perm)
+		// The plain native key continues the ask exactly like handleKey: Q2 is
+		// still shown, so the epoch is a successor, not a clear.
+		contEpochMap(t, perm)
 	})
 
 	t.Run("structured native bridge", func(t *testing.T) {

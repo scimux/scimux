@@ -205,3 +205,91 @@ func TestAXQuestion(t *testing.T) {
 		}
 	})
 }
+
+// Synthetic review step and lettered menu. Invented sizes and colours only.
+const axReviewPane = `Questions: Size (answered), Colour (answered)
+Review your answers
+> Which size should the sample box use?
+→ Small (Recommended)
+> Which colours may the sample box use?
+→ Red
+y. Submit answers
+n. Cancel
+Enter y/n:`
+
+func TestAXReview(t *testing.T) {
+	t.Run("review pane parses", func(t *testing.T) {
+		view, ok := AXReview(axReviewPane)
+		if !ok {
+			t.Fatal("AXReview rejected the review step")
+		}
+		want := "Review your answers\nWhich size should the sample box use? → Small (Recommended)\nWhich colours may the sample box use? → Red"
+		if view.Text != want {
+			t.Fatalf("Text = %q, want %q", view.Text, want)
+		}
+		if len(view.Headers) != 2 || view.Headers[0] != (AXQuestionHeader{"Size", true}) || view.Headers[1] != (AXQuestionHeader{"Colour", true}) {
+			t.Fatalf("Headers = %#v, want Size and Colour answered", view.Headers)
+		}
+		if len(view.Options) != 2 || view.Options[0].Key != "y" || view.Options[0].Label != "Submit answers" || view.Options[1].Key != "n" || view.Options[1].Label != "Cancel" {
+			t.Fatalf("Options = %#v, want y Submit answers and n Cancel", view.Options)
+		}
+	})
+	t.Run("ANSI stripped", func(t *testing.T) {
+		view, ok := AXReview("\x1b[1mReview your answers\x1b[0m\n> Which fruit?\n→ Fig\ny. Submit answers\nn. Cancel\nEnter y/n:")
+		if !ok || view.Text != "Review your answers\nWhich fruit? → Fig" {
+			t.Fatalf("AXReview = %#v, %v", view, ok)
+		}
+	})
+	t.Run("no Questions line", func(t *testing.T) {
+		view, ok := AXReview("Review your answers\n> Which fruit?\n→ Fig\ny. Submit answers\nn. Cancel\nEnter y/n:")
+		if !ok || len(view.Headers) != 0 {
+			t.Fatalf("headers = %#v, %v; want none", view.Headers, ok)
+		}
+	})
+	t.Run("numbered question is not a review", func(t *testing.T) {
+		if _, ok := AXReview(axTwoQuestions); ok {
+			t.Fatal("AXReview accepted a numbered question menu")
+		}
+	})
+	t.Run("no Enter prompt", func(t *testing.T) {
+		if _, ok := AXReview(strings.TrimSuffix(axReviewPane, "\nEnter y/n:")); ok {
+			t.Fatal("AXReview accepted a lettered menu without its Enter prompt")
+		}
+	})
+	t.Run("no answer lines", func(t *testing.T) {
+		if _, ok := AXReview("Review your answers\ny. Submit answers\nn. Cancel\nEnter y/n:"); ok {
+			t.Fatal("AXReview accepted a review with no question pairs")
+		}
+	})
+	t.Run("no heading", func(t *testing.T) {
+		if _, ok := AXReview(strings.Replace(axReviewPane, "Review your answers\n", "", 1)); ok {
+			t.Fatal("AXReview accepted a pair list without the review heading")
+		}
+	})
+}
+
+func TestLetteredOptions(t *testing.T) {
+	t.Run("review menu", func(t *testing.T) {
+		got, ok := LetteredOptions(axReviewPane)
+		want := []LetteredOption{{"y", "Submit answers"}, {"n", "Cancel"}}
+		if !ok || len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+			t.Fatalf("LetteredOptions = %#v, %v; want %#v", got, ok, want)
+		}
+	})
+	t.Run("trust style menu", func(t *testing.T) {
+		got, ok := LetteredOptions("y. Yes, I trust this folder\nn. No, exit\nEnter y/n:")
+		if !ok || len(got) != 2 || got[0].Label != "Yes, I trust this folder" || got[1].Label != "No, exit" {
+			t.Fatalf("LetteredOptions = %#v, %v", got, ok)
+		}
+	})
+	t.Run("prompt letters differ", func(t *testing.T) {
+		if _, ok := LetteredOptions("y. Yes\nn. No\nEnter y/c:"); ok {
+			t.Fatal("LetteredOptions accepted a prompt whose letters differ")
+		}
+	})
+	t.Run("numbered menu", func(t *testing.T) {
+		if _, ok := LetteredOptions(axTwoQuestions); ok {
+			t.Fatal("LetteredOptions accepted a numbered menu")
+		}
+	})
+}
