@@ -179,3 +179,40 @@ func TestPeopleSourcesAreReadableOnlyWhileTheSubscriptionIsLive(t *testing.T) {
 		t.Fatalf("source = %+v, want the chat's title, first-seen time and identity", got[0])
 	}
 }
+
+// A data directory that cannot be statted (a file where a directory should be)
+// has no readable subscription list: the reader keeps its last list, which is none.
+func TestASubscriptionListThatCannotBeStattedIsNotPurged(t *testing.T) {
+	notDir := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(notDir, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := subsReader(notDir)(); got != nil {
+		t.Fatalf("subscriptions under an unstattable directory = %v, want none", got)
+	}
+}
+
+// A comment whose body is not JSON admits no files.
+func TestAPeopleCommentThatIsNotJSONAdmitsNoFiles(t *testing.T) {
+	if _, ok := peopleFilesOf(team.MirrorRecord{Seq: 4, Body: json.RawMessage(`not json`)}); ok {
+		t.Fatal("a comment body that is not JSON was admitted")
+	}
+}
+
+// A damaged subscription list adds no People chat titles to the heads.
+func TestAPeopleHeadsAreNotAddedFromADamagedList(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, team.SubsFile), []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	heads := map[string]searchSource{"node:alpha": {title: "Alpha"}}
+	addPeopleHeads(heads, dir)
+	if len(heads) != 1 {
+		t.Fatalf("heads after a damaged list = %v, want the node heads only", heads)
+	}
+}
+
+// Without an answer there are no names to apply.
+func TestNoAnswerHasNoNamesToApply(t *testing.T) {
+	applyPeopleNames(nil, t.TempDir())
+}

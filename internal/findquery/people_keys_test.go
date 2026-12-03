@@ -18,6 +18,7 @@ func TestPeopleAndRoomKeysSetThePeopleScope(t *testing.T) {
 	}{
 		{"people: quarry", "people", "quarry", nil},
 		{"people:", "people", "", nil},
+		{"people:quarry", "people", "quarry", nil},
 		{"rooms: lantern", "rooms", "lantern", nil},
 		{"rooms: people: lantern", "rooms", "lantern", nil}, // rooms is the narrower scope
 		{"people: rooms:", "rooms", "", nil},

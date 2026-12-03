@@ -259,6 +259,22 @@ Claude lifecycle changes also require `docs/invariants/claude-hooks.md`.
   bookmark keeps its own text and the source-gone fallback). An Activities
   Archived chat is a live node and is indexed like any other; the flag is read
   from `ui.json` at each answer, not stored in the index.
+- **People text in the find index is derived, purged with its copy, and never
+  copied.** The snapshot (schema 3) also holds the People copies this seat has
+  fetched: visible text of shared-chat turns, comments (current text after an
+  edit), room comments, and attachment names of comments. Each copy's cursor
+  positions (offset, last sequence number, head and tail fingerprints), the
+  edit targets (author and whether the comment stores files) and the items are
+  saved with it. The copies under `team-copies/` are read only, and no team
+  writer, protocol or storage format changes. A copy whose subscription leaves
+  the list (a removed share, a left group, a room that leaves) drops out of
+  memory and of the snapshot in the same pass. An edit's old text is never kept
+  and leaves the snapshot at the next flush. An ended share keeps its text while
+  it stays listed. A restart resumes a copy only where its file still holds the
+  stored bytes (size, head and tail fingerprints) and the copy's facts are
+  unchanged; otherwise the copy is read from its start. Author names are never
+  stored: they are read from the seats' names at answer time. A file's
+  availability follows the seat's live read access to the copy.
 
 - **Reference media is immutable global storage.** A new bookmark containing
   managed raster-image markers first publishes content-addressed blobs and a

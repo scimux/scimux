@@ -91,6 +91,13 @@ type cursorMark struct {
 // errStale says a stored position no longer matches its copy file.
 var errStale = errors.New("findindex: a stored People position no longer matches its copy")
 
+// copyOpen and copyStat open a copy log and size it for its fingerprint. Tests
+// replace them to make the I/O fail, as the snapshot's steps are replaced.
+var (
+	copyOpen = os.Open
+	copyStat = func(f *os.File) (fs.FileInfo, error) { return f.Stat() }
+)
+
 // fingerprintAt fingerprints the copy log's bytes before off and reports the
 // file's size. A log that does not exist yet has size 0 and zero fingerprints.
 func fingerprintAt(dir string, id team.CopyID, log string, off int64) (head, tail uint64, size int64, err error) {
@@ -98,7 +105,7 @@ func fingerprintAt(dir string, id team.CopyID, log string, off int64) (head, tai
 	if err != nil {
 		return 0, 0, 0, err
 	}
-	f, err := os.Open(path)
+	f, err := copyOpen(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return 0, 0, 0, nil
 	}
@@ -106,7 +113,7 @@ func fingerprintAt(dir string, id team.CopyID, log string, off int64) (head, tai
 		return 0, 0, 0, err
 	}
 	defer f.Close()
-	fi, err := f.Stat()
+	fi, err := copyStat(f)
 	if err != nil {
 		return 0, 0, 0, err
 	}

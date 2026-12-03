@@ -431,6 +431,24 @@ new and additive; an old page ignores it and a new page falls back to `groups`
 when `find` is missing. Both are read only from the index's first page, so they
 agree with each other.
 
+People copies (G13b) are findable from the same answer. A `find` row from a
+People copy has `chat` `{"kind":"people","uid":"team:<server>/<owner>/<chat>/<generation>","title":…}`
+and a `people` object: `scope` (`shared`, `room` or `own`), the copy identity
+(`server`, `owner`, `chat`, `generation`), `author` (the writer's installation
+id), `author_name` (read from the seats' names at answer time; absent when
+unknown, never stored), `provenance` (`forwarded` or `agent`; absent for a
+person's own words) and `agent` (the agent's name for agent text). Its `address`
+is `{"log":"comments","seq":n}` for a comment or `{"log":"mirror","seq":n}` for a
+shared-chat turn. Kinds: `comment` (a seat's comment, its current text after an
+edit) and `file` (an attachment of a comment, `file` with `availability`
+`present` while the seat may read the copy and `missing` otherwise, `owner` the
+comment's address). The filter keys `people:` (human-written People messages,
+comments and files) and `rooms:` (room messages only; it wins over `people:`)
+narrow the answer; `type:` and `kind:` accept `comment`. An `origin` that is a
+People chat uid is the frozen origin: its rows form "This chat" and its copy is
+topped up like a log. Legacy `groups` leaves People rows out. An ended share's
+rows stay findable; a copy whose subscription left the list is not searched.
+
 ```json
 {
   "query": "widget",
