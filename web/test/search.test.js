@@ -4343,3 +4343,24 @@ test("F13: the feature asks its shell for the platform, so a file's preview off 
   await settle();
   assert.match(h.roots.searchpreview.innerHTML, /Download <kbd>Ctrl\+Enter<\/kbd>/);
 });
+
+/* ---------- G13c F12: Enter in a file's preview downloads it under the file's real name ---------- */
+test("F12: Enter in a local file's preview downloads it under its real name (one path with ⌘Enter from the list)", async () => {
+  const row = { kind: "file", id: "file|aaaa|0|4", field: "filename", time: "2026-11-01T08:05:00Z", title: "photo.png",
+    excerpt: { before: "", match: "photo.png", after: "" },
+    chat: { kind: "live", node: "poller-timeout", uid: "aaaaaaaaaaaaaaaa", title: "poller timeout", archived: false },
+    address: { segment: 0, record: 4 }, file: { asset_id: "9".repeat(16), availability: "present" }, bookmarked: false };
+  const h = routeFlow(row, { wide: true });
+  await typeQuery(h, "photo");
+  key(h, "ArrowDown");
+  key(h, "ArrowRight");
+  key(h, "Enter");
+  assert.equal(h.downloads.length, 1);
+  assert.equal(h.downloads[0].name, "photo.png", "the file's own name, not the server's generated name");
+  assert.equal(h.downloads[0].path, "/api/nodes/poller-timeout/assets/" + "9".repeat(16));
+  key(h, "ArrowLeft");
+  key(h, "ArrowDown");
+  key(h, "Enter", { metaKey: true });
+  assert.equal(h.downloads.length, 2, "⌘Enter from the list downloads the same way");
+  assert.equal(h.downloads[1].name, "photo.png");
+});
