@@ -202,6 +202,10 @@ func TestCopyFoldClassifiesMirrorRecords(t *testing.T) {
 		{"an omitted turn has no text", `{"v":1,"t":"assistant","time":"2026-11-14T09:34:00Z","omitted":"large","agent":"claude"}`, CopyEntry{}, false},
 		{"an unknown kind is skipped", `{"v":1,"t":"tool","text":"ls"}`, CopyEntry{}, false},
 		{"a future version is skipped", `{"v":2,"t":"user","text":"later"}`, CopyEntry{}, false},
+		{"a body that is not an object is skipped", `"user"`, CopyEntry{}, false},
+		{"a turn without a version is skipped", `{"t":"user","text":"no version"}`, CopyEntry{}, false},
+		{"a turn without a kind is skipped", `{"v":1,"text":"no kind"}`, CopyEntry{}, false},
+		{"an empty turn text is skipped", `{"v":1,"t":"user","text":""}`, CopyEntry{}, false},
 	}
 	f := NewCopyFold()
 	for i, tc := range cases {
@@ -287,4 +291,149 @@ func equalSeqs(a, b []uint64) bool {
 		}
 	}
 	return true
+}
+
+// Coverage fill for the cursor's refusal paths (G2-8: named in the ledger).
+func TestCopyCursorFindsItsGenerationAmongOtherListings(t *testing.T) {
+	dir := t.TempDir()
+	id := sampleCopyID()
+	other := []Subscription{
+		{Server: id.Server, Owner: id.Owner, Chat: strings.Repeat("e", 16), Generation: id.Generation},
+		{Server: id.Server, Owner: id.Owner, Chat: id.Chat, Generation: id.Generation},
+	}
+	if _, err := OpenCopyCursor(dir, id, MirrorLog, other); err != nil {
+		t.Fatalf("a listing with other chats first must still accept the copy: %v", err)
+	}
+}
+
+func TestCopyCursorRefusesAShrunkCopy(t *testing.T) {
+	dir := t.TempDir()
+	id := sampleCopyID()
+	if err := AppendCopy(dir, id, MirrorLog, []MirrorRecord{copyRec(1, `{"v":1,"t":"user","text":"one"}`)}); err != nil {
+		t.Fatal(err)
+	}
+	c, err := OpenCopyCursor(dir, id, MirrorLog, listedFor(id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := drainCursor(t, c); err != nil {
+		t.Fatal(err)
+	}
+	writeRawCopy(t, dir, id, MirrorLog, nil)
+	if _, err := c.Read(func(MirrorRecord) error { return nil }); !errors.Is(err, ErrCopyDamaged) {
+		t.Fatalf("Read() after the copy shrank = %v, want ErrCopyDamaged", err)
+	}
+}
+
+func TestCopyCursorReportsOpenStatAndReadFailures(t *testing.T) {
+	snapshotCopy(t)
+	dir := t.TempDir()
+	id := sampleCopyID()
+	if err := AppendCopy(dir, id, MirrorLog, []MirrorRecord{copyRec(1, `{"v":1,"t":"user","text":"one"}`)}); err != nil {
+		t.Fatal(err)
+	}
+	boom := errors.New("injected")
+	noRead := func(MirrorRecord) error { t.Fatal("no record may be delivered"); return nil }
+
+	c, err := OpenCopyCursor(dir, id, MirrorLog, listedFor(id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	copyOps.open = func(string, int, os.FileMode) (*os.File, error) { return nil, boom }
+	if _, err := c.Read(noRead); !errors.Is(err, boom) {
+		t.Fatalf("Read() with an open failure = %v, want the open error", err)
+	}
+
+	copyOps.open = func(name string, flag int, perm os.FileMode) (*os.File, error) {
+		f, err := os.OpenFile(name, flag, perm)
+		if err != nil {
+			return nil, err
+		}
+		_ = f.Close()
+		return f, nil
+	}
+	if _, err := c.Read(noRead); err == nil {
+		t.Fatal("Read() on a closed handle (stat failure) returned no error")
+	}
+
+	copyOps.open = os.OpenFile
+	copyOps.readAt = func(*os.File, []byte, int64) (int, error) { return 0, boom }
+	if _, err := c.Read(noRead); !errors.Is(err, boom) {
+		t.Fatalf("Read() with a read failure = %v, want the read error", err)
+	}
+}
+
+func TestCopyCursorAbsentCopyFromAnOpenFailureIsNotAnError(t *testing.T) {
+	snapshotCopy(t)
+	dir := t.TempDir()
+	id := sampleCopyID()
+	c, err := OpenCopyCursor(dir, id, MirrorLog, listedFor(id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	copyOps.open = func(string, int, os.FileMode) (*os.File, error) { return nil, os.ErrNotExist }
+	if torn, err := c.Read(func(MirrorRecord) error { return nil }); torn || err != nil {
+		t.Fatalf("Read() of an absent copy = (%v, %v), want (false, nil)", torn, err)
+	}
+}
+
+func TestCopyCursorStopsWhenTheCallbackRefuses(t *testing.T) {
+	dir := t.TempDir()
+	id := sampleCopyID()
+	if err := AppendCopy(dir, id, MirrorLog, []MirrorRecord{copyRec(1, `{"v":1,"t":"user","text":"one"}`), copyRec(2, `{"v":1,"t":"user","text":"two"}`)}); err != nil {
+		t.Fatal(err)
+	}
+	c, err := OpenCopyCursor(dir, id, MirrorLog, listedFor(id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop := errors.New("stop")
+	if _, err := c.Read(func(MirrorRecord) error { return stop }); !errors.Is(err, stop) {
+		t.Fatalf("Read() = %v, want the callback's error", err)
+	}
+	if offset, last := c.Position(); offset != 0 || last != 0 {
+		t.Fatalf("Position() after a refused record = (%d, %d), want (0, 0): the refused record is not consumed", offset, last)
+	}
+}
+
+func TestCopyFoldRefusesRecordsItCannotPlace(t *testing.T) {
+	ada := seatAda
+	f := NewCopyFold()
+	if _, ok := f.Feed("unknown", copyRec(1, `{"v":1}`)); ok {
+		t.Fatal("a record of an unknown log was classified")
+	}
+	refused := []struct {
+		name string
+		rec  MirrorRecord
+	}{
+		{"no sequence number", MirrorRecord{Seq: 0, Author: ada, Body: []byte(`{"v":1,"t":"comment","text":"x","anchor":0}`)}},
+		{"no author", MirrorRecord{Seq: 1, Author: "", Body: []byte(`{"v":1,"t":"comment","text":"x","anchor":0}`)}},
+		{"no kind", MirrorRecord{Seq: 1, Author: ada, Body: []byte(`{"v":1}`)}},
+		{"not an object", MirrorRecord{Seq: 1, Author: ada, Body: []byte(`"comment"`)}},
+		{"a comment without text or files", comment(1, ada, `{"v":1,"t":"comment","text":"","anchor":0}`)},
+		{"an edit without a target", MirrorRecord{Seq: 2, Key: "e/0000000000000002", Author: ada, Body: []byte(`{"v":1,"t":"edit","text":"x"}`)}},
+		{"an edit whose target is malformed", MirrorRecord{Seq: 2, Key: "e/0000000000000002", Author: ada, Body: []byte(`{"v":1,"t":"edit","target":"one","text":"x"}`)}},
+		{"an edit of a comment never seen", edit(3, ada, 9, "x")},
+	}
+	for _, tc := range refused {
+		if entry, ok := f.Feed(CommentsLog, tc.rec); ok {
+			t.Fatalf("%s: classified as %+v", tc.name, entry)
+		}
+	}
+}
+
+// Each identity field, mismatching on its own, skips the listing (ledger: copy_read.go listedCopy).
+func TestCopyCursorMatchesTheWholeIdentity(t *testing.T) {
+	id := sampleCopyID()
+	dir := t.TempDir()
+	mismatches := map[string]Subscription{
+		"other server": {Server: strings.Repeat("e", 32), Owner: id.Owner, Chat: id.Chat, Generation: id.Generation},
+		"other owner":  {Server: id.Server, Owner: strings.Repeat("e", 32), Chat: id.Chat, Generation: id.Generation},
+		"other chat":   {Server: id.Server, Owner: id.Owner, Chat: strings.Repeat("e", 16), Generation: id.Generation},
+	}
+	for name, sub := range mismatches {
+		if _, err := OpenCopyCursor(dir, id, MirrorLog, []Subscription{sub}); !errors.Is(err, ErrCopyNotListed) {
+			t.Fatalf("%s: OpenCopyCursor() = %v, want ErrCopyNotListed", name, err)
+		}
+	}
 }
