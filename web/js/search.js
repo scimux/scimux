@@ -29,7 +29,7 @@
  * document, activeElement, contains, esc, origin (the visit's chat), wide (the
  * layout), zone (the time zone), chats (chooser titles), onJump (a result's target),
  * download (a file's target), assetURL and resolveFile (a file route's URL through the asset
- * transport, DP-4), readURL (the text read of a file's URL), getComputedStyle (the ghost's type, DP-2).
+ * transport, DP-4), readURL (the read of a file's URL: blob: via the platform, DP-4b), getComputedStyle (the ghost's type, DP-2).
  *
  * Reuses: format.js esc; find-query.js (lexer, tokens, chooser, intervals,
  * corrections); find-nav.js (zones, selection, paging, the visit); asset-preview.js
@@ -800,9 +800,10 @@ export function createSearchFeature(deps){
     }, () => asked.delete(path));
     return "";
   }
-  /* a file's text is read from its resolved URL: native fetch in a remote shell (the transport's
-     blob URL must not travel over the channel), the shell's fetch otherwise */
-  const readURL = d.readURL || fetchFn;
+  /* a file's text is read from its resolved URL (DP-4b). A blob: URL is the transport's object URL in
+     a remote shell: the platform reads it, and it never travels over the channel. A route is read by
+     the shell's fetch, as before. */
+  const readURL = d.readURL || ((url, init) => (url.startsWith("blob:") ? globalThis.fetch(url, init) : fetchFn(url, init)));
 
   let searchReturnFocus = null;
   /* the selection of that element when Find opened, given back on close (G10F-F5) */
