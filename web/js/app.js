@@ -1215,6 +1215,8 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, document, win
     zone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
     origin: () => (sel && !sel.startsWith("team/") ? { uid: localLogIdentity.node === sel ? localLogIdentity.uid : "", node: sel } : null),
     wide: () => matchMedia("(min-width: 900px)").matches,
+    /* F13: the shortcut labels name ⌘ on Apple platforms and Ctrl elsewhere (the same test as the tooltip) */
+    isApple: () => isApplePlatform(),
     chats: () => nodes.map(n => ({ title: n.title || "", node: n.id, detail: n.agent || "" })),
     onJump: t => findJump(t),
     /* G9 (G8-4): a note or bookmark removed since the answer is said so, not opened */
@@ -1228,6 +1230,8 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, document, win
     copyText: s => copyText(s),
     startNewActivity: t => sheetsFeature.openNewActivity({ prompt: t }),
   }));
+  /* isApplePlatform is the platform test the shortcut labels and the Return tooltip share (F13). */
+  function isApplePlatform(){ return /Mac|iPhone|iPad|iPod/.test(navigator.platform || ""); }
   /* findFocusJump puts the keyboard where a keyboard jump leaves it (U-8, R2): the chat's
      composer at the end of its draft when it is editable, else the chat title; a note's matching
      section. The choice is search.js's jumpLanding; the body never takes the keyboard. A tap
@@ -1545,7 +1549,7 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, document, win
   function renderChatBack(){
     const btn = $("#chatback");
     if (!btn) return;
-    const st = chatBackState(returnCtx, { mac: /Mac|iPhone|iPad|iPod/.test(navigator.platform || "") });
+    const st = chatBackState(returnCtx, { mac: isApplePlatform() });
     btn.innerHTML = st.html;
     btn.setAttribute("aria-label", st.ariaLabel);
     if (st.title) btn.setAttribute("title", st.title);

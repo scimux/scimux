@@ -565,15 +565,21 @@ export function findPreviewHTML(row, opts = {}) {
     body = `<p class="findpreviewturn">${e(ex.before || "")}<mark>${e(ex.match || "")}</mark>${e(ex.after || "")}</p>` +
       `<button class="findprimary" type="button" data-action="jump">Open</button>`;
   }
-  return head + body + (row.kind === "chat" ? "" : rowActionsHTML());
+  return head + body + (row.kind === "chat" ? "" : rowActionsHTML(shortcutKeys(opts.apple ?? true)));
+}
+
+/* shortcutKeys names a shortcut's modifiers in the platform's words (F13): ⌘ ⌥ ⇧ on Apple
+   platforms, Ctrl Alt Shift elsewhere. The labels say what the key does, not the glyph. */
+export function shortcutKeys(apple) {
+  return apple ? { mod: "⌘", alt: "⌥", shift: "⇧" } : { mod: "Ctrl+", alt: "Alt+", shift: "Shift+" };
 }
 
 /* rowActionsHTML lists a message's, bookmark's or note's keyboard actions as buttons, each with
    its shortcut (U-13b), so the pane shows them to a pointer and touch user too. */
-function rowActionsHTML() {
+function rowActionsHTML(k) {
   return `<div class="findactions">` +
-    `<button type="button" data-action="copy">Copy text <kbd>⌥Enter</kbd></button>` +
-    `<button type="button" data-action="window">Preview <kbd>⇧Enter</kbd></button></div>`;
+    `<button type="button" data-action="copy">Copy text <kbd>${k.alt}Enter</kbd></button>` +
+    `<button type="button" data-action="window">Preview <kbd>${k.shift}Enter</kbd></button></div>`;
 }
 
 /* filePreviewHTML is a file's pane (F8): its filename and format as the heading, the chat
@@ -581,6 +587,7 @@ function rowActionsHTML() {
    its bounded text once read (opts.file); another type says it has no preview. Download is
    offered only when the bytes are present, and an unavailable file says so (assetInlineHTML). */
 function filePreviewHTML(row, opts, e) {
+  const k = shortcutKeys(opts.apple ?? true);
   const chat = row.chat || {};
   const f = row.file || null;
   const name = row.title || (row.excerpt && row.excerpt.match) || "";
@@ -597,8 +604,8 @@ function filePreviewHTML(row, opts, e) {
   else body = `<div class="findasset"><span class="findassetname">${e(name)}</span>` +
     `<span class="findstatus">No preview for this file type.</span></div>`;
   return head + `<div class="findpreviewfile">${body}</div>` +
-    (present ? `<button class="findprimary" type="button" data-action="download">Download <kbd>⌘Enter</kbd></button>` : "") +
-    `<div class="findactions"><button type="button" data-action="window">Preview <kbd>⇧Enter</kbd></button></div>`;
+    (present ? `<button class="findprimary" type="button" data-action="download">Download <kbd>${k.mod}Enter</kbd></button>` : "") +
+    `<div class="findactions"><button type="button" data-action="window">Preview <kbd>${k.shift}Enter</kbd></button></div>`;
 }
 
 /* assetPath is the asset route of a file row: the bytes of one version, from its chat. */
@@ -1266,10 +1273,16 @@ export function createSearchFeature(deps){
     if (el) el.innerHTML = findChooserHTML(fnav.chooser, { esc });
   }
 
+  /* appleKeys: the shell names the platform (F13); without it the Apple labels stand. */
+  function appleKeys(){ return typeof d.isApple === "function" ? !!d.isApple() : true; }
+
   /* loadPreview prepares the preview of the previewed row. A note or a bookmark first
      asks the shell whether it is still there (G9); a message or a bookmark then gets
      its turn window from GET /api/preview (G8 f). A new row supersedes the request in
      flight: its answer is ignored, whenever it arrives (E66). Nothing is stored (R-cache). */
+  /* appleKeys: the shell names the platform (F13); without it the Apple labels stand. */
+  function appleKeys(){ return typeof d.isApple === "function" ? !!d.isApple() : true; }
+
   function loadPreview(row){
     const t = findTarget(row);
     /* a bookmark's window is its source chat's, addressed by the source uid (as findJump) */
@@ -1351,7 +1364,7 @@ export function createSearchFeature(deps){
     if (row) loadPreview(row);
     loadFileText(row);
     el.innerHTML = row ? findPreviewHTML(row, { esc, win: pvKey === row.id ? pvWin : null, expanded: pvOpen,
-      file: ftKey === row.id ? ftState : null, assetHref }) : "";
+      file: ftKey === row.id ? ftState : null, assetHref, apple: appleKeys() }) : "";
     followAnchor(el, row);
     /* the zone holds the focus while Find is open (G10F5): the pane was hidden when the zone
        changed, so that focus did not land, and a re-render drops a focused row or pane control to
