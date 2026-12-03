@@ -33,12 +33,13 @@ func (c ChatRef) PeopleCopy() (team.CopyID, bool) {
 	return team.CopyID{Server: parts[0], Owner: parts[1], Chat: parts[2], Generation: parts[3]}, true
 }
 
-// peopleScope says what kind of People chat a copy is: a room (its owner is
-// its server), this seat's own share, or a shared chat received from a sharer.
+// peopleScope says what kind of People chat a copy is: a group (a server's group
+// chat), this seat's own share, or a shared chat received from a sharer. The
+// server's general channel and its direct chats are not groups.
 func peopleScope(src PeopleSource) string {
 	switch {
-	case team.KindOf(src.ID.Server, src.ID.Owner, src.ID.Chat) != "":
-		return "room"
+	case team.KindOf(src.ID.Server, src.ID.Owner, src.ID.Chat) == "group":
+		return "group"
 	case src.Access == "owner":
 		return "own"
 	}
@@ -47,10 +48,10 @@ func peopleScope(src PeopleSource) string {
 
 // peopleMember reports whether an item belongs to a People key. "people" names
 // the human-written People messages: comments, the sharer's typed turns and
-// files a seat attached, never forwarded or agent text. "rooms" names the room
+// files a seat attached, never forwarded or agent text. "group" names the group
 // messages only.
 func peopleMember(it Item, key string) bool {
-	if it.People == "" || (key == "rooms" && it.People != "room") {
+	if it.People == "" || (key == "group" && it.People != "group") {
 		return false
 	}
 	switch it.Kind {

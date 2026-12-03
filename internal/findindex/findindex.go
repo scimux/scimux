@@ -147,7 +147,7 @@ type Item struct {
 	// People rows and chats only. Provenance: "" a person's words, "forwarded"
 	// AI text the owner forwarded, "agent" agent output. Author is the writer's
 	// installation id (comments); Agent the agent's name (agent output). People
-	// is the chat's scope: "room", "shared" or "own".
+	// is the chat's scope: "group", "shared" or "own".
 	Provenance string
 	Author     string
 	Agent      string

@@ -18,8 +18,8 @@ var keyShortcuts = map[string]Kind{
 }
 
 // peopleKeys are the People scope keys. people: names human-written People
-// messages; rooms: names room messages only, the narrower scope.
-var peopleKeys = map[string]bool{"people": true, "rooms": true}
+// messages; group: names group messages only, the narrower scope.
+var peopleKeys = map[string]bool{"people": true, "group": true}
 
 // recognisedKeys are the only words that become tokens. Any other word with a
 // colon is literal text.
@@ -228,16 +228,16 @@ func (p *parser) apply(key string, v value) (Status, string) {
 		return p.applyScope(v)
 	case "from", "until":
 		return p.applyBound(key == "until", v)
-	case "people", "rooms":
+	case "people", "group":
 		return p.applyPeople(key, v)
 	}
 	return p.applyShortcut(key, v)
 }
 
-// applyPeople sets the People scope. rooms: wins over people:, since a room is
+// applyPeople sets the People scope. group: wins over people:, since a group is
 // a narrower scope than the People messages; the value text is free text.
 func (p *parser) applyPeople(key string, v value) (Status, string) {
-	if key == "rooms" || p.people == "" {
+	if key == "group" || p.people == "" {
 		p.people = key
 	}
 	if v.text != "" {

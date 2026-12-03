@@ -44,8 +44,8 @@ const has = (obj, k) => Object.prototype.hasOwnProperty.call(obj, k);
 /* Category keys: type:<kind>, files:... and the bare-word shortcuts. */
 const KEY_SHORTCUTS = { files: "file", chats: "chat", messages: "message", notes: "note", bookmarks: "bookmark" };
 const RECOGNISED = new Set(["type", "kind", "in", "from", "until"]);
-/* U-15: the People scope keys; rooms: wins over people:, and a value is free text. */
-const PEOPLE_KEYS = new Set(["people", "rooms"]);
+/* U-15: the People scope keys; group: wins over people:, and a value is free text. */
+const PEOPLE_KEYS = new Set(["people", "group"]);
 const TYPE_VALUES = {
   file: { kind: "file" }, files: { kind: "file" },
   chat: { kind: "chat" }, chats: { kind: "chat" },
@@ -261,9 +261,9 @@ function applyBound(st, isUntil, v) {
   return ["ok", ""];
 }
 
-/* applyPeople sets the People scope: rooms: wins over people:, and a value is free text. */
+/* applyPeople sets the People scope: group: wins over people:, and a value is free text. */
 function applyPeople(st, key, v) {
-  if (key === "rooms" || st.people === "") st.people = key;
+  if (key === "group" || st.people === "") st.people = key;
   if (v.text !== "") st.words.push(v.text);
   return ["ok", ""];
 }
@@ -506,7 +506,7 @@ export function correctionText(code) {
 /* The filter keys in the order their first letters are offered (U-10): where a prefix fits
    more than one key, the earlier one is the completion (f → files:, but fr → from:). */
 export const COMPLETION_KEYS = Object.freeze(["files:", "from:", "chats:", "messages:", "notes:",
-  "new:", "bookmarks:", "type:", "kind:", "in:", "until:", "people:", "rooms:"]);
+  "new:", "bookmarks:", "type:", "kind:", "in:", "until:", "people:", "group:"]);
 
 /* newCommand reads the `new:` command (U-11): the field begins with the key, and the rest is
    the first prompt of a new activity. It is browser-only: the server never sees it as a

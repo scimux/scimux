@@ -205,7 +205,7 @@ const KIND_LABEL = { chat: "Chat", message: "Message", note: "Note", bookmark: "
 /* kindLabelOf is a row's kind in the user's words. A People chat is a room or a People chat
    by its scope (U-15); every other kind has its KIND_LABEL. */
 function kindLabelOf(row) {
-  if (row.kind === "chat" && row.people) return row.people.scope === "room" ? "Room" : "People chat";
+  if (row.kind === "chat" && row.people) return row.people.scope === "group" ? "Group" : "People chat";
   return KIND_LABEL[row.kind] ?? "";
 }
 

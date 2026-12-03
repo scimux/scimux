@@ -110,7 +110,7 @@ type Env struct {
 type Query struct {
 	Terms       string
 	Kinds       []Kind
-	People      string // "" | "people" (human-written People messages) | "rooms" (room messages)
+	People      string // "" | "people" (human-written People messages) | "group" (group messages)
 	Formats     []Format
 	Scope       Scope
 	From        Bound
