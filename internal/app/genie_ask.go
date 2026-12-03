@@ -8,7 +8,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -141,15 +143,25 @@ func (a *app) genieEndTurn(id string) {
 // status and body. It is the chat send itself, not a second send path.
 func (a *app) genieSend(ctx context.Context, n *Node, text string) (int, []byte) {
 	payload, _ := json.Marshal(map[string]string{"text": text})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "/api/nodes/"+n.ID+"/send", bytes.NewReader(payload))
-	if err != nil {
-		return http.StatusInternalServerError, []byte(err.Error())
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.SetPathValue("id", n.ID)
+	req := genieRequest(ctx, http.MethodPost, "/api/nodes/"+n.ID+"/send", payload, n.ID)
 	out := newGenieCapture()
 	a.handleSend(out, req)
 	return out.status(), out.body.Bytes()
+}
+
+// genieRequest is an in-process request for an existing handler. Its path is
+// built from ids the server minted, so it is never parsed from user input and
+// building it cannot fail.
+func genieRequest(ctx context.Context, method, path string, body []byte, nodeID string) *http.Request {
+	req := &http.Request{
+		Method: method, URL: &url.URL{Path: path}, Header: http.Header{},
+		Body: io.NopCloser(bytes.NewReader(body)), ContentLength: int64(len(body)),
+	}
+	if len(body) > 0 {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	req.SetPathValue("id", nodeID)
+	return req.WithContext(ctx)
 }
 
 // genieCapture records a handler's response without a network connection.

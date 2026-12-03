@@ -5,7 +5,6 @@
 package app
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -64,12 +63,7 @@ func (a *app) genieTrustNeeded(n *Node) bool {
 // genieKey runs the existing key handler for the Genie's node with body.
 func (a *app) genieKey(ctx context.Context, n *Node, body map[string]string) (int, []byte) {
 	payload, _ := json.Marshal(body)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "/api/nodes/"+n.ID+"/key", bytes.NewReader(payload))
-	if err != nil {
-		return http.StatusInternalServerError, []byte(err.Error())
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.SetPathValue("id", n.ID)
+	req := genieRequest(ctx, http.MethodPost, "/api/nodes/"+n.ID+"/key", payload, n.ID)
 	out := newGenieCapture()
 	a.handleKey(out, req)
 	return out.status(), out.body.Bytes()
@@ -77,11 +71,7 @@ func (a *app) genieKey(ctx context.Context, n *Node, body map[string]string) (in
 
 // genieInterrupt runs the existing interrupt handler for the Genie's node.
 func (a *app) genieInterrupt(ctx context.Context, n *Node) (int, []byte) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "/api/nodes/"+n.ID+"/send/interrupt", nil)
-	if err != nil {
-		return http.StatusInternalServerError, []byte(err.Error())
-	}
-	req.SetPathValue("id", n.ID)
+	req := genieRequest(ctx, http.MethodPost, "/api/nodes/"+n.ID+"/send/interrupt", nil, n.ID)
 	out := newGenieCapture()
 	a.handleSendInterrupt(out, req)
 	return out.status(), out.body.Bytes()
