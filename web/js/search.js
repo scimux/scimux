@@ -994,7 +994,6 @@ export function createSearchFeature(deps){
   }
 
   function genieRows(mode = genieState){
-    if (!mode) return [];
     const rows = mode.answers.map((answer) => ({ kind: "answer", answer }));
     if (mode.pending_permission) rows.push({ kind: "permission", permission: mode.pending_permission });
     if (mode.trust_needed) rows.push({ kind: "trust" });
@@ -1003,7 +1002,7 @@ export function createSearchFeature(deps){
 
   function renderGenieFeed(){
     const feed = root("searchfeed");
-    if (!feed || !genieState) return;
+    if (!feed) return;
     const rows = genieRows();
     const priorZone = fnav.zone;
     fnav = nav.reRows(fnav, rows.map(() => "message")).state;
@@ -1055,7 +1054,7 @@ export function createSearchFeature(deps){
 
   async function sendGenieQuestion(){
     const mode = genieState;
-    if (!mode || mode.busy || !String(mode.question || "").trim()) return;
+    if (mode.busy || !String(mode.question || "").trim()) return;
     mode.busy = true;
     mode.status = "";
     renderAll();
@@ -1086,17 +1085,17 @@ export function createSearchFeature(deps){
   async function endGenieSession(mode){
     ++geniePollSeq;
     if (geniePollTimer) { clearTimeoutFn(geniePollTimer); geniePollTimer = null; }
-    try {
-      if (mode.warmPromise) await mode.warmPromise;
-      if (mode.askPromise) await mode.askPromise.catch(() => {});
-      if (mode.busy) await genieAPI(`/api/genies/${encodeURIComponent(mode.name)}/stop`, { method: "POST" });
-      await genieAPI(`/api/genies/${encodeURIComponent(mode.name)}/reset`, { method: "POST" });
-    } catch {}
+    if (mode.warmPromise) await mode.warmPromise.catch(() => {});
+    if (mode.askPromise) await mode.askPromise.catch(() => {});
+    if (mode.busy) {
+      try { await genieAPI(`/api/genies/${encodeURIComponent(mode.name)}/stop`, { method: "POST" }); } catch {}
+    }
+    try { await genieAPI(`/api/genies/${encodeURIComponent(mode.name)}/reset`, { method: "POST" }); } catch {}
   }
 
   async function stopGenieAndClose(){
     const mode = genieState;
-    if (!mode || mode.stopping) return;
+    if (mode.stopping) return;
     mode.stopping = true;
     ++geniePollSeq;
     if (geniePollTimer) { clearTimeoutFn(geniePollTimer); geniePollTimer = null; }
@@ -1121,7 +1120,7 @@ export function createSearchFeature(deps){
   }
 
   function copyGenieAnswer(){
-    if (!genieState || typeof d.copyText !== "function") return;
+    if (typeof d.copyText !== "function") return;
     const rows = genieRows();
     const selected = fnav.zone === nav.ZONE_LIST ? rows[fnav.selected] : null;
     const answer = selected?.kind === "answer" ? selected.answer : [...genieState.answers].at(-1);
@@ -1136,7 +1135,7 @@ export function createSearchFeature(deps){
   async function decideGeniePermission(allow){
     const mode = genieState;
     const permission = mode?.pending_permission;
-    if (!mode || !permission || !mode.genie?.node_id) return;
+    if (!permission || !mode.genie?.node_id) return;
     const options = Array.isArray(permission.options) ? permission.options : [];
     const wanted = allow ? ["allow", "allow_always"] : ["reject", "reject_always"];
     const option = options.find((item) => wanted.includes(item.kind));
@@ -1156,7 +1155,7 @@ export function createSearchFeature(deps){
 
   async function trustGenie(){
     const mode = genieState;
-    if (!mode) return;
+    if (!mode.trust_needed) return;
     try {
       await genieAPI(`/api/genies/${encodeURIComponent(mode.name)}/trust`, { method: "POST" });
       mode.trust_needed = false;
