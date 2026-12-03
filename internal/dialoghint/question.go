@@ -138,14 +138,52 @@ type LetteredOption struct {
 // closes, when the prompt's letters equal the menu's letters. It is
 // description-only: pane text never creates attention.
 func LetteredOptions(pane string) ([]LetteredOption, bool) {
-	return nil, false
+	opts, _, _, ok := anchoredLetteredRun(strings.Split(stripANSI(pane), "\n"))
+	return opts, ok
 }
 
-// AXReview parses Claude's review step after several questions are answered:
-// an optional "Questions:" line, "Review your answers", then one "> question"
-// line followed by one "→ answer" line per pair, closed by a lettered y/n
-// menu. Text is "Review your answers" followed by one "question → answer"
-// line per pair, joined with newlines. Options are the lettered menu.
+// AXReview parses Claude's review step after several questions are answered.
+// The block is an optional "Questions:" line, "Review your answers", then one
+// "> question" line followed by one "→ answer" line per pair, and the lettered
+// menu that anchoredLetteredRun accepts directly below the last pair. Text is
+// "Review your answers" followed by one "question → answer" line per pair,
+// joined with newlines. Options are the lettered menu with empty descriptions.
+// Pane text only describes; it never creates attention.
 func AXReview(pane string) (AXQuestionView, bool) {
-	return AXQuestionView{}, false
+	lines := strings.Split(stripANSI(pane), "\n")
+	menu, first, _, ok := anchoredLetteredRun(lines)
+	if !ok {
+		return AXQuestionView{}, false
+	}
+	pairs := []string{}
+	i := first - 1
+	for i >= 1 {
+		answer, isAnswer := strings.CutPrefix(strings.TrimSpace(lines[i]), "→ ")
+		if !isAnswer {
+			break
+		}
+		question, isQuestion := strings.CutPrefix(strings.TrimSpace(lines[i-1]), "> ")
+		if !isQuestion {
+			return AXQuestionView{}, false
+		}
+		pairs = append([]string{strings.TrimSpace(question) + " → " + strings.TrimSpace(answer)}, pairs...)
+		i -= 2
+	}
+	if len(pairs) == 0 || i < 0 || strings.TrimSpace(lines[i]) != "Review your answers" {
+		return AXQuestionView{}, false
+	}
+	headers := []AXQuestionHeader{}
+	if i >= 1 {
+		if trim := strings.TrimSpace(lines[i-1]); strings.HasPrefix(trim, "Questions:") {
+			headers = axHeaders(trim)
+		}
+	}
+	view := AXQuestionView{
+		Headers: headers,
+		Text:    "Review your answers\n" + strings.Join(pairs, "\n"),
+	}
+	for _, opt := range menu {
+		view.Options = append(view.Options, AXQuestionOption{Key: opt.Key, Label: opt.Label})
+	}
+	return view, true
 }

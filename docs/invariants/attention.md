@@ -55,8 +55,11 @@ node never raises inspect from quietness, AX, owing or transcript faults.
   `perm_question` is a dialoghint description of the current AX question
   layout, never an attention source. A continued AskUserQuestion epoch is an
   attention source only while its asked notice stands and the pane
-  corroborates (a validated numbered menu, or the cancel anchor without the
-  working footer). Pane text only corroborates; it never creates that epoch.
+  corroborates (a validated numbered menu, a lettered y/n menu closed by its
+  Enter prompt, or the cancel anchor without the working footer). Pane text
+  only corroborates; it never creates that epoch. Continuation applies to the
+  plain native key paths only: `handleKey` and the worker's `DeliverPermission`
+  without a standing question. The structured native bridge keeps the clear.
   Manual handoff, recorded structured answers, and sent or uncertain native
   keys stay visible and in attention; sent or uncertain keys are never
   replayed, including after a new notification epoch. It does not change mechanical

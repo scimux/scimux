@@ -343,10 +343,13 @@ func (a *app) clearClaudeAttention(n *Node) {
 
 // claudeContinuedDialogCorroborated reports whether visible pane text
 // corroborates a continued AskUserQuestion dialog. A validated numbered menu
-// corroborates it, as does the cancel anchor when the working footer is
-// absent. Pane text only corroborates. It never creates attention.
+// or a lettered y/n menu closed by its Enter prompt corroborates it, as does
+// the cancel anchor when the working footer is absent. Pane text only corroborates. It never creates attention.
 func claudeContinuedDialogCorroborated(visible string) bool {
 	if _, ok := dialoghint.NumberedOptions(visible); ok {
+		return true
+	}
+	if _, ok := dialoghint.LetteredOptions(visible); ok {
 		return true
 	}
 	return dialoghint.HasCancelAnchor(visible) && !dialoghint.HasInterruptAnchor(visible)
@@ -368,9 +371,10 @@ func (a *app) claudeContinuedDialogVisible(n *Node) bool {
 
 // continueClaudeQuestionOnKey replaces the current AskUserQuestion epoch
 // with a successor when the ask still stands and no structured interaction
-// or standing question owns the session. Only handleKey calls it. An id or
-// write error returns false so the caller clears the epoch. Other retire
-// callers keep today's clear.
+// or standing question owns the session. handleKey and the worker's plain
+// native key (DeliverPermission without a standing question) call it. The
+// structured bridge keeps today's clear. An id or write error returns false
+// so the caller clears the epoch.
 func (a *app) continueClaudeQuestionOnKey(n *Node, epoch string) bool {
 	if n == nil || epoch == "" {
 		return false
@@ -562,7 +566,7 @@ func (a *app) claudeDialogSurface(n *Node, dlg claudeVisibleDialog) ([]PermOptio
 	}
 	items, ok := dialoghint.NumberedOptions(vis)
 	if !ok {
-		return nil, nil
+		return claudeLetteredSurface(vis, dlg)
 	}
 	out := make([]PermOption, 0, len(items))
 	for _, it := range items {
@@ -581,6 +585,30 @@ func (a *app) claudeDialogSurface(n *Node, dlg claudeVisibleDialog) ([]PermOptio
 		if view, parsed := dialoghint.AXQuestion(vis); parsed {
 			question = &view
 		}
+	}
+	return out, question
+}
+
+// claudeLetteredSurface reads the review step of a question epoch: the lettered
+// y/n menu that its Enter prompt closes, with each option's own label. It is
+// used only when no numbered menu validates. A permission dialog never gets
+// lettered options here. The question is the AXReview view when the pane is a
+// review step, else nil. Pane text only describes the dialog.
+func claudeLetteredSurface(vis string, dlg claudeVisibleDialog) ([]PermOption, *dialoghint.AXQuestionView) {
+	if !dlg.Question {
+		return nil, nil
+	}
+	lettered, ok := dialoghint.LetteredOptions(vis)
+	if !ok {
+		return nil, nil
+	}
+	out := make([]PermOption, 0, len(lettered))
+	for _, opt := range lettered {
+		out = append(out, PermOption{Key: opt.Key, Name: opt.Label})
+	}
+	var question *dialoghint.AXQuestionView
+	if view, parsed := dialoghint.AXReview(vis); parsed {
+		question = &view
 	}
 	return out, question
 }

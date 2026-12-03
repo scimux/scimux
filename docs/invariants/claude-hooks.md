@@ -386,13 +386,20 @@ structurally proven.
   invent one. The UI action is bound to a server-minted visible-dialog epoch
   (`perm_dialog_id`); a `/key` body carrying `dialog_id` is fail-closed
   (missing, retired or mismatched → 409, never typed into Claude's prompt).
-  A key answer through `handleKey` to an `AskUserQuestion` epoch whose asked
-  notice still stands, and that no structured interaction or standing
-  question owns, replaces the epoch with a successor (`continued: true`,
-  fresh id, same session, title, and tool) instead of clearing it. An id or
-  write error falls back to the clear. The other retire callers keep the
-  clear. The continued epoch is shown only while the pane corroborates, and
-  a later Notification or the retirement of the asked notice replaces it.
+  A key answer through `handleKey`, or a plain native key through the
+  worker's `DeliverPermission` (no standing question), to an `AskUserQuestion`
+  epoch whose asked notice still stands, and that no structured interaction or
+  standing question owns, replaces the epoch with a successor (`continued:
+  true`, fresh id, same session, title, and tool) instead of clearing it. An id
+  or write error falls back to the clear. The structured native bridge
+  (`DeliverPermission` with a standing question) keeps the clear, as does every
+  other retire caller. The continued epoch is shown only while the pane
+  corroborates (a validated numbered menu, a lettered y/n menu closed by its
+  Enter prompt, or the cancel anchor without the working footer), and a later
+  Notification or the retirement of the asked notice replaces it. On a
+  multi-question ask, the review step ("Review your answers", one `question →
+  answer` pair per question, then the lettered y/n menu) is a question with
+  options `y` and `n`; `perm_question` describes it and never adds a key.
   Notifications are fenced by the accepted-turn nonce so a closed turn's
   notice cannot mint an epoch for the next one.
 - Keys and labels come only from a structurally validated current AX menu or

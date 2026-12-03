@@ -66,7 +66,7 @@ var (
 	// letteredOptionLine: "y. Yes, I trust this folder" — a single-letter menu
 	// key, the shape Claude Code uses for confirm/deny dialogs that predate the
 	// session (workspace trust) and therefore have no transcript behind them.
-	letteredOptionLine = regexp.MustCompile(`(?i)^\s*[❯›>]?\s*([a-z])\.\s+\S`)
+	letteredOptionLine = regexp.MustCompile(`(?i)^\s*[❯›>]?\s*([a-z])\.\s+(\S.*)$`)
 
 	// enterPromptLine: the terminal input prompt that closes such a dialog,
 	// e.g. "Enter y/n:". Anchoring here rather than on the cancel-chrome phrase
@@ -208,28 +208,37 @@ func anchoredNumberedRun(lines []string) (opts []NumberedOption, start, cancel i
 // letteredOptionsDialog is the structural fallback for Claude Code confirm/
 // deny menus whose options are lettered (y. / n.) rather than numbered —
 // notably the workspace-trust dialog that appears before any transcript
-// exists. A run of ≥2 consecutive lettered option lines with distinct
-// letters (same optionGapLines tolerance as the numbered scanner) plus an
-// enterPromptLine within escAnchorLines of the last option whose letter set
-// equals the options' letter set. The Enter prompt, not "esc to cancel", is
-// the anchor: a lettered run is a weaker shape than a numbered one, and the
-// cancel phrase occurs in ordinary agent prose.
+// exists. It is true exactly when anchoredLetteredRun finds a menu.
 func letteredOptionsDialog(s string) bool {
-	lines := strings.Split(s, "\n")
+	_, _, _, ok := anchoredLetteredRun(strings.Split(s, "\n"))
+	return ok
+}
+
+// anchoredLetteredRun is the lettered menu letteredOptionsDialog accepts: a
+// run of ≥2 consecutive lettered option lines with distinct letters (same
+// optionGapLines tolerance as the numbered scanner), closed by an enterPrompt
+// line within escAnchorLines of the last option whose letter set equals the
+// options' letter set. The Enter prompt, not "esc to cancel", is the anchor: a
+// lettered run is a weaker shape than a numbered one, and the cancel phrase
+// occurs in ordinary agent prose. first and last are the run's first and last
+// option lines.
+func anchoredLetteredRun(lines []string) (opts []LetteredOption, first, last int, ok bool) {
 	for i := 0; i < len(lines); i++ {
-		letter, ok := optionLetter(lines[i])
-		if !ok {
+		key, label, isOpt := optionLetterAndLabel(lines[i])
+		if !isOpt {
 			continue
 		}
-		seen := map[string]bool{letter: true}
+		opts = []LetteredOption{{Key: key, Label: label}}
+		seen := map[string]bool{key: true}
 		lastOpt := i
 		j := i + 1
 		for j < len(lines) && j-lastOpt <= optionGapLines {
-			if m, ok := optionLetter(lines[j]); ok {
+			if m, lab, isOpt := optionLetterAndLabel(lines[j]); isOpt {
 				if seen[m] {
 					break
 				}
 				seen[m] = true
+				opts = append(opts, LetteredOption{Key: m, Label: lab})
 				lastOpt = j
 				j++
 				continue
@@ -241,19 +250,20 @@ func letteredOptionsDialog(s string) bool {
 		}
 		for k := lastOpt + 1; k < len(lines) && k-lastOpt <= escAnchorLines; k++ {
 			if prompt, ok := enterPromptLetters(lines[k]); ok && sameLetterSet(seen, prompt) {
-				return true
+				return opts, i, lastOpt, true
 			}
 		}
 	}
-	return false
+	return nil, 0, 0, false
 }
 
-func optionLetter(line string) (string, bool) {
+// optionLetterAndLabel reads one lettered option line. The key is lowercased.
+func optionLetterAndLabel(line string) (string, string, bool) {
 	m := letteredOptionLine.FindStringSubmatch(line)
 	if m == nil {
-		return "", false
+		return "", "", false
 	}
-	return strings.ToLower(m[1]), true
+	return strings.ToLower(m[1]), strings.TrimSpace(m[2]), true
 }
 
 func enterPromptLetters(line string) (map[string]bool, bool) {

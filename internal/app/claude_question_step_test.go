@@ -77,7 +77,12 @@ func TestQuestionReviewStepContinues(t *testing.T) {
 	if got := contOptionNames(t, body); !contNamesEqual(got, []string{"Submit answers", "Cancel"}) {
 		t.Fatalf("perm_options names = %v", got)
 	}
+	// The fake returns captureAfterEnter for every capture once Enter was sent,
+	// so the y step clears that state and gets a fresh enter signal first.
 	contPane(f, reviewPane, contWorking)
+	f.mu.Lock()
+	f.enterSent, f.enterCh = false, nil
+	f.mu.Unlock()
 	if rec := httptestPostKey(t, a, n.ID, "y", dialog); rec.Code != 200 {
 		t.Fatalf("key y on the review: %d %s", rec.Code, rec.Body.String())
 	}

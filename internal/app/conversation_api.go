@@ -1039,6 +1039,9 @@ func (a *app) claudeWorkerChatInto(resp map[string]any, n *Node, state sessionwo
 		if pending.Reason != "" {
 			resp["perm_reason"] = pending.Reason
 		}
+		if pending.Question != nil {
+			resp["perm_question"] = pending.Question
+		}
 	}
 	if state.ClaudeInteraction != nil {
 		resp["claude_interaction"] = *state.ClaudeInteraction
