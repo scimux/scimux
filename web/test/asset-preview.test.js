@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createAssetPreview, bindAssetPreviewLinks, assetInlineHTML } from "../js/asset-preview.js";
+import { createAssetPreview, bindAssetPreviewLinks, assetInlineHTML, resolveAsset, downloadAsset } from "../js/asset-preview.js";
 
 function target(){
   const listeners = new Map();
@@ -193,4 +193,30 @@ test("DP-4 an image whose bytes are not on the page yet shows a loading placehol
   assert.doesNotMatch(html, /<img/, "no image without a source");
   assert.match(html, /findthumbpending/);
   assert.match(html, /aria-label="photo\.png"/);
+});
+
+test("DP-4 resolveAsset gives the transport's URL for a route: '' while its bytes are not there, the route itself without a transport", async () => {
+  const seen = [];
+  const route = "/api/nodes/a/assets/b";
+  assert.equal(await resolveAsset(route, { retryAsset: async (p) => { seen.push(p); return "blob:b"; }, assetURL: () => "" }), "blob:b");
+  assert.equal(await resolveAsset(route, { retryAsset: async () => undefined }), "", "no bytes yet is an empty URL");
+  assert.equal(await resolveAsset(route, { assetURL: (p) => "u:" + p }), "u:" + route, "a shell with only assetURL uses it");
+  assert.equal(await resolveAsset(route, {}), route, "a shell with no transport reads the route");
+  assert.equal(await resolveAsset("/x", { assetURL: () => undefined }), "", "an absent URL is empty");
+  assert.deepEqual(seen, [route]);
+});
+
+test("DP-4 downloadAsset saves a file under its real name from the transport's URL, and starts nothing without bytes", async () => {
+  const clicks = [];
+  const doc = {
+    body: { appendChild(link){ link.attached = true; } },
+    createElement(){
+      return { click(){ clicks.push({ href: this.href, download: this.download, attached: this.attached }); }, remove(){ this.removed = true; } };
+    },
+  };
+  const url = await downloadAsset(doc, async (p) => (p.endsWith("/plan") ? "blob:plan" : ""), "/api/nodes/a/assets/plan", "release-plan.md");
+  assert.equal(url, "blob:plan");
+  assert.deepEqual(clicks, [{ href: "blob:plan", download: "release-plan.md", attached: true }]);
+  assert.equal(await downloadAsset(doc, async () => "", "/api/nodes/a/assets/gone", "gone.md"), "");
+  assert.equal(clicks.length, 1, "no bytes, no download");
 });

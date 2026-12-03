@@ -117,7 +117,7 @@ import {
   updateCopilotInspectControl, clearCopilotInspectChoice, placeCopilotRow,
 } from "./harness.js";
 import { createMenuReleaseView } from "./burger-menu.js";
-import { createAssetPreview, bindAssetPreviewLinks, assetDownload } from "./asset-preview.js";
+import { createAssetPreview, bindAssetPreviewLinks, resolveAsset, downloadAsset } from "./asset-preview.js";
 import { createSearchFeature, buildPendingJump, bookmarkGoneMessage, noteGoneMessage, jumpLanding, FA_USERS } from "./search.js";
 import {
   makeReturnContext, returnAfterSelection, chatBackState, returnPillState,
@@ -1176,6 +1176,8 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, document, win
   function renderWsInbox(){ notesFeature.renderInbox(); }
   function startPlacement(nt){ notesFeature.startPlacement(nt); }
 
+  /* Find's files (previews, thumbnails, downloads) go through the asset transport chat attachments use (DP-4). */
+  const findResolve = (path) => resolveAsset(path, { assetURL, retryAsset });
   /* Search overlay — Packet 7G; owns #search* roots, shortcuts, recents, feed. */
   searchFeature = own(createSearchFeature({
     roots: {
@@ -1225,6 +1227,7 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, document, win
     onOwnerTurn: o => findOwnerTurn(o),
     assetURL: p => assetURL(p),
     getComputedStyle: el => window.getComputedStyle(el),
+    resolveFile: findResolve,
     focusJump: (plan, t) => findFocusJump(plan, t),
     /* U-13b: copy a row's text through the app's clipboard path; U-11: the `new:` command opens
        the existing New Activity dialog with the text as its first message (nothing starts there) */
@@ -1292,9 +1295,9 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, document, win
     if (t.kind === "note") return api("/api/notes/" + encodeURIComponent(t.noteId)).then(() => "", err => noteGoneMessage(err && err.status));
     return Promise.resolve(bookmarkGoneMessage(t, getUI().bookmarks));
   }
-  /* findDownload saves a present file's bytes as a link, through the route the row names (its chat's asset, or a People attachment) under the file's real name. */
+  /* findDownload saves a present file under its real name, from the URL the transport gives its route (DP-4). */
   function findDownload(t){
-    assetDownload(document, assetURL(t.path), t.name || "");
+    downloadAsset(document, findResolve, t.path, t.name || "");
   }
   function searchOpen(){ return searchFeature.isOpen(); }
   function openSearch(opts){ searchFeature.open(opts); }

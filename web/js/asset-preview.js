@@ -190,9 +190,28 @@ export function assetInlineHTML({ name = "", src = "", availability = "" } = {})
       `<span class="findstatus">The file is not available.</span></div>`;
   }
   if (isImageName(name)) {
+    /* the bytes are not on the page yet: a placeholder, never an image without a source (DP-4) */
+    if (!src) return `<span class="findthumb findthumbpending" role="img" aria-label="${label}"></span>`;
     return `<img class="findthumb" src="${esc(src)}" alt="${label}" loading="lazy">`;
   }
   return `<div class="findasset"><span class="findassetname">${label}</span></div>`;
+}
+
+/* resolveAsset is the URL a file route is read from, through the shell's asset transport (DP-4),
+   the adapter chat attachments use: retryAsset loads the bytes over the channel when the page does
+   not have them yet ('' when it cannot). A shell with no transport reads the route as it is. */
+export function resolveAsset(path, { assetURL = (p) => p, retryAsset } = {}) {
+  if (typeof retryAsset === "function") return Promise.resolve(retryAsset(path)).then((url) => url || "");
+  return Promise.resolve(assetURL(path) || "");
+}
+
+/* downloadAsset saves one file under its real name. The link's address is what resolveAsset gave:
+   the transport's URL in a remote shell (DP-4), and nothing starts while it has no bytes. */
+export function downloadAsset(doc, resolve, path, name) {
+  return Promise.resolve(resolve(path)).then((url) => {
+    if (url) assetDownload(doc, url, name);
+    return url;
+  });
 }
 
 /* setAssetLink points an anchor at an asset URL the transport seam has resolved,

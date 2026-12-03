@@ -432,8 +432,10 @@ export function findRowHTML(row, opts = {}) {
   if (kind !== "chat" && chat.title) meta.push(`<span class="findchat">${e(chat.title)}</span>`);
   if (row.section) meta.push(`<span class="findsection">${e(row.section)}</span>`);
   if (row.time) meta.push(`<time class="findwhen" datetime="${e(row.time)}" title="${e(row.time)}">${e(fmtWhen(row.time))}</time>`);
+  /* the thumbnail's source is the transport's URL for the file's route (DP-4); the route itself
+     when the shell gives no source */
   const thumb = opts.compact && f && isImageName(title)
-    ? assetInlineHTML({ name: title, src: `/api/nodes/${chat.node || ""}/assets/${f.asset_id}`, availability: f.availability })
+    ? assetInlineHTML({ name: title, src: opts.source ? opts.source(assetPath(row)) : assetPath(row), availability: f.availability })
     : "";
   const dl = kind === "file" && f && f.availability === "present"
     ? `<button class="findrowdl" type="button" data-download="${i}" aria-label="Download ${e(title)}">Download</button>`
@@ -454,7 +456,7 @@ function rowsHTML(rows, ctx) {
   for (const r of rows) {
     const i = ctx.n++;
     out += findRowHTML(r, { esc: ctx.esc, index: i, compact: ctx.compact, selected: i === ctx.selected,
-      previewed: i === ctx.previewed });
+      previewed: i === ctx.previewed, source: ctx.source });
   }
   return out;
 }
@@ -473,7 +475,7 @@ function boundHTML(b, e){
 export function findSectionsHTML(model, opts = {}) {
   const e = opts.esc || escDefault;
   const m = model;
-  const ctx = { esc: e, n: 0, compact: !!opts.compact, selected: opts.selected ?? -1,
+  const ctx = { esc: e, n: 0, compact: !!opts.compact, source: opts.source, selected: opts.selected ?? -1,
     previewed: opts.previewed ?? -1 };
   const corrections = [...m.corrections, ...(opts.localCorrections || [])];
   let out = (opts.bound && m.status === "ok" ? boundHTML(opts.bound, e) : "") + statusHTML(m, e);
@@ -783,6 +785,23 @@ export function createSearchFeature(deps){
   /* assetHref is an asset route through the shell's transport seam (FR-42); the bare path when
      the shell gives none. */
   const assetHref = (path) => (typeof d.assetURL === "function" ? d.assetURL(path) : path);
+  /* sourceOf is the URL a file route is read from (DP-4): the transport's URL once the bytes are on the
+     page. Until then the transport is asked once for them, and Find draws again when they arrive; a
+     failed ask is asked again at the next draw. */
+  const asked = new Set();
+  function sourceOf(path){
+    const now = assetHref(path);
+    if (now || typeof d.resolveFile !== "function" || asked.has(path)) return now;
+    asked.add(path);
+    Promise.resolve(d.resolveFile(path)).then((url) => {
+      asked.delete(path);
+      if (url && isOpen()) renderAll();
+    }, () => asked.delete(path));
+    return "";
+  }
+  /* a file's text is read from its resolved URL: native fetch in a remote shell (the transport's
+     blob URL must not travel over the channel), the shell's fetch otherwise */
+  const readURL = d.readURL || fetchFn;
 
   let searchReturnFocus = null;
   /* the selection of that element when Find opened, given back on close (G10F-F5) */
@@ -1360,6 +1379,10 @@ export function createSearchFeature(deps){
       isTextName(row.title || "");
     const key = want ? row.id : "";
     if (key === ftKey) return;
+    /* the bytes come through the asset transport (DP-4): until its URL is there, sourceOf asks for
+       them and Find draws again, so this read starts then */
+    const url = want ? sourceOf(assetPath(row)) : "";
+    if (want && !url) return;
     ftKey = key;
     ftState = null;
     if (ftAbort){ ftAbort.abort(); ftAbort = null; }
@@ -1372,7 +1395,7 @@ export function createSearchFeature(deps){
       ftAbort = null;
       renderPreview();
     };
-    fetchFn(assetHref(assetPath(row)), { signal: ctl.signal, headers: { Range: "bytes=0-" + (FILE_PREVIEW_BYTES - 1) } }).then(async (r) => {
+    readURL(url, { signal: ctl.signal, headers: { Range: "bytes=0-" + (FILE_PREVIEW_BYTES - 1) } }).then(async (r) => {
       if (!r.ok) return finish({ status: "failed" });
       return finish(textPreviewState(await r.text()));
     }).catch(() => finish({ status: "failed" }));
@@ -1386,7 +1409,7 @@ export function createSearchFeature(deps){
     if (row) loadPreview(row);
     loadFileText(row);
     el.innerHTML = row ? findPreviewHTML(row, { esc, win: pvKey === row.id ? pvWin : null, expanded: pvOpen,
-      file: ftKey === row.id ? ftState : null, assetHref, apple: appleKeys() }) : "";
+      file: ftKey === row.id ? ftState : null, assetHref: sourceOf, apple: appleKeys() }) : "";
     followAnchor(el, row);
     /* the zone holds the focus while Find is open (G10F5): the pane was hidden when the zone
        changed, so that focus did not land, and a re-render drops a focused row or pane control to
@@ -1477,6 +1500,7 @@ export function createSearchFeature(deps){
     else if (feed && model){
       const previewed = fnav.zone === nav.ZONE_PREVIEW ? fnav.selected : -1;
       feed.innerHTML = findSectionsHTML(model, { esc, bound: boundOf(), browse: bare, compact: !fnav.wide,
+        source: sourceOf,
         selected: fnav.zone === nav.ZONE_LIST || fnav.zone === nav.ZONE_PREVIEW ? fnav.selected : -1,
         previewed, chooserOpen: !!fnav.chooser, localCorrections: lexFind(composed()).corrections });
     }
