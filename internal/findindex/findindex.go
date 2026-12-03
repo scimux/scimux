@@ -71,16 +71,39 @@ type Input struct {
 	People    []PeopleSource
 	PeopleDir string
 	Subs      []team.Subscription
+	// PeopleFiles admits a comment's attachment manifest: the app's validated
+	// view, never the raw body. A nil function admits no files.
+	PeopleFiles func(rec team.MirrorRecord) (PeopleComment, bool)
 }
 
 // PeopleSource is one People copy: a shared chat, this seat's own share or a
 // room. Access is the subscription's access ("owner" for this seat's own
-// share). Title and Created are the chat's catalogue facts.
+// share). Title and Created are the chat's catalogue facts. Readable says
+// whether the seat may read the copy's bytes now (a live subscription with
+// read, write or owner access); it sets the availability of its files.
 type PeopleSource struct {
-	ID      team.CopyID
-	Title   string
-	Created string
-	Access  string
+	ID       team.CopyID
+	Title    string
+	Created  string
+	Access   string
+	Readable bool
+}
+
+// PeopleComment is the admitted view of one People comment: its content text
+// without the attachment notice, and its files.
+type PeopleComment struct {
+	Text  string
+	Files []PeopleFile
+}
+
+// PeopleFile is one admitted attachment of a People comment: its id within the
+// comment, the SHA-256 of its bytes, size, visible name and MIME type.
+type PeopleFile struct {
+	ID     string
+	SHA256 string
+	Size   int64
+	Name   string
+	MIME   string
 }
 
 // Address locates an item inside its source. Messages and files carry the log
