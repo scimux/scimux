@@ -118,6 +118,7 @@ func newApp(cfg Config, deps appDeps) (*app, error) {
 	a.claudeReadyTimeout = 15 * time.Second
 	a.claudeDeliveryTimeout = 15 * time.Second
 	a.claudeDeliveryGiveUp = 180 * time.Second
+	a.genieReadyWait = genieReadyWaitDefault
 	a.claudeInitialPoll = 100 * time.Millisecond
 	if deps.DeliverClaudeInitial != nil {
 		a.deliverClaudeInitial = deps.DeliverClaudeInitial
@@ -542,6 +543,9 @@ type app struct {
 	// silence. A non-positive value means no bound: a zero budget must not
 	// turn the backstop itself into an instant failure.
 	claudeDeliveryGiveUp time.Duration
+	// genieReadyWait bounds how long a Genie question waits for its warm Claude
+	// session to acknowledge its start before it is refused (GN-1).
+	genieReadyWait       time.Duration
 	claudeInitialPoll    time.Duration
 	deliverClaudeInitial func(*Node) initialDelivery
 	// claudeIDs maps the family alias the UI offers (opus/sonnet/haiku/fable) to

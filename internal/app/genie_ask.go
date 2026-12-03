@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
+	"time"
 )
 
 // genieAskInput is the question body. context is accepted now and framed and
@@ -62,6 +63,10 @@ func (a *app) handleGenieAsk(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(status)
 	_, _ = w.Write(body)
 }
+
+// genieReadyWaitDefault is how long a question waits for its warm Claude session
+// to start; the poller acknowledges SessionStart well inside it.
+const genieReadyWaitDefault = 60 * time.Second
 
 // genieNamed finds a Genie by its name, case-insensitively, as the bar types it.
 func (a *app) genieNamed(name string) (genie, bool) {
