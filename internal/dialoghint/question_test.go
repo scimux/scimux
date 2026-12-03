@@ -266,6 +266,11 @@ func TestAXReview(t *testing.T) {
 			t.Fatal("AXReview accepted a pair with no review heading above it")
 		}
 	})
+	t.Run("answer without a question line", func(t *testing.T) {
+		if _, ok := AXReview("Review your answers\nSomething else\n→ Fig\ny. Submit answers\nn. Cancel\nEnter y/n:"); ok {
+			t.Fatal("AXReview accepted an answer that has no question line above it")
+		}
+	})
 	t.Run("unrelated line above the heading", func(t *testing.T) {
 		view, ok := AXReview("Earlier output\nReview your answers\n> Which fruit?\n→ Fig\ny. Submit answers\nn. Cancel\nEnter y/n:")
 		if !ok || len(view.Headers) != 0 || view.Text != "Review your answers\nWhich fruit? → Fig" {
