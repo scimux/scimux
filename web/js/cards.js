@@ -71,7 +71,7 @@ import {
 } from "./map-model.js";
 import { focusAtEnd } from "./caret.js";
 import { sharedActivityId, isSharedActivityId, sharedPinnedOrder, readActivityFolds, toggleActivityFold, LEAVE_LABEL_DEFAULT } from "./team-guest.js";
-import { hubHeaderHTML, hubEntryHTML, hubStatusText } from "./team-hub.js";
+import { hubHeaderHTML, hubEntryHTML, hubStatusText, hubKindText } from "./team-hub.js";
 import { createPopoverMenu, menuButtonHTML, menuSepHTML } from "./menu.js";
 
 export const CARD_TIME_SWAP_MS = 30000;
@@ -521,8 +521,8 @@ export function createCardsFeature(deps){
       const status = n.hubStatus || sharedCardStatus(view);
       const indent = n.laneIndent ? " lane-indent" : "";
       return `<div class="card shared-card ${selected ? "selected" : ""} ${g("actionCard", "") === n.id ? "actions-open" : ""}${indent}" ${g("cardTab", "current") === "pinned" ? 'draggable="true"' : ""} id="card-${escape(n.id)}">
-        <span class="stripe"${laneBackground(n.laneColor)}></span><button class="go" data-open="${escape(n.id)}" aria-label="open ${escape(title)}${n.hubUpdate ? ", needs to update" : ""}"></button>
-        <div class="row1"><span class="agent-logo" title="${n.hubKind === "direct" ? "Direct chat" : n.hubKind ? "Group" : "Shared activity"}">${(n.hubKind === "direct" ? icons.ICON_PERSON : icons.ICON_USERS) || ""}</span><span class="title">${escape(title)}</span>${pinned ? `<span class="pinflag" aria-label="pinned">${icons.ICON_PIN || ""}</span>` : ""}${view.unread ? '<span class="activity-unread" aria-label="unread"></span>' : view.unreadUnknown ? '<span title="Unread status unavailable" aria-label="Unread status unavailable">?</span>' : ""}</div>
+        <span class="stripe"${laneBackground(n.laneColor)}></span><button class="go" data-open="${escape(n.id)}" aria-label="open ${escape(title)}${n.hubAbout ? ", " + escape(n.hubAbout) : ""}${n.hubUpdate ? ", needs to update" : ""}"></button>
+        <div class="row1"><span class="agent-logo" title="${escape(n.hubAbout || "Shared activity")}">${(n.hubKind === "direct" ? icons.ICON_PERSON : icons.ICON_USERS) || ""}</span><span class="title">${escape(title)}</span>${pinned ? `<span class="pinflag" aria-label="pinned">${icons.ICON_PIN || ""}</span>` : ""}${view.unread ? '<span class="activity-unread" aria-label="unread"></span>' : view.unreadUnknown ? '<span title="Unread status unavailable" aria-label="Unread status unavailable">?</span>' : ""}</div>
         ${status ? `<div class="status">${escape(status)}</div>` : ""}${cardActionsHTML(n, { icons, pinned, leaveLabel: d.leaveLabel?.(n.id) })}</div>`;
     }
     const desc = n.description || n.prompt || "";
@@ -699,7 +699,7 @@ export function createCardsFeature(deps){
     for (const entry of [...section.rooms, ...section.people]) {
       if (entry.activityId) {
         const view = sharedViews().find(item => sharedActivityId(item) === entry.activityId);
-        if (view) out += cardHTML({ id: entry.activityId, shared: view, hubKind: entry.kind, hubLabel: entry.label, hubStatus: hubStatusText(section, entry), hubUpdate: entry.needsUpdate });
+        if (view) out += cardHTML({ id: entry.activityId, shared: view, hubKind: entry.kind, hubLabel: entry.label, hubStatus: hubStatusText(section, entry), hubAbout: hubKindText(section, entry), hubUpdate: entry.needsUpdate });
       } else {
         out += hubEntryHTML(entry, { icons });
       }
