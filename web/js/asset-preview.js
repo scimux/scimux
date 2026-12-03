@@ -182,7 +182,9 @@ export function fileFormatLabel(name) {
   const hit = FORMATS.find(([re]) => re.test(String(name)));
   return hit ? hit[1] : "";
 }
-export function assetInlineHTML({ name = "", src = "", availability = "", path = "" } = {}) {
+/* pane: the wide preview's own image (DP-7). The list's thumbnail class is hidden on wide layouts, so the
+   pane's image has its own class, sized for the pane, and loads now rather than when it nears a viewport. */
+export function assetInlineHTML({ name = "", src = "", availability = "", path = "", pane = false } = {}) {
   const label = esc(name);
   if (availability !== "present") {
     return `<div class="findasset unavailable" data-availability="${esc(availability)}">` +
@@ -194,6 +196,7 @@ export function assetInlineHTML({ name = "", src = "", availability = "", path =
        names it, so Find asks for the bytes only when the placeholder comes near the viewport (DP-4c). */
     if (!src) return `<span class="findthumb findthumbpending" role="img" aria-label="${label}"` +
       `${path ? ` data-thumb="${esc(path)}"` : ""}></span>`;
+    if (pane) return `<img class="findpreviewimg" src="${esc(src)}" alt="${label}">`;
     return `<img class="findthumb" src="${esc(src)}" alt="${label}" loading="lazy">`;
   }
   return `<div class="findasset"><span class="findassetname">${label}</span></div>`;

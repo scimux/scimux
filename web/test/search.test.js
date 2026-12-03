@@ -3241,7 +3241,8 @@ test("G10F3-F8 a file preview is headed by its filename and format, with the cha
 
 test("G10F3-F8 an image is shown through the asset route, with no text preview", () => {
   const html = find.findPreviewHTML(g10FileRow({ title: "photo.png" }), { esc });
-  assert.match(html, /<img class="findthumb" src="\/api\/nodes\/poller-timeout\/assets\/cccccccccccccccc" alt="photo\.png"/);
+  /* DP-7: the pane's image is its own element (findpreviewimg), not the list's findthumb */
+  assert.match(html, /<img class="findpreviewimg" src="\/api\/nodes\/poller-timeout\/assets\/cccccccccccccccc" alt="photo\.png"/);
   assert.doesNotMatch(html, /findpreviewtext/);
   assert.match(html, /data-action="download"/, "a present image still offers Download");
 });
@@ -4697,7 +4698,7 @@ test("DP-7: a file preview's image is not a list thumbnail and is not lazy", () 
 });
 
 test("DP-7 layout: the wide layout hides only the list's thumbnails; the pane image is sized for the pane", () => {
-  const css = readFileSync(join(__dirname, "../css/layout.css"), "utf8");
+  const css = readFileSync(join(__dirname, "../css/layout.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
   const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(m => ({ sel: m[1].trim(), body: m[2] }));
   const hidden = rules.filter(r => /display:\s*none/.test(r.body))
     .flatMap(r => r.sel.split(",").map(s => s.trim()));
