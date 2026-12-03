@@ -171,16 +171,19 @@ export function hubEntryHTML(entry, options = {}) {
   return `<button class="hub-open" data-hub-open="${esc(entry.kind + ":" + entry.id)}" data-hub-kind="${esc(entry.kind)}" data-hub-id="${esc(entry.id)}" data-hub-server="${esc(entry.server)}" aria-label="${esc(text)}"><span class="agent-logo">${icon}</span><span class="hub-name">${esc(entry.label)}</span>${entry.needsUpdate ? '<span class="hub-update">· needs to update</span>' : ""}${chip}</button>`;
 }
 
-// hubStatusText is the status line of a hub card: what the entry is, its
-// members or its server, and the limit words when the room is high or full
-// (G6, C1).
+// hubKindText says what a hub entry is; cards show it as the icon title and in the aria-label.
+export function hubKindText(section, entry) {
+  if (entry.kind === "direct") return "Direct chat";
+  if (entry.kind === "general") return "Everyone on " + section.serverName;
+  return "Group · " + membersText(entry.memberCount);
+}
+
+// Flags only: ended, needs update, high or full. Empty when none apply.
 export function hubStatusText(section, entry) {
-  let text;
-  if (entry.ended) text = "Ended";
-  else if (entry.kind === "direct") text = "Direct chat" + (entry.needsUpdate ? " · needs to update" : "");
-  else if (entry.kind === "general") text = "Everyone on " + section.serverName;
-  else text = "Group · " + membersText(entry.memberCount);
-  if (entry.usage && entry.usage.level === "high") text += " · " + entry.usage.percent + " % full";
-  if (entry.usage && entry.usage.level === "full") text += " · Full";
-  return text;
+  const flags = [];
+  if (entry.ended) flags.push("Ended");
+  else if (entry.needsUpdate) flags.push("Needs to update");
+  if (entry.usage && entry.usage.level === "high") flags.push(entry.usage.percent + " % full");
+  if (entry.usage && entry.usage.level === "full") flags.push("Full");
+  return flags.join(" · ");
 }

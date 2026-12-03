@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { sharedActivityId, SHARED_CHAT_REMOVE_MESSAGE } from '../js/team-guest.js';
-import { hubSections, hubHeaderHTML, hubEntryHTML, validRoomTitle, roomUsage, roomUsageText, roomActions, hubStatusText } from '../js/team-hub.js';
+import { hubSections, hubHeaderHTML, hubEntryHTML, validRoomTitle, roomUsage, roomUsageText, roomActions, hubStatusText, hubKindText } from '../js/team-hub.js';
 
 // G4: the team hub page model. Synthetic data only: Ada, Ben, Chen, Dana; server "lab".
 const SRV = 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee';
@@ -447,25 +447,36 @@ test('V3: a subscription without first_seen is older than a dated one, in either
   }
 });
 
-// G6 C1: the status line of a hub card.
-// D3 (G9a, review-G8 Q3): a direct chat whose peer needs to update says so in its
-// status line; an ended chat stays "Ended".
+// C1: hubStatusText is flags only. The descriptor lives in hubKindText.
+// D3: a direct chat whose peer needs to update says so; an ended chat stays "Ended".
 test('D3: hubStatusText says "needs to update" for a direct chat whose peer is not capable', () => {
   const section = { serverName: 'lab' };
-  assert.equal(hubStatusText(section, { kind: 'direct', ended: false, memberCount: 2, usage: roomUsage(), needsUpdate: true }), 'Direct chat · needs to update');
+  assert.equal(hubStatusText(section, { kind: 'direct', ended: false, memberCount: 2, usage: roomUsage(), needsUpdate: true }), 'Needs to update');
   assert.equal(hubStatusText(section, { kind: 'direct', ended: true, memberCount: 2, usage: roomUsage(), needsUpdate: true }), 'Ended');
+  assert.equal(hubStatusText(section, { kind: 'direct', ended: false, memberCount: 2, usage: roomUsage({ log_bytes: 95, log_max: 100 }), needsUpdate: true }), 'Needs to update · 95 % full');
 });
 
-test('C1: hubStatusText says what an entry is, with the limit words when high or full', () => {
+test('C1: hubStatusText says only what needs attention, with the limit words when high or full', () => {
   const section = { serverName: 'lab' };
-  assert.equal(hubStatusText(section, { kind: 'direct', ended: false, memberCount: 2, usage: roomUsage() }), 'Direct chat');
+  assert.equal(hubStatusText(section, { kind: 'direct', ended: false, memberCount: 2, usage: roomUsage() }), '');
+  assert.equal(hubStatusText(section, { kind: 'general', ended: false, memberCount: 4, usage: roomUsage() }), '');
+  assert.equal(hubStatusText(section, { kind: 'group', ended: false, memberCount: 5, usage: roomUsage() }), '');
   assert.equal(hubStatusText(section, { kind: 'direct', ended: true, memberCount: 2, usage: roomUsage() }), 'Ended');
-  assert.equal(hubStatusText(section, { kind: 'general', ended: false, memberCount: 4, usage: roomUsage() }), 'Everyone on lab');
-  assert.equal(hubStatusText(section, { kind: 'group', ended: false, memberCount: 5, usage: roomUsage() }), 'Group · 5 members');
   assert.equal(hubStatusText(section, { kind: 'group', ended: true, memberCount: 5, usage: roomUsage() }), 'Ended');
-  assert.equal(hubStatusText(section, { kind: 'group', ended: false, memberCount: 2, usage: roomUsage({ log_bytes: 95, log_max: 100 }) }), 'Group · 2 members · 95 % full');
-  assert.equal(hubStatusText(section, { kind: 'group', ended: false, memberCount: 2, usage: roomUsage({ log_bytes: 100, log_max: 100 }) }), 'Group · 2 members · Full');
-  assert.equal(hubStatusText(section, { kind: 'group', ended: false, memberCount: 2, usage: roomUsage({ log_bytes: 80, log_max: 100 }) }), 'Group · 2 members', 'near is not shown in the status line');
+  assert.equal(hubStatusText(section, { kind: 'group', ended: false, memberCount: 2, usage: roomUsage({ log_bytes: 95, log_max: 100 }) }), '95 % full');
+  assert.equal(hubStatusText(section, { kind: 'group', ended: false, memberCount: 2, usage: roomUsage({ log_bytes: 100, log_max: 100 }) }), 'Full');
+  assert.equal(hubStatusText(section, { kind: 'group', ended: false, memberCount: 2, usage: roomUsage({ log_bytes: 80, log_max: 100 }) }), '', 'near is not shown in the status line');
+  assert.equal(hubStatusText(section, { kind: 'group', ended: true, memberCount: 2, usage: roomUsage({ log_bytes: 95, log_max: 100 }) }), 'Ended · 95 % full');
+  assert.equal(hubStatusText(section, { kind: 'group', ended: true, memberCount: 2, usage: roomUsage({ log_bytes: 100, log_max: 100 }) }), 'Ended · Full');
+});
+
+test('C1: hubKindText is the descriptor for each kind and ignores ended, usage and needsUpdate', () => {
+  const section = { serverName: 'lab' };
+  const noisy = { ended: true, needsUpdate: true, usage: roomUsage({ log_bytes: 100, log_max: 100 }) };
+  assert.equal(hubKindText(section, { kind: 'direct', memberCount: 2, ...noisy }), 'Direct chat');
+  assert.equal(hubKindText(section, { kind: 'general', memberCount: 4, ...noisy }), 'Everyone on lab');
+  assert.equal(hubKindText(section, { kind: 'group', memberCount: 1, ...noisy }), 'Group · 1 member');
+  assert.equal(hubKindText(section, { kind: 'group', memberCount: 2, ended: false, needsUpdate: false, usage: roomUsage() }), 'Group · 2 members');
 });
 
 // G6b (review-G6 B1, B2, B5): the compact entry's icon is sized like a card's
@@ -476,9 +487,9 @@ test('G6b B1: a compact entry carries the agent-logo class for its icon', () => 
   assert.match(btn.inner, /<span class="agent-logo">/);
 });
 
-test('G6b B2: one member is singular, several are plural, in the status and the join label', () => {
-  assert.equal(hubStatusText({ serverName: 'lab' }, { kind: 'group', ended: false, memberCount: 1, usage: roomUsage() }), 'Group · 1 member');
-  assert.equal(hubStatusText({ serverName: 'lab' }, { kind: 'group', ended: false, memberCount: 2, usage: roomUsage() }), 'Group · 2 members');
+test('G6b B2: one member is singular, several are plural, in the descriptor and the join label', () => {
+  assert.equal(hubKindText({ serverName: 'lab' }, { kind: 'group', ended: false, memberCount: 1, usage: roomUsage() }), 'Group · 1 member');
+  assert.equal(hubKindText({ serverName: 'lab' }, { kind: 'group', ended: false, memberCount: 2, usage: roomUsage() }), 'Group · 2 members');
   const [btn] = buttons(hubEntryHTML({ kind: 'group', id: 'journal-chat', label: 'journal-club', joined: false, memberCount: 1, activityId: null }, { icons: ICONS }));
   assert.equal(attr(btn.attrs, 'aria-label'), 'Join journal-club, 1 member');
 });
