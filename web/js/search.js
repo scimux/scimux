@@ -1096,11 +1096,12 @@ export function createSearchFeature(deps){
     const mode = genieState;
     if (mode.stopping) return;
     mode.stopping = true;
+    const shouldStop = mode.busy;
     ++geniePollSeq;
     if (geniePollTimer) { clearTimeoutFn(geniePollTimer); geniePollTimer = null; }
     try { if (mode.warmPromise) await mode.warmPromise; } catch {}
     if (mode.askPromise) await mode.askPromise.catch(() => {});
-    try { if (mode.busy) await genieAPI(`/api/genies/${encodeURIComponent(mode.name)}/stop`, { method: "POST" }); } catch {}
+    try { if (shouldStop) await genieAPI(`/api/genies/${encodeURIComponent(mode.name)}/stop`, { method: "POST" }); } catch {}
     mode.busy = false;
     if (genieState === mode) close(true);
   }
