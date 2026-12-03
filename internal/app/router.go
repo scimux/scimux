@@ -98,6 +98,7 @@ func newMux(a *app, web fs.FS) (*http.ServeMux, error) {
 	mux.HandleFunc("POST /api/genies", a.handleGenieCreate)
 	mux.HandleFunc("PUT /api/genies/{id}", a.handleGenieUpdate)
 	mux.HandleFunc("DELETE /api/genies/{id}", a.handleGenieDelete)
+	mux.HandleFunc("POST /api/genies/{name}/ask", a.handleGenieAsk)
 
 	return mux, nil
 }

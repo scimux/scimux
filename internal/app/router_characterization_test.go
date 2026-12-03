@@ -77,6 +77,7 @@ func characterizationAPIRoutes() []characterizationAPIRoute {
 		{http.MethodPost, "/api/genies", "/api/genies", "handleGenieCreate", "genies_api.go"},                                                              // Genie create
 		{http.MethodPut, "/api/genies/{id}", "/api/genies/genie-1", "handleGenieUpdate", "genies_api.go"},                                                  // Genie edit
 		{http.MethodDelete, "/api/genies/{id}", "/api/genies/genie-1", "handleGenieDelete", "genies_api.go"},                                               // Genie delete
+		{http.MethodPost, "/api/genies/{name}/ask", "/api/genies/ada/ask", "handleGenieAsk", "genie_ask.go"},                                               // Genie question (G2)
 	}
 }
 

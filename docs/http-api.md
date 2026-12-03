@@ -1351,6 +1351,18 @@ means the harness default. A `default` of `true` clears the default on every
 other Genie. An unknown `id` is `404`; a body that is not a JSON object is `400`.
 A `genies.json` that cannot be read is `500` and is never overwritten.
 
+### `POST /api/genies/{name}/ask`
+
+Sends one question to the Genie's warm session (found by name, case-insensitive).
+The body is `{"text": "...", "context": "..."}`; `context` is accepted and passed
+on by a later gate. The question is one user turn through the chat send path
+(`POST /api/nodes/{id}/send`), so the agent's own delivery rules apply. A blank
+`text` is `400`; an unknown Genie is `404`. A question while the Genie is still
+answering the last one is `409` and reaches no agent. A Genie with no live
+session is started with no first prompt, and nothing is sent to its agent until
+this route is called. At most two Genies are warm; a third evicts the least
+recently used one, which starts again on demand. Its log stays.
+
 ## Notes
 
 Synthesis documents (not bookmarks — those live in `ui.json`). Each note is a
