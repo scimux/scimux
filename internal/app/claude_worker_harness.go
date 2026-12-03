@@ -135,7 +135,7 @@ func (h *claudeSessionHarness) Launch(_ context.Context, req sessionworker.Launc
 	if req.Adopted {
 		return "", errors.New("external Claude sessions cannot be attached")
 	}
-	if req.NodeID != h.nodeID || req.Agent != "claude" || req.Dir == "" || req.Title == "" || (!req.Existing && req.Prompt == "") {
+	if req.NodeID != h.nodeID || req.Agent != "claude" || req.Dir == "" || req.Title == "" || (!req.Existing && req.Prompt == "" && !claudeLaunchEmptyPromptAllowed(req)) {
 		return "", errors.New("claude session worker: invalid launch request")
 	}
 	defer h.refreshState()
@@ -217,12 +217,16 @@ func (h *claudeSessionHarness) Launch(_ context.Context, req sessionworker.Launc
 		}
 		h.app.mu.Lock()
 		h.app.claudeHooks[n.ID], h.app.claudeGens[n.ID] = hookID, 1
-		h.app.sendState[n.ID] = sendSubmitting
+		if claudeLaunchDeliversFirstPrompt(req) {
+			h.app.sendState[n.ID] = sendSubmitting
+		}
 		h.app.mu.Unlock()
 		h.app.publishClaudeBindingFence(n.ID)
 	}
 	h.startLanes()
-	go h.app.runClaudeInitialDelivery(n)
+	if claudeLaunchDeliversFirstPrompt(req) {
+		go h.app.runClaudeInitialDelivery(n)
+	}
 	return sid, nil
 }
 

@@ -86,6 +86,23 @@ func (a *app) updateGenie(id string, in genieInput) (genie, error) {
 	return g, nil
 }
 
+// setGenieNodeID records the warm node a Genie is bound to (GN-3).
+func (a *app) setGenieNodeID(id, nodeID string) error {
+	a.genieMu.Lock()
+	defer a.genieMu.Unlock()
+	list, err := a.readGenies()
+	if err != nil {
+		return err
+	}
+	at := indexGenie(list, id)
+	if at < 0 {
+		return errGenieNotFound
+	}
+	next := append([]genie(nil), list...)
+	next[at].NodeID = nodeID
+	return a.writeGenies(next)
+}
+
 // deleteGenie removes the record. The scratch folder stays on disk.
 func (a *app) deleteGenie(id string) error {
 	a.genieMu.Lock()

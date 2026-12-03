@@ -92,6 +92,15 @@ func (m *workerManager) Launch(nodeID, agent, dir, model, effort string) (string
 }
 
 func (m *workerManager) LaunchNode(n *Node, model string) (string, error) {
+	return m.launchNodeRequest(n, model, false)
+}
+
+// LaunchNodeWarm starts a Genie warm session with no first prompt (GN-1).
+func (m *workerManager) LaunchNodeWarm(n *Node, model string) (string, error) {
+	return m.launchNodeRequest(n, model, true)
+}
+
+func (m *workerManager) launchNodeRequest(n *Node, model string, warm bool) (string, error) {
 	if n == nil {
 		return "", errors.New("session worker: nil node launch")
 	}
@@ -100,6 +109,7 @@ func (m *workerManager) LaunchNode(n *Node, model string) (string, error) {
 		Description: n.Description, Rationale: n.Rationale, LaneID: n.LaneID, ForkKind: n.ForkKind,
 		Dir: n.Dir, Model: model, Effort: n.Effort, Transport: n.Transport, SessionID: n.SessionID,
 		Transcript: n.Transcript, Adopted: n.Adopted, AXScreenReader: n.AXScreenReader, CreatedAt: n.CreatedAt,
+		Warm: warm,
 	})
 }
 
