@@ -1105,6 +1105,19 @@ export function createSearchFeature(deps){
     } catch {}
   }
 
+  async function stopGenieAndClose(){
+    const mode = genieState;
+    if (!mode || mode.stopping) return;
+    mode.stopping = true;
+    ++geniePollSeq;
+    if (geniePollTimer) { clearTimeoutFn(geniePollTimer); geniePollTimer = null; }
+    try { if (mode.warmPromise) await mode.warmPromise; } catch {}
+    if (mode.askPromise) await mode.askPromise.catch(() => {});
+    try { if (mode.busy) await genieAPI(`/api/genies/${encodeURIComponent(mode.name)}/stop`, { method: "POST" }); } catch {}
+    mode.busy = false;
+    if (genieState === mode) close(true);
+  }
+
   function removeGenieChip(){
     if (!genieState) return;
     const mode = genieState;
@@ -1172,7 +1185,8 @@ export function createSearchFeature(deps){
     if (action === "allow") return decideGeniePermission(true);
     if (action === "deny") return decideGeniePermission(false);
     if (action === "trust") return trustGenie();
-    if (action === "stop-close" || action === "close") return close(true);
+    if (action === "stop-close") return stopGenieAndClose();
+    if (action === "close") return close(true);
   }
 
   function genieActionState(){
