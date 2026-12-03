@@ -138,9 +138,3 @@ var (
 
 // genieFileMax bounds genies.json; a larger file is damaged, not parsed.
 const genieFileMax = 1 << 18
-
-// Red stubs: the store is not implemented yet.
-func (a *app) listGenies() ([]genie, error)                        { return nil, nil }
-func (a *app) createGenie(in genieInput) (genie, error)            { return genie{}, nil }
-func (a *app) updateGenie(id string, in genieInput) (genie, error) { return genie{}, nil }
-func (a *app) deleteGenie(id string) error                         { return nil }

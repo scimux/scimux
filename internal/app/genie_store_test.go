@@ -253,3 +253,30 @@ func TestGenieFailedWriteKeepsTheListAndLeavesNoFolder(t *testing.T) {
 		t.Fatalf("genie folders after a failed write = %d, want Ada's only", len(entries))
 	}
 }
+
+// A scratch folder that cannot be made refuses the save: no record is written
+// without the private folder it names.
+func TestGenieScratchFolderFailureRefusesTheSave(t *testing.T) {
+	a := genieApp(t)
+	if err := os.WriteFile(a.genieDir, []byte("not a directory"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.createGenie(genieInput{Name: "Ada", Harness: "claude"}); err == nil {
+		t.Fatal("create succeeded without a scratch folder")
+	}
+	if _, err := os.Stat(a.geniesPath); !os.IsNotExist(err) {
+		t.Fatalf("a refused save wrote genies.json: %v", err)
+	}
+}
+
+// A genies.json that exists but cannot be read is damaged, not empty: reading it
+// as empty would let the next save replace the Genies that are still there.
+func TestGenieUnreadableListIsDamaged(t *testing.T) {
+	a := genieApp(t)
+	if err := os.MkdirAll(a.geniesPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.listGenies(); !errors.Is(err, errGeniesDamaged) {
+		t.Fatalf("listGenies() on an unreadable list = %v, want errGeniesDamaged", err)
+	}
+}

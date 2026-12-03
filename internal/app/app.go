@@ -84,6 +84,8 @@ func newApp(cfg Config, deps appDeps) (*app, error) {
 		storePath:       filepath.Join(cfg.DataDir, "nodes.jsonl"),
 		uiPath:          filepath.Join(cfg.DataDir, "ui.json"),
 		settingsPath:    filepath.Join(cfg.DataDir, "settings.json"),
+		geniesPath:      filepath.Join(cfg.DataDir, "genies.json"),
+		genieDir:        filepath.Join(cfg.DataDir, "genies"),
 		sessionsDir:     sessionsDir,
 		attachmentsDir:  filepath.Join(cfg.DataDir, "attachments"),
 		assetsDir:       filepath.Join(cfg.DataDir, "assets"),
