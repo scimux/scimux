@@ -290,6 +290,20 @@ export function boundPreviewText(text) {
   return { text: out, truncated };
 }
 
+/* NON_TEXT matches what a text preview must not draw (G10F4-3): a control character other than
+   tab, newline and carriage return, and the replacement character a browser writes for a byte
+   that is not UTF-8. */
+const NON_TEXT = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\uFFFD]/;
+
+/* textPreviewState decides what a text file's bounded preview shows: its text, or no text when
+   the bytes are not text. A range that ends inside a multi-byte character decodes that last
+   character as one replacement character; the cut is not a fault, so one trailing replacement
+   character is dropped before the check. */
+function textPreviewState(raw) {
+  const b = boundPreviewText(String(raw).replace(/\uFFFD$/, ""));
+  return NON_TEXT.test(b.text) ? { status: "binary" } : { status: "ready", ...b };
+}
+
 export function previewURL(uid, addr, live) {
   return "/api/preview?uid=" + encodeURIComponent(uid) + "&seg=" + (addr.segment || 0) +
     "&rec=" + (addr.record || 0) + "&at=" + encodeURIComponent(addr.time || "") +
@@ -563,6 +577,7 @@ function assetPath(row) {
 function textPreviewHTML(file, e) {
   if (!file) return `<p class="findstatus">Loading preview…</p>`;
   if (file.status === "failed") return `<p class="findstatus">The preview could not be loaded.</p>`;
+  if (file.status === "binary") return `<p class="findstatus">No text preview for this file</p>`;
   return `<pre class="findpreviewtext">${e(file.text)}</pre>` +
     (file.truncated ? `<p class="findstatus">Preview shortened.</p>` : "");
 }
@@ -1273,7 +1288,7 @@ export function createSearchFeature(deps){
     };
     fetchFn(assetHref(assetPath(row)), { signal: ctl.signal, headers: { Range: "bytes=0-" + (FILE_PREVIEW_BYTES - 1) } }).then(async (r) => {
       if (!r.ok) return finish({ status: "failed" });
-      return finish({ status: "ready", ...boundPreviewText(await r.text()) });
+      return finish(textPreviewState(await r.text()));
     }).catch(() => finish({ status: "failed" }));
   }
 
@@ -1287,6 +1302,10 @@ export function createSearchFeature(deps){
     el.innerHTML = row ? findPreviewHTML(row, { esc, win: pvKey === row.id ? pvWin : null, expanded: pvOpen,
       file: ftKey === row.id ? ftState : null, assetHref }) : "";
     followAnchor(el, row);
+    /* the zone holds the focus once the pane is shown (G10F5): the pane was hidden when the zone
+       changed, so that focus did not land, and a re-render drops a focused row or pane control to
+       the body. Focus still inside Find is left where it is. */
+    if (row && !within(root("searchoverlay"), activeEl())) focusZone();
   }
 
   /* followAnchor sets where the pane shows: a row starts at its top, and a window that
@@ -1815,6 +1834,7 @@ export function createSearchFeature(deps){
     on(root("searchfeed"), "error", onFeedError, true);
     on(root("searchchooser"), "click", onChooserClick);
     on(root("searchtokens"), "click", onTokensClick);
+    if (root("searchpreview")) root("searchpreview").setAttribute("tabindex", "-1");
     on(root("searchpreview"), "click", onPreviewClick);
   }
 

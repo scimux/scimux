@@ -4075,3 +4075,14 @@ test("G10F5 text: a range that ends inside a multi-byte character is still text,
   await openTextPreview(h);
   assert.ok(h.roots.searchpreview.innerHTML.includes('<pre class="findpreviewtext">plain text ok</pre>'));
 });
+
+test("G10F5 coverage: a page with no preview element still binds Find and takes text", () => {
+  const h = createFeature({});
+  delete h.roots.searchpreview;
+  h.feature.bind();
+  h.feature.open();
+  h.flush(0);
+  typeRaw(h, "f");
+  assert.equal(h.roots.searchinput.value, "f", "the field still takes the text");
+  h.feature.destroy();
+});
