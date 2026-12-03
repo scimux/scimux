@@ -6,6 +6,7 @@ package findindex
 
 import (
 	"github.com/scimux/scimux/internal/notestore"
+	"github.com/scimux/scimux/internal/team"
 )
 
 // Kind names what an item is.
@@ -17,6 +18,7 @@ const (
 	KindNote     Kind = "note"
 	KindBookmark Kind = "bookmark"
 	KindFile     Kind = "file"
+	KindComment  Kind = "comment" // a People comment written by a seat (human)
 )
 
 // Availability says whether an asset version's bytes can be served.
@@ -64,6 +66,21 @@ type Input struct {
 	Chats     []ChatSource
 	Notes     *notestore.Store // nil: no notes
 	Bookmarks []Bookmark
+	// People are the team copies this seat holds, read from PeopleDir under the
+	// subscription list Subs. Find only reads them.
+	People    []PeopleSource
+	PeopleDir string
+	Subs      []team.Subscription
+}
+
+// PeopleSource is one People copy: a shared chat, this seat's own share or a
+// room. Access is the subscription's access ("owner" for this seat's own
+// share). Title and Created are the chat's catalogue facts.
+type PeopleSource struct {
+	ID      team.CopyID
+	Title   string
+	Created string
+	Access  string
 }
 
 // Address locates an item inside its source. Messages and files carry the log
@@ -76,6 +93,8 @@ type Address struct {
 	SectionID  string `json:"section_id,omitempty"`
 	SourceUID  string `json:"source_uid,omitempty"`
 	SourceNode string `json:"source_node,omitempty"`
+	Log        string `json:"log,omitempty"` // People rows: "mirror" or "comments"
+	Seq        uint64 `json:"seq,omitempty"` // People rows: the copy record's sequence number
 }
 
 // FileInfo describes one asset version.
@@ -102,4 +121,12 @@ type Item struct {
 	Address   Address   // where the item lives
 	File      *FileInfo // files only
 	Owner     *Address  // files: the turn that owns the file (F9); nil until resolved
+	// People rows and chats only. Provenance: "" a person's words, "forwarded"
+	// AI text the owner forwarded, "agent" agent output. Author is the writer's
+	// installation id (comments); Agent the agent's name (agent output). People
+	// is the chat's scope: "room", "shared" or "own".
+	Provenance string
+	Author     string
+	Agent      string
+	People     string
 }
