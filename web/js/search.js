@@ -935,17 +935,7 @@ export function createSearchFeature(deps){
   }
 
   function genieAPI(path, opts = {}){
-    if (typeof d.api === "function") return d.api(path, opts);
-    if (typeof fetchFn !== "function") return Promise.reject(new Error("API unavailable"));
-    return fetchFn(path, opts).then(async (r) => {
-      if (!r.ok) {
-        const err = new Error(await r.text());
-        err.status = r.status;
-        throw err;
-      }
-      if (r.status === 204) return null;
-      return r.json();
-    });
+    return d.api(path, opts);
   }
 
   function fetchGenies(){
@@ -968,7 +958,6 @@ export function createSearchFeature(deps){
 
   function enterGenie(parsed){
     const g = genies.find((item) => item.name.toLowerCase() === parsed.name.toLowerCase());
-    if (!g) return false;
     const input = root("searchinput");
     typedFrame = null;
     searchSeq++;
