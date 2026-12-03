@@ -218,6 +218,34 @@ func TestOwnerRuleOwnsEachRecordLikeReadTurnWindow(t *testing.T) {
 	}
 }
 
+// TestOwnerRuleAtNamesTheOwnerAddressOfTheNextStep: At names the record the
+// next Step takes. A turn carries the address it was named with, a waiting
+// record is owned by the turn that ends its wait (that turn's address, not the
+// waiting record's), and a record owned by a turn keeps the turn's address.
+func TestOwnerRuleAtNamesTheOwnerAddressOfTheNextStep(t *testing.T) {
+	var r OwnerRule
+	r.At(1, 1)
+	if res, _ := r.Step(Event{T: "tool"}, []int{5}); len(res) != 0 {
+		t.Fatalf("a record before any turn resolved early: %v", res)
+	}
+	r.At(2, 7)
+	res, _ := r.Step(Event{T: "user", Text: "Ada: first"}, []int{1})
+	turn0 := Owner{Turn: 0, Text: "Ada: first", Segment: 2, Record: 7}
+	if want := []Resolved{{Key: 5, Owner: turn0}, {Key: 1, Owner: turn0}}; !reflect.DeepEqual(res, want) {
+		t.Fatalf("turn resolved %v, want %v: the waiting record and the turn itself take the turn's address", res, want)
+	}
+	r.At(3, 9)
+	if res, _ := r.Step(Event{T: "tool"}, []int{2}); !reflect.DeepEqual(res, []Resolved{{Key: 2, Owner: turn0}}) {
+		t.Fatalf("record after the turn resolved %v, want the turn's address 2/7", res)
+	}
+	r.At(3, 10)
+	res, _ = r.Step(Event{T: "assistant", Text: "Agent: second"}, []int{3})
+	turn1 := Owner{Turn: 1, Text: "Agent: second", Segment: 3, Record: 10}
+	if !reflect.DeepEqual(res, []Resolved{{Key: 3, Owner: turn1}}) {
+		t.Fatalf("second turn resolved %v, want %v", res, turn1)
+	}
+}
+
 // TestReadTurnWindowMissingLogAndNegativeBoundsAreSafe: a log that cannot be
 // opened has no window, and negative context bounds read as zero.
 func TestReadTurnWindowMissingLogAndNegativeBoundsAreSafe(t *testing.T) {
