@@ -151,13 +151,25 @@ func TestGenieSessionExitedUsesTheAvailableOwner(t *testing.T) {
 		t.Fatal("uncertain liveness must not cause a duplicate launch")
 	}
 	a.testProc = nil
+	// An in-process Claude tmux node has no procManager. Its tmux session is
+	// still the owner, so a warm Genie must not replace it while it is alive.
+	tmuxNode := &Node{ID: "tmux-node", Agent: "claude", Transport: "tmux", SessionID: "cl1"}
+	aliveApp := newTestApp(t, &fakeTmux{alive: map[string]bool{"cl1": true}})
+	if aliveApp.genieSessionExited(tmuxNode) {
+		t.Fatal("an in-process Claude tmux session that is alive must be reused")
+	}
+	deadApp := newTestApp(t, &fakeTmux{alive: map[string]bool{}})
+	if !deadApp.genieSessionExited(tmuxNode) {
+		t.Fatal("a missing Claude tmux session must be treated as exited")
+	}
 	a.workers = &workerManager{entries: map[string]*workerEntry{}, dataDir: t.TempDir()}
 	if !a.genieSessionExited(n) {
 		t.Fatal("the worker manager must report an absent Claude worker as exited")
 	}
 	a.workers = nil
-	if !a.genieSessionExited(n) {
-		t.Fatal("without a process owner, the saved node is not a live session")
+	structured := &Node{ID: "missing-structured", Agent: "codex", Transport: "codex"}
+	if !a.genieSessionExited(structured) {
+		t.Fatal("without a process owner, a saved structured node is exited")
 	}
 }
 
