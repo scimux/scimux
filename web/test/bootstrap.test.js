@@ -1499,3 +1499,22 @@ test('people file cache evicts the oldest entry when only the byte budget is ful
   assert.deepEqual(revoked,['blob:synthetic-1']);
   assert.equal(assets.size,1);
 });
+
+test("DP-4b readText reads a loaded file's first bytes from the Blob the transport holds, and nothing once the file is dropped", async()=>{
+ const server="a".repeat(32),owner="b".repeat(32),chat="c".repeat(16),gen="d".repeat(16),instance="f".repeat(32),id="0123456789abcdef";
+ const root="/api/team/subscriptions",base=`${root}/${server}/${owner}/${chat}/${gen}`,file=`${base}/attachments/1/${id}?copy_instance=${instance}`;
+ const caps={people_attachments:{version:1,max_file_bytes:4194304,max_files:16,max_total_bytes:16777216},servers:[{id:server,people_files:"supported"}],subscriptions:[{server,owner,chat,generation:gen,people_copy_instance:instance}]};
+ let polls=0;const revoked=[];
+ const transport=createRemoteAssetTransport({assets:new Map(),createObjectURL:()=>"blob:held",revokeObjectURL:u=>revoked.push(u),channel:async path=>{
+  if(path===root){if(++polls===1)return new Response(JSON.stringify(caps));return new Response("{");}
+  return new Response("# Plan\nship it",{headers:{"Content-Type":"application/octet-stream"}});
+ }});
+ assert.equal(await transport.readText(file,8),null,"nothing is read before the file is loaded");
+ await (await transport.fetchImpl(root)).json();
+ assert.equal(await transport.retryAsset(file),"blob:held");
+ assert.equal(await transport.readText(file,6),"# Plan","the first bytes come from the held Blob");
+ assert.equal(await transport.readText(file,1000),"# Plan\nship it","a bound past the end reads the whole file");
+ await assert.rejects((await transport.fetchImpl(root)).json());
+ assert.deepEqual(revoked,["blob:held"]);
+ assert.equal(await transport.readText(file,6),null,"a dropped file is no longer readable");
+});
