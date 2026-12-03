@@ -4804,11 +4804,13 @@ test("Escape stops an active Genie before closing the bar, then resets it", asyn
   const calls = [];
   let asked = false;
   let stopSawOpen = false;
+  let rejectAsk;
+  const pendingAsk = new Promise((resolve, reject) => { rejectAsk = reject; });
   const h = createFeature({ extraDeps: { api: async (path, opts = {}) => {
     calls.push([path, opts]);
     if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
     if (path.endsWith("/warm")) throw new Error("synthetic warm failure while testing busy dismissal");
-    if (path.endsWith("/ask")) { asked = true; return {}; }
+    if (path.endsWith("/ask")) { asked = true; return pendingAsk; }
     if (path.endsWith("/answers?after=0&steps=1")) return { answers: [], steps: 0, busy: asked, next: 0 };
     if (path.endsWith("/stop")) { stopSawOpen = !h.roots.searchoverlay.hidden; throw new Error("synthetic stop failure"); }
     return {};
@@ -4822,6 +4824,7 @@ test("Escape stops an active Genie before closing the bar, then resets it", asyn
   assert.equal(h.roots.searchinput.disabled, true);
   h.roots.searchoverlay.dispatch("keydown", { key: "Escape", preventDefault(){}, stopPropagation(){} });
   h.roots.searchoverlay.dispatch("keydown", { key: "Escape", preventDefault(){}, stopPropagation(){} });
+  rejectAsk(new Error("synthetic refusal after Escape"));
   await settle();
   assert.equal(stopSawOpen, true, "the overlay stays open until stop is sent");
   assert.equal(h.roots.searchoverlay.hidden, true);
