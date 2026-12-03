@@ -1302,10 +1302,10 @@ export function createSearchFeature(deps){
     el.innerHTML = row ? findPreviewHTML(row, { esc, win: pvKey === row.id ? pvWin : null, expanded: pvOpen,
       file: ftKey === row.id ? ftState : null, assetHref }) : "";
     followAnchor(el, row);
-    /* the zone holds the focus once the pane is shown (G10F5): the pane was hidden when the zone
+    /* the zone holds the focus while Find is open (G10F5): the pane was hidden when the zone
        changed, so that focus did not land, and a re-render drops a focused row or pane control to
-       the body. Focus still inside Find is left where it is. */
-    if (row && !within(root("searchoverlay"), activeEl())) focusZone();
+       the body. Focus still inside Find is left where it is; a closed Find takes none. */
+    if (row && isOpen() && !within(root("searchoverlay"), activeEl())) focusZone();
   }
 
   /* followAnchor sets where the pane shows: a row starts at its top, and a window that
