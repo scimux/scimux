@@ -1375,6 +1375,14 @@ question runs. When the turn has finished (an answer follows the question and
 the agent is not active), the lock is released and `busy` is false. A bad
 `after` is `400`; an unknown Genie is `404`.
 
+### `POST /api/genies/{name}/stop` and `POST /api/genies/{name}/reset`
+
+`stop` runs the chat interrupt (`POST /api/nodes/{id}/send/interrupt`) for the
+Genie's running turn and releases the bar; with no warm session it answers
+`204`. `reset` is the chat `/clear` page turn for the Genie's warm session: a
+new page on the same session, refused with the chat's `409` while a turn runs.
+A Genie with no warm session answers `204`. An unknown Genie is `404`.
+
 ## Notes
 
 Synthesis documents (not bookmarks — those live in `ui.json`). Each note is a
