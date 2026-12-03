@@ -4581,3 +4581,89 @@ test("DP-4b a remote text preview reads the transport's object URL with the plat
     globalThis.fetch = realFetch;
   }
 });
+
+/* DP-4c: a remote thumbnail is asked for only when its row is near the viewport (an IntersectionObserver
+   with a 240px margin, FEED_PREFETCH_PX), so a long result list asks for the rows the reader sees. */
+function thumbRows(n){
+  return Array.from({ length: n }, (_, i) => g10FileRow({
+    id: "file|aaaa|0|" + (i + 1), title: "shot" + (i + 1) + ".png",
+    address: { segment: 0, record: i + 1 },
+    file: { asset_id: String(i + 1).repeat(16), version: "dddd", availability: "present" },
+  }));
+}
+const thumbPath = (row) => "/api/nodes/poller-timeout/assets/" + row.file.asset_id;
+
+test("DP-4c remote thumbnails are asked for only when their row comes near the viewport, one row at a time", async () => {
+  const have = new Map(), asked = [], observers = [];
+  let calls = 0;
+  class FakeObserver {
+    constructor(cb, opts){ this.cb = cb; this.opts = opts; this.watch = []; observers.push(this); }
+    observe(t){ this.watch.push(t); }
+    disconnect(){ this.watch = []; }
+  }
+  const rows = thumbRows(6);
+  const h = findFlow({
+    answers: [findAnswerFixture({ sections: [{ name: "this_chat", total: 6, more: 0, next: "", rows }] })],
+    wide: false,
+    assetURL: p => have.get(p) || "",
+    resolveFile: async p => {
+      asked.push(p);
+      if (p.includes("5555")) return "";
+      const url = "blob:thumb-" + (++calls);
+      have.set(p, url);
+      return url;
+    },
+    IntersectionObserver: FakeObserver,
+  });
+  /* the feed's pending thumbnails, as the page has them: a loaded one has its source and is no longer pending */
+  h.roots.searchfeed.querySelectorAll = sel => sel === "[data-thumb]"
+    ? rows.map(r => thumbPath(r)).filter(p => !have.has(p)).map(p => ({ dataset: { thumb: p } })) : [];
+  await typeQuery(h, "shot");
+  await settle();
+  assert.deepEqual(asked, [], "no thumbnail is asked for before its row is seen");
+  assert.equal(observers.length, 1, "one observer serves the list");
+  assert.deepEqual(observers[0].opts, { rootMargin: "240px 0px" }, "a row a little below the viewport counts as near");
+  assert.equal(observers[0].watch.length, 6, "every pending thumbnail is watched, none is fetched");
+  const [a, , c, , , f] = observers[0].watch;
+  observers[0].cb([{ isIntersecting: false, target: a }, { isIntersecting: true, target: c }]);
+  await settle();
+  assert.deepEqual(asked, [thumbPath(rows[2])], "only the row that came near is asked for");
+  assert.match(h.roots.searchfeed.innerHTML, /<img class="findthumb" src="blob:thumb-1"/, "that thumbnail shows");
+  observers[0].cb([{ isIntersecting: true, target: c }]);
+  await settle();
+  assert.equal(asked.length, 1, "a thumbnail that has its source is not asked for again");
+  observers[0].cb([{ isIntersecting: true, target: f }]);
+  await settle();
+  assert.deepEqual(asked.slice(1), [thumbPath(rows[5])], "the row 5 ask returns nothing");
+  observers[0].cb([{ isIntersecting: true, target: f }]);
+  await settle();
+  assert.deepEqual(asked.slice(2), [thumbPath(rows[5])], "a failed ask is asked again when its row is seen again");
+  assert.match(h.roots.searchfeed.innerHTML, /findthumbpending/, "a thumbnail without bytes stays a placeholder");
+});
+
+test("DP-4c without an observer no remote thumbnail is asked for: the list keeps its placeholders", async () => {
+  const have = new Map(), asked = [];
+  const h = findFlow({
+    answers: [findAnswerFixture({ sections: [{ name: "this_chat", total: 3, more: 0, next: "", rows: thumbRows(3) }] })],
+    wide: false,
+    assetURL: p => have.get(p) || "",
+    resolveFile: async p => { asked.push(p); have.set(p, "blob:x"); return "blob:x"; },
+  });
+  await typeQuery(h, "shot");
+  await settle();
+  assert.deepEqual(asked, [], "nothing is fetched without a way to see the rows");
+  assert.match(h.roots.searchfeed.innerHTML, /findthumbpending/);
+});
+
+test("DP-4c a local shell's thumbnail is a route the browser loads itself: no transport ask, and no watch", async () => {
+  const asked = [];
+  const h = findFlow({
+    answers: [findAnswerFixture({ sections: [{ name: "this_chat", total: 1, more: 0, next: "", rows: thumbRows(1) }] })],
+    wide: false,
+    resolveFile: async p => { asked.push(p); return "blob:x"; },
+  });
+  await typeQuery(h, "shot");
+  await settle();
+  assert.deepEqual(asked, []);
+  assert.match(h.roots.searchfeed.innerHTML, /<img class="findthumb" src="\/api\/nodes\/poller-timeout\/assets\/1111111111111111"/);
+});

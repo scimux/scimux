@@ -220,3 +220,10 @@ test("DP-4 downloadAsset saves a file under its real name from the transport's U
   assert.equal(await downloadAsset(doc, async () => "", "/api/nodes/a/assets/gone", "gone.md"), "");
   assert.equal(clicks.length, 1, "no bytes, no download");
 });
+
+test("DP-4c a pending thumbnail names its route, so Find can watch it and ask only when its row is near the viewport", () => {
+  const pending = assetInlineHTML({ name: "photo.png", src: "", availability: "present", path: "/api/nodes/n/assets/a" });
+  assert.match(pending, /findthumbpending" role="img" aria-label="photo\.png" data-thumb="\/api\/nodes\/n\/assets\/a"/);
+  const loaded = assetInlineHTML({ name: "photo.png", src: "blob:x", availability: "present", path: "/api/nodes/n/assets/a" });
+  assert.doesNotMatch(loaded, /data-thumb/, "a thumbnail that has its source needs no watch");
+});
