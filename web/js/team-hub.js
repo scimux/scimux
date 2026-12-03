@@ -171,6 +171,7 @@ export function hubEntryHTML(entry, options = {}) {
   return `<button class="hub-open" data-hub-open="${esc(entry.kind + ":" + entry.id)}" data-hub-kind="${esc(entry.kind)}" data-hub-id="${esc(entry.id)}" data-hub-server="${esc(entry.server)}" aria-label="${esc(text)}"><span class="agent-logo">${icon}</span><span class="hub-name">${esc(entry.label)}</span>${entry.needsUpdate ? '<span class="hub-update">· needs to update</span>' : ""}${chip}</button>`;
 }
 
+// hubKindText says what a hub entry is; cards show it as the icon title and in the aria-label.
 export function hubKindText(section, entry) {
   if (entry.kind === "direct") return "Direct chat";
   if (entry.kind === "general") return "Everyone on " + section.serverName;
