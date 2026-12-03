@@ -75,7 +75,8 @@ func TestKindCommentListsOnlyComments(t *testing.T) {
 
 func TestPeopleRowsCarryAuthorProvenanceAndScope(t *testing.T) {
 	g, _, _ := peopleGen(t)
-	got := rowTexts(mustSearch(t, g, findquery.Query{}, browse).Rows)
+	kinds := findquery.Query{Kinds: []findquery.Kind{findquery.KindMessage, findquery.KindComment}}
+	got := rowTexts(mustSearch(t, g, kinds, browse).Rows)
 	if r := got["quarry-23 merged"]; r.Author != pAda || r.People != "shared" || r.Provenance != "" {
 		t.Fatalf("Ada's comment row = %+v, want her author id, the shared scope and no provenance", r)
 	}

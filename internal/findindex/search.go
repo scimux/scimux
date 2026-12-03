@@ -359,7 +359,7 @@ func queryHash(q findquery.Query, opt Options) string {
 
 // filtered reports whether q narrows the items by anything but text and scope.
 func filtered(q findquery.Query) bool {
-	return len(q.Kinds) > 0 || len(q.Formats) > 0 || q.From.Set || q.Until.Set
+	return len(q.Kinds) > 0 || len(q.Formats) > 0 || q.People != "" || q.From.Set || q.Until.Set
 }
 
 // resolveScope returns the chat key a scope names (empty when there is none),
@@ -505,6 +505,9 @@ func passes(e *entry, q findquery.Query, scope string) bool {
 	if len(q.Formats) > 0 && (e.item.Kind != KindFile || !slices.Contains(q.Formats, e.format)) {
 		return false
 	}
+	if q.People != "" && !peopleMember(e.item, q.People) {
+		return false
+	}
 	if scope != "" && e.owner != scope && !(e.item.Kind == KindNote && slices.Contains(e.rel, scope)) {
 		return false
 	}
@@ -632,7 +635,7 @@ func rowOf(h hit, bookmarked bool, terms string, opt Options) Row {
 	it := e.item
 	r := Row{Kind: it.Kind, ID: it.ID, Chat: it.Chat, Time: it.Time, Title: it.Title, Role: it.Role,
 		Address: it.Address, File: it.File, Owner: it.Owner, Bookmarked: bookmarked, Tier: h.tier,
-		Section: it.Heading}
+		Section: it.Heading, Author: it.Author, Provenance: it.Provenance, Agent: it.Agent, People: it.People}
 	if h.field >= 0 {
 		r.Field = e.fieldName(h.field)
 		b, m, a, _ := sessionlog.ExcerptSpaced(e.rawField(h.field), []rune(terms), opt.Before, opt.After)
@@ -647,7 +650,7 @@ func rowOf(h hit, bookmarked bool, terms string, opt Options) Row {
 // window: the title of a chat, note or file, the body of a message or bookmark.
 func browseHead(e *entry, opt Options) string {
 	field := 0
-	if k := e.item.Kind; k == KindMessage || k == KindBookmark {
+	if k := e.item.Kind; k == KindMessage || k == KindBookmark || k == KindComment {
 		field = 2
 	}
 	rs := []rune(e.rawField(field))

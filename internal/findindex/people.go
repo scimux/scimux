@@ -27,6 +27,23 @@ func peopleScope(src PeopleSource) string {
 	return "shared"
 }
 
+// peopleMember reports whether an item belongs to a People key. "people" names
+// the human-written People messages: comments, the sharer's typed turns and
+// files a seat attached, never forwarded or agent text. "rooms" names the room
+// messages only.
+func peopleMember(it Item, key string) bool {
+	if it.People == "" || (key == "rooms" && it.People != "room") {
+		return false
+	}
+	switch it.Kind {
+	case KindComment, KindFile:
+		return true
+	case KindMessage:
+		return it.Role == "user" && it.Provenance == ""
+	}
+	return false
+}
+
 // peopleState is one People copy's projection: its readers, the fold that
 // replays its comments, and its items. A copy this seat owns is read for its
 // comments only: its transcript is already a session log.
