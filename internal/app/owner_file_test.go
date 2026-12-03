@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -138,5 +139,27 @@ func TestOwnerFileWriteFailureLeavesNothing(t *testing.T) {
 	}
 	if left := leftoverTemps(t, dir); len(left) != 0 {
 		t.Fatalf("a write failure left temporary files: %v", left)
+	}
+}
+
+// A failing close (a filesystem fault at close) leaves no target and no temporary
+// file: the write is not published.
+func TestOwnerFileCloseFailureLeavesNothing(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "doc.json")
+	old := closeOwnerTemp
+	closeOwnerTemp = func(f *os.File) error {
+		_ = f.Close()
+		return errors.New("close failed")
+	}
+	t.Cleanup(func() { closeOwnerTemp = old })
+	if err := writeOwnerFileAtomic(path, ".doc-*.tmp", []byte("x")); err == nil {
+		t.Fatal("close failure was not reported")
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("target exists after a close failure: %v", err)
+	}
+	if left := leftoverTemps(t, dir); len(left) != 0 {
+		t.Fatalf("a close failure left temporary files: %v", left)
 	}
 }

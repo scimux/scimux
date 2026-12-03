@@ -11,6 +11,10 @@ var createOwnerTemp = func(dir, pattern string) (*os.File, error) {
 	return os.CreateTemp(dir, pattern)
 }
 
+// closeOwnerTemp closes the temporary file. Tests substitute a failing close: a
+// real close(2) after a successful write fails only on a filesystem fault.
+var closeOwnerTemp = func(f *os.File) error { return f.Close() }
+
 // writeOwnerFileAtomic publishes b at path through a unique owner-only temporary
 // file beside it, then renames it into place. The rename is what publishes the
 // value, so a failure at any earlier step leaves the old document and no debris.
@@ -31,8 +35,7 @@ func writeOwnerFileAtomic(path, pattern string, b []byte) error {
 		f.Close()
 		return err
 	}
-	// Close fails only on a filesystem error at close; no test can provoke it. coverage-exempt: close(2) after a successful write.
-	if err := f.Close(); err != nil {
+	if err := closeOwnerTemp(f); err != nil {
 		return err
 	}
 	return os.Rename(tmp, path)

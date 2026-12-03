@@ -344,3 +344,26 @@ func TestGenieUpdateRefusesAScratchFolderThatIsNotADirectory(t *testing.T) {
 		t.Fatal("update saved over a scratch path that is a file")
 	}
 }
+
+// A list that cannot be encoded is not published, and the folder made for the
+// Genie that was refused is removed.
+func TestGenieEncodeFailureKeepsTheListAndRemovesTheFolder(t *testing.T) {
+	a := genieApp(t)
+	ada := mustCreate(t, a, genieInput{Name: "Ada", Harness: "claude"})
+	old := marshalGenies
+	marshalGenies = func(v any, prefix, indent string) ([]byte, error) {
+		return nil, errors.New("encode failed")
+	}
+	t.Cleanup(func() { marshalGenies = old })
+	if _, err := a.createGenie(genieInput{Name: "Ben", Harness: "codex"}); err == nil {
+		t.Fatal("create succeeded through an encode failure")
+	}
+	list, err := a.listGenies()
+	if err != nil || len(list) != 1 || list[0].ID != ada.ID {
+		t.Fatalf("after an encode failure listGenies() = %+v, %v; want Ada only", list, err)
+	}
+	entries, _ := os.ReadDir(a.genieDir)
+	if len(entries) != 1 {
+		t.Fatalf("genie folders after an encode failure = %d, want Ada's only", len(entries))
+	}
+}

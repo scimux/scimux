@@ -68,3 +68,11 @@ func TestGenieFieldBound(t *testing.T) {
 		t.Fatalf("65-byte field reason = %q, want too_long", got)
 	}
 }
+
+// The refusal reads as its reason, so a log line names the rule that refused.
+func TestGenieRefusalErrorNamesTheReason(t *testing.T) {
+	err := genieRefusal{Reason: "reserved", Field: "name"}
+	if got := err.Error(); got != "genie refused: reserved" {
+		t.Fatalf("Error() = %q, want the reason named", got)
+	}
+}

@@ -164,10 +164,13 @@ func (a *app) readGenies() ([]genie, error) {
 	return f.Genies, nil
 }
 
+// marshalGenies encodes the list. A plain struct cannot fail to marshal; the seam
+// lets a test exercise the error return all the same.
+var marshalGenies = json.MarshalIndent
+
 // writeGenies publishes the whole list through the owner-only atomic writer.
 func (a *app) writeGenies(list []genie) error {
-	b, err := json.MarshalIndent(genieFile{Genies: list}, "", "  ")
-	// coverage-exempt: a plain struct of strings, bools and a slice cannot fail to marshal.
+	b, err := marshalGenies(genieFile{Genies: list}, "", "  ")
 	if err != nil {
 		return err
 	}
