@@ -4552,3 +4552,32 @@ test("DP-3a ↓ enters the list on row 0 after a bare type:<kind>, typed or chos
   await settle();
   listEntered(c, "chooser type:file");
 });
+
+/* DP-4b: in a remote shell the transport's object URL is a blob: URL the channel cannot carry, so a
+   text preview reads it with the platform fetch (bounded by its Range), never through the channel. */
+test("DP-4b a remote text preview reads the transport's object URL with the platform fetch, and the channel never sees a blob URL", async () => {
+  const have = new Map(), platform = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, opts) => {
+    platform.push({ url, opts: opts || {} });
+    return { ok: true, status: 200, text: async () => "# Plan\nship it" };
+  };
+  try {
+    const h = findFlow({
+      answers: [g10FileAnswer(g10FileRow())],
+      assetURL: p => have.get(p) || "",
+      resolveFile: async p => { have.set(p, "blob:plan"); return "blob:plan"; },
+    });
+    await typeQuery(h, "plan");
+    key(h, "ArrowDown");
+    key(h, "ArrowRight");
+    await settle();
+    await settle();
+    assert.deepEqual(platform.map(c => c.url), ["blob:plan"], "the platform fetch reads the object URL once");
+    assert.equal(platform[0].opts.headers.Range, "bytes=0-4095", "the read stays bounded to the preview's first bytes");
+    assert.equal(h.calls.some(c => c.url.startsWith("blob:")), false, "the channel never carries a blob URL");
+    assert.match(h.roots.searchpreview.innerHTML, /findpreviewtext/);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
