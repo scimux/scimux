@@ -71,3 +71,52 @@ test("Genie answer feed escapes rows, collapses steps, and exposes permission/tr
   assert.match(html, /data-genie-deny="2"/);
   assert.match(html, /data-genie-trust/);
 });
+
+test("Genie command edge inputs cover unavailable and ambiguous configuration", () => {
+  assert.equal(parseGenieCommand(null, null), null);
+  assert.equal(parseGenieCommand("ask: check", [{ name: "Ada", default: true }, { name: "Ben", default: true }]), null);
+  assert.equal(genieNameCompletion(null, genies), null);
+  assert.equal(genieNameCompletion('"as', genies), null, "quoted text is not a command completion");
+  assert.equal(genieNameCompletion("as", []), null, "ask requires exactly one default");
+  assert.equal(genieNameCompletion("Ada:", genies), null, "a completed key has no ghost");
+  assert.equal(genieNameCompletion("ad", [{ name: "Ada" }, null, { name: 7 }]).key, "Ada:");
+});
+
+test("Genie action guards cover composition, empty copy, modifier variants, and unknown rows", () => {
+  const rows = [{ kind: "answer" }, { kind: "other" }];
+  assert.equal(genieBarAction({ question: "x" }, { key: "Enter", isComposing: true }), null);
+  assert.equal(genieBarAction({ question: "x", composing: true }, { key: "Enter" }), null);
+  assert.equal(genieBarAction({ zone: "field", question: " " }, { key: "Enter" }), null);
+  assert.equal(genieBarAction({ zone: "field", question: "x" }, { key: "ArrowDown" }), null);
+  assert.equal(genieBarAction({ zone: "field", rows: [] }, { key: "c", ctrlKey: true }), null);
+  assert.equal(genieBarAction({ zone: "field", rows }, { key: "C", ctrlKey: true, altKey: true }), null);
+  assert.equal(genieBarAction({ zone: "list", selected: 8, rows }, { key: "Enter" }), null);
+  assert.equal(genieBarAction({ zone: "list", selected: 1, rows }, { key: "Enter" }), null);
+});
+
+test("Genie feed handles empty steps, absent choices, fallback labels, and unavailable rows", () => {
+  const empty = genieFeedHTML({ answers: null, steps: 2, step_list: null, pending_permission: {
+    options: [{ kind: "other", key: "x" }],
+  }, trust_needed: true, status: "<waiting>" });
+  assert.match(empty, /Show steps \(2\)/);
+  assert.doesNotMatch(empty, /<ol>/);
+  assert.match(empty, /data-genie-allow="" disabled/);
+  assert.match(empty, /data-genie-deny="" disabled/);
+  assert.match(empty, /Genie wants to use a tool/);
+  assert.match(empty, /Claude asks to trust the Genie/);
+  assert.match(empty, /&lt;waiting&gt;/);
+  assert.doesNotMatch(empty, /genieprogress/);
+
+  const defaults = genieFeedHTML({
+    answers: [{}, { text: "chosen" }], zone: "list", selected: 0,
+    steps: 1, step_list: [{ kind: "read" }, {}],
+    pending_permission: { title: "", options: [
+      { kind: "allow_always", key: "A" }, { kind: "reject_always", key: "D" },
+    ] },
+  }, text => `!${text}!`);
+  assert.match(defaults, /class="genieanswer selected"/);
+  assert.match(defaults, /class="genieanswer"/);
+  assert.match(defaults, /!Step!/);
+  assert.match(defaults, /data-genie-allow="!A!"/);
+  assert.match(defaults, /data-genie-deny="!D!"/);
+});
