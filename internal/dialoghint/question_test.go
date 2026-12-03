@@ -1,6 +1,9 @@
 package dialoghint
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // Synthetic AX question panes. Invented labels only.
 
@@ -132,6 +135,37 @@ func TestAXQuestion(t *testing.T) {
 	t.Run("non-consecutive numbers", func(t *testing.T) {
 		if _, ok := AXQuestion(axNonConsecutive); ok {
 			t.Fatal("non-consecutive option numbers must reject the whole layout, not a 1–2 prefix")
+		}
+	})
+
+	t.Run("ignores text above the dialog", func(t *testing.T) {
+		pane := "Earlier note.\n" +
+			"1. Alpha\n" +
+			"2. Beta\n" +
+			"> quoted line from the earlier note\n" +
+			"\n" +
+			"Questions: Colour (answered), Size\n" +
+			"> Which size should the sample box use for the\n" +
+			"> second test run?\n" +
+			"1. Small (Recommended) — Fits the narrow column.\n" +
+			"2. Large — Easier to read on a phone.\n" +
+			"Escape to cancel"
+		got, ok := AXQuestion(pane)
+		if !ok {
+			t.Fatal("AXQuestion must parse the dialog and ignore the earlier list and quoted line")
+		}
+		if got.Text != "Which size should the sample box use for the second test run?" {
+			t.Fatalf("text = %q, want only the question directly above the dialog", got.Text)
+		}
+		if strings.Contains(got.Text, "quoted") || strings.Contains(got.Text, "Alpha") {
+			t.Fatalf("text = %q, want nothing from above the dialog", got.Text)
+		}
+		if len(got.Headers) != 2 || got.Headers[0].Name != "Colour" || !got.Headers[0].Answered ||
+			got.Headers[1].Name != "Size" || got.Headers[1].Answered {
+			t.Fatalf("headers = %+v, want the Questions line directly above the question", got.Headers)
+		}
+		if len(got.Options) != 2 || got.Options[0].Label != "Small (Recommended)" || got.Options[1].Label != "Large" {
+			t.Fatalf("options = %+v, want the dialog's numbered run", got.Options)
 		}
 	})
 }
