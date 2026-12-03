@@ -166,9 +166,8 @@ func (a *app) readGenies() ([]genie, error) {
 
 // writeGenies publishes the whole list through the owner-only atomic writer.
 func (a *app) writeGenies(list []genie) error {
-	// coverage-exempt: a plain struct of strings, bools and a slice cannot fail to
-	// marshal, so this error arm has no input that reaches it.
 	b, err := json.MarshalIndent(genieFile{Genies: list}, "", "  ")
+	// coverage-exempt: a plain struct of strings, bools and a slice cannot fail to marshal.
 	if err != nil {
 		return err
 	}
