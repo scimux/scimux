@@ -1173,6 +1173,7 @@ function findFlow(overrides = {}){
       assetURL: overrides.assetURL,
       focusJump: overrides.focusJump || ((plan, t) => focusJumps.push({ plan, kind: t.kind, via: t.via })),
       download: t => downloads.push(t),
+      isApple: overrides.isApple,
       copyText: "copyText" in overrides ? overrides.copyText : (t => copies.push(t)),
       startNewActivity: overrides.startNewActivity || (t => newActivity.push(t)),
       checkTarget: overrides.checkTarget,
@@ -4308,4 +4309,37 @@ test("F11: a newer typed query aborts the request in flight, and only the newer 
   assert.equal(signals.length, 2, "one request per query");
   assert.equal(signals[0].aborted, true, "the older request is aborted");
   assert.match(h.roots.searchfeed.innerHTML, /findrow/, "the newer answer shows");
+});
+
+/* ---------- G13c F13: shortcut labels per platform (⌘ and ⌥ on Apple, Ctrl and Alt elsewhere) ---------- */
+test("F13: a file's preview names ⌘ and ⇧ on Apple platforms, and Ctrl and Shift elsewhere", () => {
+  const file = { kind: "file", id: "file|1", field: "filename", title: "photo.png", time: "", excerpt: { match: "photo.png" },
+    chat: { node: "poller-timeout", title: "poller timeout" }, file: { asset_id: "9".repeat(16), availability: "present" } };
+  const elsewhere = find.findPreviewHTML(file, { esc, apple: false });
+  assert.match(elsewhere, /Download <kbd>Ctrl\+Enter<\/kbd>/);
+  assert.match(elsewhere, /Preview <kbd>Shift\+Enter<\/kbd>/);
+  assert.doesNotMatch(elsewhere, /⌘|⇧/, "no Apple modifier glyph off Apple");
+  const apple = find.findPreviewHTML(file, { esc, apple: true });
+  assert.match(apple, /Download <kbd>⌘Enter<\/kbd>/);
+  assert.match(apple, /Preview <kbd>⇧Enter<\/kbd>/);
+});
+
+test("F13: a message's preview names Alt for Copy elsewhere and ⌥ on Apple platforms", () => {
+  const msg = { kind: "message", id: "message|1", field: "text", time: "", excerpt: { before: "x ", match: "poller", after: "" },
+    chat: { node: "poller-timeout", title: "poller timeout" }, address: { segment: 0, record: 2 } };
+  assert.match(find.findPreviewHTML(msg, { esc, apple: false }), /Copy text <kbd>Alt\+Enter<\/kbd>/);
+  assert.match(find.findPreviewHTML(msg, { esc, apple: true }), /Copy text <kbd>⌥Enter<\/kbd>/);
+});
+
+test("F13: the feature asks its shell for the platform, so a file's preview off Apple says Ctrl+Enter", async () => {
+  const row = { kind: "file", id: "file|aaaa|0|4", field: "filename", time: "2026-11-01T08:05:00Z", title: "photo.png",
+    excerpt: { before: "", match: "photo.png", after: "" },
+    chat: { kind: "live", node: "poller-timeout", uid: "aaaaaaaaaaaaaaaa", title: "poller timeout", archived: false },
+    address: { segment: 0, record: 4 }, file: { asset_id: "9".repeat(16), availability: "present" }, bookmarked: false };
+  const h = routeFlow(row, { wide: true, isApple: () => false });
+  await typeQuery(h, "photo");
+  key(h, "ArrowDown");
+  key(h, "ArrowRight");
+  await settle();
+  assert.match(h.roots.searchpreview.innerHTML, /Download <kbd>Ctrl\+Enter<\/kbd>/);
 });
