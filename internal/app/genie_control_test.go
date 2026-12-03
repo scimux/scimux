@@ -95,3 +95,26 @@ func TestGenieDeleteStopsTheSessionRemovesScratchKeepsLog(t *testing.T) {
 		t.Fatalf("session log after delete: %v; the log must stay", err)
 	}
 }
+
+func TestGenieWarmRoutePreparesOneSessionWithoutSending(t *testing.T) {
+	a := newTestApp(t, &fakeTmux{})
+	proc := &genieCountingProc{stubProc: &stubProc{}}
+	a.testProc = proc
+	h := newTestHandler(t, a)
+	if _, err := a.createGenie(genieInput{Name: "Ada", Harness: "codex"}); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		rec := routeRequest(h, http.MethodPost, "/api/genies/ada/warm", "", true)
+		if rec.Code != http.StatusNoContent {
+			t.Fatalf("warm attempt %d = %d %s, want 204", i+1, rec.Code, rec.Body)
+		}
+	}
+	launches, prompts := proc.counts()
+	if launches != 1 || len(prompts) != 0 {
+		t.Fatalf("warm launched %d sessions and sent prompts %q, want one launch and none", launches, prompts)
+	}
+	if rec := routeRequest(h, http.MethodPost, "/api/genies/missing/warm", "", true); rec.Code != http.StatusNotFound {
+		t.Fatalf("unknown Genie warm = %d, want 404", rec.Code)
+	}
+}
