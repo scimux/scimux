@@ -4792,3 +4792,115 @@ test("Escape stops an active Genie before closing the bar, then resets it", asyn
   assert.equal(calls.filter(([path]) => path.endsWith("/stop")).length, 1);
   assert.equal(calls.filter(([path]) => path.endsWith("/reset")).length, 1);
 });
+
+test("answer polling appends follow-ups in memory and keyboard, shortcut, and tap copy the right row", async () => {
+  const calls = [], copies = [];
+  let askCount = 0;
+  const h = createFeature({ extraDeps: {
+    copyText: text => copies.push(text),
+    api: async (path, opts = {}) => {
+      calls.push([path, opts]);
+      if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+      if (path.endsWith("/ask")) { askCount++; return {}; }
+      if (path.includes("/answers?")) {
+        const after = new URLSearchParams(path.split("?")[1]).get("after");
+        if (askCount === 0) return { answers: [], busy: false, next: 0 };
+        if (after === "0") return { answers: [{ seq: 1, text: "First answer" }], steps: 1, step_list: [{ title: "Read" }], busy: false, next: 1 };
+        return { answers: [{ seq: 2, text: "Follow-up answer" }], busy: false, next: 2 };
+      }
+      return {};
+    },
+  } });
+  h.roots.searchfeed.scrollHeight = 100;
+  h.feature.bind();
+  h.feature.open();
+  await settle();
+  await inputSearch(h, "Ada: count files");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  await settle();
+  assert.match(h.roots.searchfeed.innerHTML, /First answer/);
+  assert.match(h.roots.searchfeed.innerHTML, /Show steps/);
+  assert.ok(h.roots.searchfeed.scrollTop > 0, "new answers keep the newest row in view");
+  h.roots.searchoverlay.dispatch("keydown", { key: "c", metaKey: true, preventDefault(){}, stopPropagation(){} });
+  assert.deepEqual(copies, ["First answer"]);
+
+  await inputSearch(h, "and in /work/demo");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  await settle();
+  assert.match(h.roots.searchfeed.innerHTML, /First answer/);
+  assert.match(h.roots.searchfeed.innerHTML, /Follow-up answer/);
+  h.roots.searchoverlay.dispatch("keydown", { key: "ArrowDown", preventDefault(){}, stopPropagation(){} });
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  assert.deepEqual(copies, ["First answer", "First answer"], "Enter copies the selected row");
+  const tapped = { dataset: { genieRow: "1" }, closest(sel){ return sel === "[data-genie-row]" ? this : null; } };
+  h.roots.searchfeed.dispatch("click", { target: tapped });
+  assert.deepEqual(copies, ["First answer", "First answer", "Follow-up answer"], "tapping a row copies it");
+  assert.deepEqual([...h.storage._map.keys()], [], "questions and answers never enter browser storage");
+  assert.equal(calls.filter(([path]) => path.endsWith("/ask")).length, 2);
+});
+
+test("permission and trust requests are inline rows with keyboard and tap actions", async () => {
+  const calls = [];
+  let permission = true, trust = false;
+  const h = createFeature({ extraDeps: { api: async (path, opts = {}) => {
+    calls.push([path, opts]);
+    if (path === "/api/genies") return { genies: [{ name: "Ada", node_id: "11111111111111111111111111111111", default: true }] };
+    if (path.includes("/answers?")) return { answers: [], busy: false, next: 0,
+      pending_permission: permission ? { request_id: "request-1", title: "read files", options: [
+        { key: "y", kind: "allow" }, { key: "n", kind: "reject" },
+      ] } : null, trust_needed: trust };
+    if (path.endsWith("/key")) { permission = false; trust = true; return {}; }
+    if (path.endsWith("/trust")) { trust = false; return {}; }
+    return {};
+  } } });
+  h.feature.bind();
+  h.feature.open();
+  await settle();
+  await inputSearch(h, "Ada: inspect files");
+  await settle();
+  assert.match(h.roots.searchfeed.innerHTML, /data-genie-allow="y"/);
+  assert.match(h.roots.searchfeed.innerHTML, /data-genie-deny="n"/);
+  h.roots.searchoverlay.dispatch("keydown", { key: "ArrowDown", preventDefault(){}, stopPropagation(){} });
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  await settle();
+  assert.equal(JSON.parse(calls.find(([path]) => path.endsWith("/key"))[1].body).key, "y");
+  assert.match(h.roots.searchfeed.innerHTML, /data-genie-trust/);
+  const trustButton = { closest(sel){ return sel === "[data-genie-trust]" ? this : null; } };
+  h.roots.searchfeed.dispatch("click", { target: trustButton });
+  await settle();
+  assert.equal(calls.filter(([path]) => path.endsWith("/trust")).length, 1);
+  assert.doesNotMatch(h.roots.searchfeed.innerHTML, /data-genie-trust/);
+});
+
+test("Genie refusals show brief not-ready and busy status text", async () => {
+  for (const [status, message] of [[0, "not_ready"], [409, "busy"]]) {
+    const h = createFeature({ extraDeps: { api: async (path) => {
+      if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+      if (path.endsWith("/ask")) { const err = new Error(JSON.stringify({ reason: message })); err.status = status; throw err; }
+      if (path.includes("/answers?")) return { answers: [], busy: false, next: 0 };
+      return {};
+    } } });
+    h.feature.bind(); h.feature.open(); await settle();
+    await inputSearch(h, "Ada: check status");
+    h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+    await settle();
+    assert.match(h.roots.searchfeed.innerHTML, new RegExp(status === 409 ? "still answering" : "still starting"));
+    assert.equal(h.roots.searchinput.disabled, false);
+  }
+});
+
+test("Backspace in an empty Genie field removes the chip and resets the session", async () => {
+  const calls = [];
+  const h = createFeature({ extraDeps: { api: async path => {
+    calls.push(path);
+    if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle();
+  await inputSearch(h, "Ada: count files");
+  await inputSearch(h, "");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Backspace", preventDefault(){}, stopPropagation(){} });
+  await settle();
+  assert.equal(h.roots.searchpanel.dataset.mode, "");
+  assert.equal(calls.filter(path => path.endsWith("/reset")).length, 1);
+});
