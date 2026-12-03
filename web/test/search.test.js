@@ -1172,6 +1172,8 @@ function findFlow(overrides = {}){
       onOwnerTurn: overrides.onOwnerTurn || (o => owners.push(o)),
       assetURL: overrides.assetURL,
       getComputedStyle: overrides.getComputedStyle,
+      resolveFile: overrides.resolveFile,
+      readURL: overrides.readURL,
       focusJump: overrides.focusJump || ((plan, t) => focusJumps.push({ plan, kind: t.kind, via: t.via })),
       download: t => downloads.push(t),
       isApple: overrides.isApple,
@@ -4469,4 +4471,40 @@ test("DP-2 the ghost is placed over the input's box and carries its typography w
   assert.equal(g.top, "9px");
   assert.equal(g.height, "34px");
   assert.equal(ghostOf(h), "iles:");
+});
+
+/* DP-4: Find's thumbnails, previews and downloads read their bytes through the asset transport
+   (the one chat attachments use), never through a route the browser would fetch on its own. */
+test("DP-4 a compact file thumbnail is drawn from the asset transport: the bytes are asked for, and the thumbnail shows once they arrive", async () => {
+  const have = new Map(), asked = [];
+  const h = findFlow({
+    wide: false,
+    answers: [g10FileAnswer(g10FileRow({ title: "photo.png" }))],
+    assetURL: p => have.get(p) || "",
+    resolveFile: async p => { asked.push(p); have.set(p, "blob:photo"); return "blob:photo"; },
+  });
+  await typeQuery(h, "photo");
+  assert.equal(/src="\/api\/nodes\//.test(h.roots.searchfeed.innerHTML), false, "no raw route is an image source");
+  await settle();
+  assert.deepEqual(asked, ["/api/nodes/poller-timeout/assets/cccccccccccccccc"]);
+  assert.match(h.roots.searchfeed.innerHTML, /<img class="findthumb" src="blob:photo"/);
+});
+
+test("DP-4 a text preview reads the file through the asset transport: the route is never fetched by Find", async () => {
+  const have = new Map(), reads = [], routed = [];
+  const h = findFlow({
+    answers: [g10FileAnswer(g10FileRow())],
+    assetURL: p => have.get(p) || "",
+    resolveFile: async p => { have.set(p, "blob:plan"); return "blob:plan"; },
+    readURL: async url => { reads.push(url); return { ok: true, status: 200, text: async () => "# Plan\nship it" }; },
+    assetFn: () => { routed.push(1); return { ok: false, status: 404 }; },
+  });
+  await typeQuery(h, "plan");
+  key(h, "ArrowDown");
+  key(h, "ArrowRight");
+  await settle();
+  await settle();
+  assert.deepEqual(reads, ["blob:plan"], "the text is read from the transport's URL");
+  assert.deepEqual(routed, [], "the route itself is never fetched");
+  assert.match(h.roots.searchpreview.innerHTML, /findpreviewtext/);
 });

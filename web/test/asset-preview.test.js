@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createAssetPreview, bindAssetPreviewLinks } from "../js/asset-preview.js";
+import { createAssetPreview, bindAssetPreviewLinks, assetInlineHTML } from "../js/asset-preview.js";
 
 function target(){
   const listeners = new Map();
@@ -186,4 +186,11 @@ test("setAssetLink names the download and points at the resolved URL", () => {
   ap.setAssetLink(link, "/transport/api/nodes/n/assets/a_2", "plan.md");
   assert.equal(link.href, "/transport/api/nodes/n/assets/a_2");
   assert.equal(link.download, "plan.md");
+});
+
+test("DP-4 an image whose bytes are not on the page yet shows a loading placeholder, never an image with an empty source", () => {
+  const html = assetInlineHTML({ name: "photo.png", src: "", availability: "present" });
+  assert.doesNotMatch(html, /<img/, "no image without a source");
+  assert.match(html, /findthumbpending/);
+  assert.match(html, /aria-label="photo\.png"/);
 });
