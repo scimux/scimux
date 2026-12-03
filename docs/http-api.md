@@ -1369,7 +1369,15 @@ session is started with no first prompt, and nothing is sent to its agent until
 this route is called. At most two Genies are warm; a third evicts the least
 recently used one, which starts again on demand. Its log stays. While a
 Claude Genie's workspace trust is unanswered the question is refused with `409`
-and `{"reason": "trust_needed"}` and reaches no agent.
+and `{"reason": "trust_needed"}` and reaches no agent. A question waits for a
+Claude Genie's session to start (up to about a minute); when it never starts,
+or its launch failed, the question is refused with `409` and
+`{"reason": "not_ready"}` and reaches no agent.
+
+A Genie without Auto-approve gets a read-only lease for the question: read and
+search tools run without asking, and every other request waits for the bar
+(`pending_permission`). With Auto-approve on, the full lease applies (the
+existing auto-approve rules).
 
 ### `POST /api/genies/{name}/trust`
 
@@ -1390,6 +1398,14 @@ alternatives. Tool steps are a collapsed `steps` count; `steps=1` adds
 question runs. When the turn has finished (an answer follows the question and
 the agent is not active), the lock is released and `busy` is false. A bad
 `after` is `400`; an unknown Genie is `404`.
+
+`pending_permission` is present while the Genie's agent waits on a permission
+the bar must answer (a write, a command, or any tool that is not read or
+search under a Genie without Auto-approve). It carries `request_id`, `title`,
+`tool_kind`, `options` and `reason`, and is answered through the existing
+`POST /api/nodes/{id}/key` route with that `request_id` (or `dialog_id` for a
+Claude dialog). A workspace-trust prompt is never a permission; it is
+`trust_needed` in the list.
 
 ### `POST /api/genies/{name}/stop` and `POST /api/genies/{name}/reset`
 
