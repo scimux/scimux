@@ -125,3 +125,27 @@ func axRunComplete(lines []string, start, cancel, n int) bool {
 	}
 	return count == n
 }
+
+// LetteredOption is one lettered choice from a y/n style menu such as
+// "y. Submit answers". Key is the lowercase letter the prompt accepts and
+// Label is the text after the letter.
+type LetteredOption struct {
+	Key   string `json:"key"`
+	Label string `json:"label"`
+}
+
+// LetteredOptions returns the lettered menu that the "Enter y/n:" prompt
+// closes, when the prompt's letters equal the menu's letters. It is
+// description-only: pane text never creates attention.
+func LetteredOptions(pane string) ([]LetteredOption, bool) {
+	return nil, false
+}
+
+// AXReview parses Claude's review step after several questions are answered:
+// an optional "Questions:" line, "Review your answers", then one "> question"
+// line followed by one "→ answer" line per pair, closed by a lettered y/n
+// menu. Text is "Review your answers" followed by one "question → answer"
+// line per pair, joined with newlines. Options are the lettered menu.
+func AXReview(pane string) (AXQuestionView, bool) {
+	return AXQuestionView{}, false
+}

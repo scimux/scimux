@@ -180,6 +180,30 @@ type PendingPermission struct {
 	// identity. Manual says no safe action list could be derived.
 	Dialog bool `json:"dialog,omitempty"`
 	Manual bool `json:"manual,omitempty"`
+	// Question is the description-only question view of a visible question
+	// dialog. It never creates attention and never adds a key.
+	Question *PermissionQuestion `json:"question,omitempty"`
+}
+
+// PermissionQuestion mirrors the conversation API's perm_question JSON. It is
+// a worker-local copy so this package never imports the app's dialoghint.
+type PermissionQuestion struct {
+	Headers []PermissionQuestionHeader `json:"headers"`
+	Text    string                     `json:"text"`
+	Options []PermissionQuestionOption `json:"options"`
+}
+
+// PermissionQuestionHeader is one "Questions:" name and its answered flag.
+type PermissionQuestionHeader struct {
+	Name     string `json:"name"`
+	Answered bool   `json:"answered"`
+}
+
+// PermissionQuestionOption is one option shown on a question card.
+type PermissionQuestionOption struct {
+	Key         string `json:"key"`
+	Label       string `json:"label"`
+	Description string `json:"description,omitempty"`
 }
 
 type PermissionBoundary struct {
