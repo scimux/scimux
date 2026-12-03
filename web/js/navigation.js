@@ -198,5 +198,13 @@ export function journeyToggleState(open){
   };
 }
 
-/* DP-6 red stub: today's behaviour (no pane change after a chat is chosen). */
-export function chatPaneAfterSelection(){ return null; }
+/* ---------- a chat chosen from over the chat (DP-6) ---------- */
+
+/* A chat chosen from a list that sits over it (Find's jumps, People, a bookmark
+   source's preview, the team panel) must also bring the chat forward on a phone.
+   Otherwise the Activities drawer and its scrim stay on top and swallow every tap.
+   Desktop has no pane stack, so there is nothing to change. The caller applies
+   the descriptor (applyNavAction ignores null). */
+export function chatPaneAfterSelection({ isDesktop } = {}){
+  return isDesktop ? null : { type: "setLevel", level: 1 };
+}

@@ -101,7 +101,8 @@ func TestOpenChatFromThePreviewJumpsAndKeepsTheSearchTrail(t *testing.T) {
 	if fn == "" {
 		t.Fatal("the preview head's Open chat needs a handler")
 	}
-	for _, want := range []string{"pendingJump", "chatFeature.invalidate()", `select(`, "RETURN_SEARCH"} {
+	// DP-6: the jump goes through selectShowingChat, which also brings the chat forward on a phone.
+	for _, want := range []string{"pendingJump", "chatFeature.invalidate()", `selectShowingChat(`, "RETURN_SEARCH"} {
 		if !strings.Contains(fn, want) {
 			t.Errorf("Open chat must %s; got %q", want, fn)
 		}
