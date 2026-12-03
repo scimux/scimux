@@ -50,3 +50,19 @@ test('remote native upload prepares only returned managed attachment leaves', as
  await (await transport.fetchImpl('/api/nodes/drive/attachments',{method:'POST'})).json();
  assert.equal(transport.assetURL(path),'blob:synthetic');assert.equal(calls.length,2);
 });
+
+test('DP-4 retryAsset loads a local file over the channel when the page does not have it, once, and an arbitrary URL never leaves', async () => {
+  const path = '/api/nodes/poller-timeout/assets/aaaaaaaaaaaaaaaa';
+  const calls = [];
+  const transport = createRemoteAssetTransport({
+    channel: async url => { calls.push(url); return new Response('plan', {headers: {'Content-Type': 'text/markdown'}}); },
+    assets: new Map(), createObjectURL: blob => 'blob:plan-' + blob.size,
+  });
+  assert.equal(transport.assetURL(path), '', 'not on the page yet');
+  assert.equal(await transport.retryAsset(path), 'blob:plan-4', 'the bytes arrive over the channel and get an object URL');
+  assert.equal(transport.assetURL(path), 'blob:plan-4');
+  assert.equal(await transport.retryAsset(path), 'blob:plan-4');
+  assert.deepEqual(calls, [path], 'fetched once');
+  assert.equal(await transport.retryAsset('https://elsewhere/plan.md'), '', 'an arbitrary URL never leaves the channel');
+  assert.deepEqual(calls, [path]);
+});
