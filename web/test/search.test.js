@@ -4730,6 +4730,8 @@ test("Genie chip pre-warms without asking; field edits, down and Escape never se
   assert.equal(calls.filter(([path]) => path.endsWith("/ask")).length, 0);
   h.roots.searchoverlay.dispatch("keydown", { key: "ArrowDown", preventDefault(){}, stopPropagation(){} });
   assert.equal(calls.filter(([path]) => path.endsWith("/ask")).length, 0);
+  h.roots.searchoverlay.dispatch("keydown", { key: "Escape", isComposing: true, preventDefault(){}, stopPropagation(){} });
+  assert.equal(h.roots.searchoverlay.hidden, false, "composition keeps Escape from closing the session");
   h.roots.searchoverlay.dispatch("keydown", { key: "Escape", preventDefault(){}, stopPropagation(){} });
   await settle();
   assert.equal(calls.filter(([path]) => path.endsWith("/ask")).length, 0);
@@ -4743,6 +4745,22 @@ test("without the app API adapter, opening Find does not route its search fetch 
   h.feature.open();
   await settle();
   assert.deepEqual(paths, []);
+});
+
+test("Tab accepts the unique Genie-name and ask completions shown by the ghost", async () => {
+  const calls = [];
+  const h = createFeature({ extraDeps: { api: async path => {
+    calls.push(path);
+    if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle();
+  await inputSearch(h, "as");
+  assert.match(h.roots.searchghost.innerHTML, /findghosttail">k:/);
+  h.roots.searchoverlay.dispatch("keydown", { key: "Tab", preventDefault(){}, stopPropagation(){} });
+  await settle();
+  assert.equal(h.roots.searchpanel.dataset.mode, "genie");
+  assert.equal(calls.filter(path => path.endsWith("/warm")).length, 1);
 });
 
 test("Enter sends exactly the field text to the selected Genie and locks while busy", async () => {
@@ -4834,6 +4852,11 @@ test("answer polling appends follow-ups in memory and keyboard, shortcut, and ta
   await settle();
   assert.match(h.roots.searchfeed.innerHTML, /First answer/);
   assert.match(h.roots.searchfeed.innerHTML, /Follow-up answer/);
+  let rowFocuses = 0;
+  h.roots.searchfeed.querySelector = () => ({ focus(){ rowFocuses++; } });
+  h.roots.searchoverlay.dispatch("keydown", { key: "ArrowDown", preventDefault(){}, stopPropagation(){} });
+  assert.equal(rowFocuses, 1, "the selected answer row receives focus");
+  h.roots.searchoverlay.dispatch("keydown", { key: "ArrowUp", preventDefault(){}, stopPropagation(){} });
   h.roots.searchoverlay.dispatch("keydown", { key: "ArrowDown", preventDefault(){}, stopPropagation(){} });
   h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
   assert.deepEqual(copies, ["First answer", "First answer"], "Enter copies the selected row");
@@ -4872,6 +4895,7 @@ test("copy reports an asynchronous clipboard refusal and tolerates a missing cli
 test("permission and trust requests are inline rows with keyboard and tap actions", async () => {
   const calls = [];
   let permission = true, trust = false;
+  let trustCalls = 0;
   const h = createFeature({ extraDeps: { api: async (path, opts = {}) => {
     calls.push([path, opts]);
     if (path === "/api/genies") return { genies: [{ name: "Ada", node_id: "11111111111111111111111111111111", default: true }] };
@@ -4880,7 +4904,7 @@ test("permission and trust requests are inline rows with keyboard and tap action
         { key: "y", kind: "allow" }, { key: "n", kind: "reject" },
       ] } : null, trust_needed: trust };
     if (path.endsWith("/key")) { permission = false; trust = true; return {}; }
-    if (path.endsWith("/trust")) { trust = false; return {}; }
+    if (path.endsWith("/trust")) { trustCalls++; if (trustCalls > 1) trust = false; return {}; }
     return {};
   } } });
   h.feature.bind();
@@ -4895,10 +4919,14 @@ test("permission and trust requests are inline rows with keyboard and tap action
   await settle();
   assert.equal(JSON.parse(calls.find(([path]) => path.endsWith("/key"))[1].body).key, "y");
   assert.match(h.roots.searchfeed.innerHTML, /data-genie-trust/);
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  await settle();
+  assert.equal(trustCalls, 1, "Enter invokes the selected Trust action");
+  assert.match(h.roots.searchfeed.innerHTML, /data-genie-trust/);
   const trustButton = { closest(sel){ return sel === "[data-genie-trust]" ? this : null; } };
   h.roots.searchfeed.dispatch("click", { target: trustButton });
   await settle();
-  assert.equal(calls.filter(([path]) => path.endsWith("/trust")).length, 1);
+  assert.equal(calls.filter(([path]) => path.endsWith("/trust")).length, 2);
   assert.doesNotMatch(h.roots.searchfeed.innerHTML, /data-genie-trust/);
 });
 
@@ -4940,6 +4968,32 @@ test("the inline Deny button sends the offered reject key", async () => {
   await settle();
   const choice = calls.find(([path]) => path.endsWith("/key"));
   assert.equal(JSON.parse(choice[1].body).key, "n");
+});
+
+test("permission and trust refusals stay visible without sending an unavailable action", async () => {
+  for (const nodeID of ["", "33333333333333333333333333333333"]) {
+    const calls = [];
+    const h = createFeature({ extraDeps: { api: async (path, opts = {}) => {
+      calls.push([path, opts]);
+      if (path === "/api/genies") return { genies: [{ name: "Ada", node_id: nodeID, default: true }] };
+      if (path.includes("/answers?")) return { answers: [], busy: false, next: 0,
+        pending_permission: { request_id: "request-3", options: nodeID ? [{ key: "y", kind: "allow" }] : [] },
+        trust_needed: true };
+      if (path.endsWith("/key")) throw new Error("synthetic key refusal");
+      if (path.endsWith("/trust")) throw new Error("synthetic trust refusal");
+      return {};
+    } } });
+    h.feature.bind(); h.feature.open(); await settle();
+    await inputSearch(h, "Ada: inspect files"); await settle();
+    h.roots.searchoverlay.dispatch("keydown", { key: "ArrowDown", preventDefault(){}, stopPropagation(){} });
+    h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+    await settle();
+    if (nodeID) assert.match(h.roots.searchfeed.innerHTML, /Permission could not be answered/);
+    else assert.equal(calls.some(([path]) => path.endsWith("/key")), false);
+    const trust = { closest(sel){ return sel === "[data-genie-trust]" ? this : null; } };
+    h.roots.searchfeed.dispatch("click", { target: trust }); await settle();
+    assert.match(h.roots.searchfeed.innerHTML, /Trust could not be confirmed/);
+  }
 });
 
 test("Genie discovery and warm failures stay in the bar and answer polling reports a retryable status", async () => {
@@ -5006,6 +5060,48 @@ test("closing during warm invalidates late warm and answer responses before they
   assert.doesNotMatch(h.roots.searchfeed.innerHTML, /late answer/);
 });
 
+test("Genie discovery ignores stale replies and keeps the selected name through a refresh", async () => {
+  const pending = [];
+  const calls = [];
+  const h = createFeature({ extraDeps: { api: async path => {
+    calls.push(path);
+    if (path === "/api/genies") return new Promise((resolve, reject) => pending.push({ resolve, reject }));
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open();
+  h.roots.searchoverlay.dispatch("keydown", { key: "Escape", preventDefault(){}, stopPropagation(){} });
+  h.feature.open();
+  assert.equal(pending.length, 2);
+  pending[0].resolve({ genies: [{ name: "Stale", default: true }] });
+  await settle();
+  assert.equal(calls.some(path => path.endsWith("/warm")), false);
+  pending[1].resolve({ genies: [{ name: "Ada", default: true }] });
+  await settle();
+  await inputSearch(h, "Ada: count files"); await settle();
+  assert.equal(calls.filter(path => path.endsWith("/warm")).length, 1);
+  assert.match(h.roots.searchtokens.innerHTML, /Ada/);
+});
+
+test("missing result feed is safe, and destroy cancels the scheduled Genie poll", async () => {
+  const calls = [];
+  const h = createFeature({ extraDeps: { api: async path => {
+    calls.push(path);
+    if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+    if (path.includes("/answers?")) return { answers: [], busy: false, next: 0 };
+    return {};
+  } } });
+  h.roots.searchfeed = null;
+  h.feature.bind(); h.feature.open(); await settle();
+  await inputSearch(h, "Ada: count files"); await settle();
+  const timer = h.timers.findLast(item => !item.cleared);
+  assert.ok(timer, "the answer poll is scheduled");
+  const polls = calls.filter(path => path.includes("/answers?")).length;
+  h.feature.destroy();
+  timer.fn();
+  h.flush(2000); await settle();
+  assert.equal(calls.filter(path => path.includes("/answers?")).length, polls);
+});
+
 test("entering Genie mode aborts a pending Find request", async () => {
   let searchOptions;
   const h = createFeature({
@@ -5068,4 +5164,5 @@ test("Backspace in an empty Genie field removes the chip and resets the session"
   await settle();
   assert.equal(h.roots.searchpanel.dataset.mode, "");
   assert.equal(calls.filter(path => path.endsWith("/reset")).length, 2, "the chip close button also resets");
+  h.roots.searchtokens.dispatch("click", { target: remove });
 });
