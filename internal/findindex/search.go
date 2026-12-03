@@ -85,6 +85,12 @@ type Row struct {
 	Tier       int
 	Role       string // messages: user | assistant
 	Section    string // notes: the section's title ("" for the note itself)
+	// People rows: the writer's installation id (comments and files), the message's
+	// provenance ("forwarded" or "agent"), the agent's name and the chat's scope.
+	Author     string
+	Provenance string
+	Agent      string
+	People     string
 }
 
 // Section is one group of the grouped view: its rows, its total and the cursor
