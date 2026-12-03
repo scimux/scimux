@@ -4733,3 +4733,23 @@ test("Genie chip pre-warms without asking; field edits, down and Escape never se
   assert.equal(calls.filter(([path]) => path.endsWith("/ask")).length, 0);
   assert.equal(calls.filter(([path]) => path.endsWith("/reset")).length, 1);
 });
+
+test("Enter sends exactly the field text to the selected Genie and locks while busy", async () => {
+  const calls = [];
+  const h = createFeature({ extraDeps: { api: async (path, opts = {}) => {
+    calls.push([path, opts]);
+    if (path === "/api/genies") return { genies: [{ name: "Ada", default: false }] };
+    if (path.endsWith("/answers?after=0&steps=1")) return { answers: [], steps: 0, busy: true, next: 0 };
+    return {};
+  } } });
+  h.feature.bind();
+  h.feature.open();
+  await settle();
+  await inputSearch(h, "Ada: count files");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  await settle();
+  const asks = calls.filter(([path]) => path.endsWith("/ask"));
+  assert.equal(asks.length, 1);
+  assert.deepEqual(JSON.parse(asks[0][1].body), { text: "count files" });
+  assert.equal(h.roots.searchinput.disabled, true);
+});
