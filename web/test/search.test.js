@@ -4477,15 +4477,20 @@ test("DP-2 the ghost is placed over the input's box and carries its typography w
 /* DP-4: Find's thumbnails, previews and downloads read their bytes through the asset transport
    (the one chat attachments use), never through a route the browser would fetch on its own. */
 test("DP-4 a compact file thumbnail is drawn from the asset transport: the bytes are asked for, and the thumbnail shows once they arrive", async () => {
-  const have = new Map(), asked = [];
+  const have = new Map(), asked = [], seen = [];
+  /* DP-4c: the thumbnail is asked for once the reader sees it (the observer reports it on screen) */
+  class SeenObserver { constructor(cb){ seen.push(cb); } observe(){} disconnect(){} }
   const h = findFlow({
     wide: false,
     answers: [g10FileAnswer(g10FileRow({ title: "photo.png" }))],
     assetURL: p => have.get(p) || "",
     resolveFile: async p => { asked.push(p); have.set(p, "blob:photo"); return "blob:photo"; },
+    IntersectionObserver: SeenObserver,
   });
   await typeQuery(h, "photo");
   assert.equal(/src="\/api\/nodes\//.test(h.roots.searchfeed.innerHTML), false, "no raw route is an image source");
+  assert.deepEqual(asked, [], "nothing is asked before the thumbnail is seen");
+  seen[0]([{ isIntersecting: true, target: { dataset: { thumb: "/api/nodes/poller-timeout/assets/cccccccccccccccc" } } }]);
   await settle();
   assert.deepEqual(asked, ["/api/nodes/poller-timeout/assets/cccccccccccccccc"]);
   assert.match(h.roots.searchfeed.innerHTML, /<img class="findthumb" src="blob:photo"/);
@@ -4624,7 +4629,7 @@ test("DP-4c remote thumbnails are asked for only when their row comes near the v
   assert.equal(observers.length, 1, "one observer serves the list");
   assert.deepEqual(observers[0].opts, { rootMargin: "240px 0px" }, "a row a little below the viewport counts as near");
   assert.equal(observers[0].watch.length, 6, "every pending thumbnail is watched, none is fetched");
-  const [a, , c, , , f] = observers[0].watch;
+  const [a, , c, , e] = observers[0].watch;
   observers[0].cb([{ isIntersecting: false, target: a }, { isIntersecting: true, target: c }]);
   await settle();
   assert.deepEqual(asked, [thumbPath(rows[2])], "only the row that came near is asked for");
@@ -4632,12 +4637,12 @@ test("DP-4c remote thumbnails are asked for only when their row comes near the v
   observers[0].cb([{ isIntersecting: true, target: c }]);
   await settle();
   assert.equal(asked.length, 1, "a thumbnail that has its source is not asked for again");
-  observers[0].cb([{ isIntersecting: true, target: f }]);
+  observers[0].cb([{ isIntersecting: true, target: e }]);
   await settle();
-  assert.deepEqual(asked.slice(1), [thumbPath(rows[5])], "the row 5 ask returns nothing");
-  observers[0].cb([{ isIntersecting: true, target: f }]);
+  assert.deepEqual(asked.slice(1), [thumbPath(rows[4])], "row 5 is asked for when it comes near, and its ask returns nothing");
+  observers[0].cb([{ isIntersecting: true, target: e }]);
   await settle();
-  assert.deepEqual(asked.slice(2), [thumbPath(rows[5])], "a failed ask is asked again when its row is seen again");
+  assert.deepEqual(asked.slice(2), [thumbPath(rows[4])], "a failed ask is asked again when its row is seen again");
   assert.match(h.roots.searchfeed.innerHTML, /findthumbpending/, "a thumbnail without bytes stays a placeholder");
 });
 

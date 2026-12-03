@@ -29,7 +29,8 @@
  * document, activeElement, contains, esc, origin (the visit's chat), wide (the
  * layout), zone (the time zone), chats (chooser titles), onJump (a result's target),
  * download (a file's target), assetURL and resolveFile (a file route's URL through the asset
- * transport, DP-4), readURL (the read of a file's URL: blob: via the platform, DP-4b), getComputedStyle (the ghost's type, DP-2).
+ * transport, DP-4), readURL (the read of a file's URL: blob: via the platform, DP-4b), getComputedStyle (the ghost's
+ * type, DP-2), IntersectionObserver (a remote thumbnail is asked for near the viewport, DP-4c).
  *
  * Reuses: format.js esc; find-query.js (lexer, tokens, chooser, intervals,
  * corrections); find-nav.js (zones, selection, paging, the visit); asset-preview.js
@@ -436,7 +437,8 @@ export function findRowHTML(row, opts = {}) {
   /* the thumbnail's source is the transport's URL for the file's route (DP-4); the route itself
      when the shell gives no source */
   const thumb = opts.compact && f && isImageName(title)
-    ? assetInlineHTML({ name: title, src: opts.source ? opts.source(assetPath(row)) : assetPath(row), availability: f.availability })
+    ? assetInlineHTML({ name: title, src: opts.source ? opts.source(assetPath(row)) : assetPath(row), availability: f.availability,
+      path: assetPath(row) })
     : "";
   const dl = kind === "file" && f && f.availability === "present"
     ? `<button class="findrowdl" type="button" data-download="${i}" aria-label="Download ${e(title)}">Download</button>`
@@ -799,6 +801,20 @@ export function createSearchFeature(deps){
       if (url && isOpen()) renderAll();
     }, () => asked.delete(path));
     return "";
+  }
+  /* A pending remote thumbnail is asked for only when its placeholder comes within FEED_PREFETCH_PX of the
+     viewport (DP-4c): one observer serves the list, and each render watches the placeholders it drew. With
+     no observer, nothing is asked: the list keeps its placeholders rather than asking for every row. */
+  const Observer = d.IntersectionObserver;
+  let thumbWatch = null;
+  function askNear(entries){
+    for (const en of entries) if (en.isIntersecting) sourceOf(en.target.dataset.thumb);
+  }
+  function watchThumbs(feed){
+    if (typeof Observer !== "function") return;
+    if (!thumbWatch) thumbWatch = new Observer(askNear, { rootMargin: FEED_PREFETCH_PX + "px 0px" });
+    thumbWatch.disconnect();
+    for (const t of feed.querySelectorAll("[data-thumb]")) thumbWatch.observe(t);
   }
   /* a file's text is read from its resolved URL (DP-4b). A blob: URL is the transport's object URL in
      a remote shell: the platform reads it, and it never travels over the channel. A route is read by
@@ -1501,10 +1517,12 @@ export function createSearchFeature(deps){
     if (feed && command) feed.innerHTML = newCommandHTML(command.text, esc);
     else if (feed && model){
       const previewed = fnav.zone === nav.ZONE_PREVIEW ? fnav.selected : -1;
+      /* a row's thumbnail shows only the source the page has now: asking is left to watchThumbs (DP-4c) */
       feed.innerHTML = findSectionsHTML(model, { esc, bound: boundOf(), browse: bare, compact: !fnav.wide,
-        source: sourceOf,
+        source: assetHref,
         selected: fnav.zone === nav.ZONE_LIST || fnav.zone === nav.ZONE_PREVIEW ? fnav.selected : -1,
         previewed, chooserOpen: !!fnav.chooser, localCorrections: lexFind(composed()).corrections });
+      watchThumbs(feed);
     }
     const input = root("searchinput");
     if (input && input.setAttribute && flat.length)

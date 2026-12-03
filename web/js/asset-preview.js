@@ -182,7 +182,7 @@ export function fileFormatLabel(name) {
   const hit = FORMATS.find(([re]) => re.test(String(name)));
   return hit ? hit[1] : "";
 }
-export function assetInlineHTML({ name = "", src = "", availability = "" } = {}) {
+export function assetInlineHTML({ name = "", src = "", availability = "", path = "" } = {}) {
   const label = esc(name);
   if (availability !== "present") {
     return `<div class="findasset unavailable" data-availability="${esc(availability)}">` +
@@ -190,8 +190,10 @@ export function assetInlineHTML({ name = "", src = "", availability = "" } = {})
       `<span class="findstatus">The file is not available.</span></div>`;
   }
   if (isImageName(name)) {
-    /* the bytes are not on the page yet: a placeholder, never an image without a source (DP-4) */
-    if (!src) return `<span class="findthumb findthumbpending" role="img" aria-label="${label}"></span>`;
+    /* the bytes are not on the page yet: a placeholder, never an image without a source (DP-4). Its route
+       names it, so Find asks for the bytes only when the placeholder comes near the viewport (DP-4c). */
+    if (!src) return `<span class="findthumb findthumbpending" role="img" aria-label="${label}"` +
+      `${path ? ` data-thumb="${esc(path)}"` : ""}></span>`;
     return `<img class="findthumb" src="${esc(src)}" alt="${label}" loading="lazy">`;
   }
   return `<div class="findasset"><span class="findassetname">${label}</span></div>`;

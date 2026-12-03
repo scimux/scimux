@@ -1227,6 +1227,8 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, document, win
     onOwnerTurn: o => findOwnerTurn(o),
     assetURL: p => assetURL(p),
     getComputedStyle: el => window.getComputedStyle(el),
+    /* DP-4c: a remote thumbnail is asked for only when its row comes near the viewport */
+    IntersectionObserver: globalThis.IntersectionObserver,
     resolveFile: findResolve,
     focusJump: (plan, t) => findFocusJump(plan, t),
     /* U-13b: copy a row's text through the app's clipboard path; U-11: the `new:` command opens
