@@ -1,0 +1,137 @@
+package dialoghint
+
+import "testing"
+
+// Synthetic AX question panes. Invented labels only.
+
+const axTwoQuestions = `Questions: Colour (answered), Size
+> Which size should the sample box use for the
+> second test run?
+1. Small (Recommended) — Fits the narrow column.
+2. Large — Easier to read on a phone.
+3. Other
+4. Chat about this
+Select with numbers [1-4]. Then Enter to submit or Escape to cancel:`
+
+const axOneQuestion = `> Which fruit should the
+> sample bowl hold?
+1. Pear — Sweet.
+2. Fig — Small.
+Escape to cancel`
+
+const axDashInDescription = `> Which width should the sample use?
+1. Small — Fits the narrow column — and the wide one.
+2. Large — Easier to read.
+Escape to cancel`
+
+const axPermissionMenu = `1. Allow the sample command
+2. Deny the sample command
+Escape to cancel`
+
+const axNoCancel = `Questions: Colour
+> Which colour should the sample box use?
+1. Teal
+2. Amber`
+
+// axNonConsecutive has a valid 1–2 prefix whose cancel anchor sits within
+// escAnchorLines, then a skipped 4. The whole layout is unknown.
+const axNonConsecutive = `Questions: Colour
+> Which colour should the sample box use?
+1. Teal
+2. Amber
+4. Other
+Escape to cancel`
+
+func TestAXQuestion(t *testing.T) {
+	t.Run("two questions with answered flag", func(t *testing.T) {
+		got, ok := AXQuestion(axTwoQuestions)
+		if !ok {
+			t.Fatal("AXQuestion must parse a two-question layout and mark Colour answered")
+		}
+		if len(got.Headers) != 2 || got.Headers[0].Name != "Colour" || !got.Headers[0].Answered ||
+			got.Headers[1].Name != "Size" || got.Headers[1].Answered {
+			t.Fatalf("headers = %+v, want Colour answered and Size open", got.Headers)
+		}
+		if got.Text != "Which size should the sample box use for the second test run?" {
+			t.Fatalf("text = %q, want the wrapped question joined with one space", got.Text)
+		}
+		want := []AXQuestionOption{
+			{Key: "1", Label: "Small (Recommended)", Description: "Fits the narrow column."},
+			{Key: "2", Label: "Large", Description: "Easier to read on a phone."},
+			{Key: "3", Label: "Other", Description: ""},
+			{Key: "4", Label: "Chat about this", Description: ""},
+		}
+		if len(got.Options) != len(want) {
+			t.Fatalf("options = %+v, want 4", got.Options)
+		}
+		for i, w := range want {
+			if got.Options[i] != w {
+				t.Errorf("option %d = %+v, want %+v", i+1, got.Options[i], w)
+			}
+		}
+	})
+
+	t.Run("one question without a Questions line", func(t *testing.T) {
+		got, ok := AXQuestion(axOneQuestion)
+		if !ok {
+			t.Fatal("AXQuestion must parse one question when the Questions line is absent")
+		}
+		if len(got.Headers) != 0 {
+			t.Fatalf("headers = %+v, want none", got.Headers)
+		}
+		if got.Text != "Which fruit should the sample bowl hold?" {
+			t.Fatalf("text = %q, want the wrapped lines joined with one space", got.Text)
+		}
+		if len(got.Options) != 2 || got.Options[0].Label != "Pear" || got.Options[0].Description != "Sweet." ||
+			got.Options[1].Label != "Fig" || got.Options[1].Description != "Small." {
+			t.Fatalf("options = %+v", got.Options)
+		}
+	})
+
+	t.Run("em dash inside a description", func(t *testing.T) {
+		got, ok := AXQuestion(axDashInDescription)
+		if !ok {
+			t.Fatal("AXQuestion must parse a description that itself contains an em dash")
+		}
+		if len(got.Options) < 1 || got.Options[0].Label != "Small" ||
+			got.Options[0].Description != "Fits the narrow column — and the wide one." {
+			t.Fatalf("option = %+v, want the split on the first em dash only", got.Options)
+		}
+	})
+
+	t.Run("ANSI stripped", func(t *testing.T) {
+		pane := "\x1b[1mQuestions: Colour (answered), Size\x1b[0m\n" +
+			"> Which size?\n" +
+			"1. \x1b[32mSmall\x1b[0m — Fits.\n" +
+			"2. Large — Easier.\n" +
+			"Escape to cancel"
+		got, ok := AXQuestion(pane)
+		if !ok {
+			t.Fatal("AXQuestion must strip ANSI before it parses the layout")
+		}
+		if len(got.Headers) != 2 || got.Headers[0].Name != "Colour" || !got.Headers[0].Answered {
+			t.Fatalf("headers = %+v, want the ANSI-free names", got.Headers)
+		}
+		if len(got.Options) < 1 || got.Options[0].Label != "Small" || got.Options[0].Description != "Fits." {
+			t.Fatalf("option = %+v, want the ANSI-free label", got.Options)
+		}
+	})
+
+	t.Run("permission menu without question lines", func(t *testing.T) {
+		if _, ok := AXQuestion(axPermissionMenu); ok {
+			t.Fatal("a numbered permission menu with no > question lines must not parse as a question")
+		}
+	})
+
+	t.Run("no cancel anchor", func(t *testing.T) {
+		if _, ok := AXQuestion(axNoCancel); ok {
+			t.Fatal("a question layout without the cancel anchor must not parse")
+		}
+	})
+
+	t.Run("non-consecutive numbers", func(t *testing.T) {
+		if _, ok := AXQuestion(axNonConsecutive); ok {
+			t.Fatal("non-consecutive option numbers must reject the whole layout, not a 1–2 prefix")
+		}
+	})
+}

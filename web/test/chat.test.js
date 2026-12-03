@@ -10886,3 +10886,50 @@ test('owner discussion renders the current text of an edited People comment, wit
  assert.match(html,/data-edit-shown="draft v2"/);assert.match(html,/draft v2/);assert.doesNotMatch(html,/draft v1/);assert.match(html,/title="Edited t2"/);
  ctx.feature.destroy();
 });
+
+test("question card J3: perm_question renders the native card and is otherwise byte-equal", () => {
+  const base = {
+    attention: "question",
+    permDialogId: "dlg-size",
+    permTitle: "AskUserQuestion",
+    permReason: "This is a question or plan choice — auto-approve will not answer it.",
+    permOptions: [
+      { key: "1", name: "Small (Recommended) — Fits the narrow column." },
+      { key: "2", name: "Large — Easier to read on a phone." },
+      { key: "3", name: "Other" },
+      { key: "4", name: "Chat about this" },
+    ],
+  };
+  const today = keyRowHTML(base);
+  assert.equal(keyRowHTML(base), today, "without perm_question the generic card stays byte-equal");
+  const permQuestion = {
+    text: "Which size should the sample box use for the <second> test run?",
+    headers: [
+      { name: "Colour", answered: true },
+      { name: "Size", answered: false },
+    ],
+    options: [
+      { key: "1", label: "Small (Recommended)", description: "Fits the narrow column." },
+      { key: "2", label: "Large", description: "Easier to read on a phone." },
+      { key: "3", label: "Other", description: "" },
+      { key: "4", label: "Chat about this", description: "" },
+    ],
+  };
+  const card = keyRowHTML({ ...base, permQuestion });
+  assert.notEqual(card, today, "perm_question must render the native question card");
+  assert.match(card, /Which size should the sample box use for the &lt;second&gt; test run\?/);
+  assert.doesNotMatch(card, /<second>/);
+  assert.match(card, /data-state="answered"/);
+  assert.match(card, /data-key="1"[^>]*data-dialog-id="dlg-size"/);
+  assert.match(card, /data-key="2"[^>]*data-dialog-id="dlg-size"/);
+});
+
+test("question card J4: a folded peek is one line plus Show terminal", () => {
+  const peekText = "Colour swatch line\nSize swatch line";
+  const today = peekBlockHTML({ peekText });
+  assert.equal(peekBlockHTML({ peekText, folded: false }), today, "folded:false stays byte-equal to today's peek");
+  const folded = peekBlockHTML({ peekText, folded: true });
+  assert.match(folded, /Show terminal/, "a folded question terminal needs a Show terminal toggle");
+  assert.match(folded, /Colour swatch line/);
+  assert.doesNotMatch(folded, /Size swatch line/);
+});
