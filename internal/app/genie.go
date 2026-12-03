@@ -5,6 +5,12 @@
 // genies.json, never in browser storage.
 package app
 
+import (
+	"strings"
+
+	"github.com/scimux/scimux/internal/findquery"
+)
+
 // genie is one saved Genie. The scratch folder is its private working directory
 // and is created with the record; NodeID stays empty until the runtime (G2)
 // binds the warm session.
@@ -20,18 +26,85 @@ type genie struct {
 	NodeID      string `json:"node_id"`
 }
 
-// genieNameReason is the red stub: it accepts every name until G1's green
-// commit implements the rules.
+// Reason codes a rejected Genie returns. Each names one rule, in the same
+// words the browser uses for its live hint.
+const (
+	genieReasonReserved       = "reserved"
+	genieReasonTooShort       = "too_short"
+	genieReasonNotOneWord     = "not_one_word"
+	genieReasonTooLong        = "too_long"
+	genieReasonDuplicate      = "duplicate"
+	genieReasonUnknownHarness = "unknown_harness"
+)
+
+const (
+	genieNameMin  = 2
+	genieNameMax  = 16
+	genieFieldMax = 64
+)
+
+// genieExcludedHarnesses are harnesses no Genie may use yet (DECISIONS GN-7).
+var genieExcludedHarnesses = map[string]bool{"muse": true}
+
+// genieNameReason returns "" when name may name a Genie, else the one reason it
+// may not. A reserved word is refused whatever its length; the order is fixed
+// so a name always gets the same reason. selfID exempts the Genie being edited
+// from the duplicate check.
 func genieNameReason(name string, others []genie, selfID string) string {
+	if findquery.ReservedWord(name) {
+		return genieReasonReserved
+	}
+	if len(name) < genieNameMin {
+		return genieReasonTooShort
+	}
+	if !oneWordName(name) {
+		return genieReasonNotOneWord
+	}
+	if len(name) > genieNameMax {
+		return genieReasonTooLong
+	}
+	for _, g := range others {
+		if g.ID != selfID && strings.EqualFold(g.Name, name) {
+			return genieReasonDuplicate
+		}
+	}
 	return ""
 }
 
-// genieHarnessKnown is the red stub: it accepts every harness.
-func genieHarnessKnown(harness string) bool {
+// oneWordName reports whether name is ASCII letters and digits, starting with a
+// letter, so it can be typed as a key (`peter:`) and never reads as a number.
+func oneWordName(name string) bool {
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		letter := c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+		digit := c >= '0' && c <= '9'
+		if !letter && (!digit || i == 0) {
+			return false
+		}
+	}
 	return true
 }
 
-// genieFieldReason is the red stub for the model and effort bound.
+// genieHarnessKnown reports whether harness is one of the agent harnesses a
+// Genie may run, matched by the name the harness is published under.
+func genieHarnessKnown(harness string) bool {
+	if genieExcludedHarnesses[harness] {
+		return false
+	}
+	for _, h := range harnesses {
+		if h.agentName() == harness {
+			return true
+		}
+	}
+	return false
+}
+
+// genieFieldReason bounds the model and effort, which are the harness's own
+// identifiers: an empty value is the harness default, and only the length is
+// the record's business.
 func genieFieldReason(value string) string {
+	if len(value) > genieFieldMax {
+		return genieReasonTooLong
+	}
 	return ""
 }
