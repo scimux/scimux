@@ -437,3 +437,22 @@ func TestCopyCursorMatchesTheWholeIdentity(t *testing.T) {
 		}
 	}
 }
+
+// A clone is independent: an edit applied to the clone does not reach the original (ledger: copy_entry.go Clone).
+func TestCopyFoldCloneIsIndependent(t *testing.T) {
+	ada := seatAda
+	f := NewCopyFold()
+	if _, ok := f.Feed(CommentsLog, comment(1, ada, `{"v":1,"t":"comment","text":"first","anchor":0}`)); !ok {
+		t.Fatal("comment 1 was not accepted")
+	}
+	c := f.Clone()
+	if _, ok := c.Feed(CommentsLog, edit(2, ada, 1, "second")); !ok {
+		t.Fatal("the clone did not accept an edit of its own comment")
+	}
+	if _, ok := f.Feed(CommentsLog, edit(2, ada, 1, "third")); !ok {
+		t.Fatal("the original lost its comment when the clone changed")
+	}
+	if _, ok := f.Feed(CommentsLog, edit(3, seatBen, 1, "not Ben's")); ok {
+		t.Fatal("a clone shares its target map with the original")
+	}
+}
