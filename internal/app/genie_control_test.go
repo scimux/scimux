@@ -1,7 +1,9 @@
 package app
 
 import (
+	"errors"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"reflect"
 	"testing"
@@ -117,4 +119,43 @@ func TestGenieWarmRoutePreparesOneSessionWithoutSending(t *testing.T) {
 	if rec := routeRequest(h, http.MethodPost, "/api/genies/missing/warm", "", true); rec.Code != http.StatusNotFound {
 		t.Fatalf("unknown Genie warm = %d, want 404", rec.Code)
 	}
+}
+
+func TestGenieWarmHandlerOutcomes(t *testing.T) {
+	request := func(a *app, name string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/genies/"+name+"/warm", nil)
+		req.SetPathValue("name", name)
+		rec := httptest.NewRecorder()
+		a.handleGenieWarm(rec, req)
+		return rec
+	}
+
+	t.Run("unknown Genie", func(t *testing.T) {
+		a := newTestApp(t, &fakeTmux{})
+		if got := request(a, "missing").Code; got != http.StatusNotFound {
+			t.Fatalf("warm missing Genie = %d, want 404", got)
+		}
+	})
+
+	t.Run("launch failure", func(t *testing.T) {
+		a := newTestApp(t, &fakeTmux{})
+		a.testProc = &countingProc{launchErr: errors.New("synthetic launch failure")}
+		if _, err := a.createGenie(genieInput{Name: "Ada", Harness: "codex"}); err != nil {
+			t.Fatal(err)
+		}
+		if got := request(a, "ada").Code; got != http.StatusInternalServerError {
+			t.Fatalf("warm launch failure = %d, want 500", got)
+		}
+	})
+
+	t.Run("warm success", func(t *testing.T) {
+		a := newTestApp(t, &fakeTmux{})
+		a.testProc = &countingProc{}
+		if _, err := a.createGenie(genieInput{Name: "Ada", Harness: "codex"}); err != nil {
+			t.Fatal(err)
+		}
+		if got := request(a, "ada").Code; got != http.StatusNoContent {
+			t.Fatalf("warm launch = %d, want 204", got)
+		}
+	})
 }
