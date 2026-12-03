@@ -29,7 +29,8 @@
  * document, activeElement, contains, esc, origin (the visit's chat), wide (the
  * layout), zone (the time zone), chats (chooser titles), onJump (a result's target),
  * download (a file's target), assetURL and resolveFile (a file route's URL through the asset
- * transport, DP-4), readURL (the read of a file's URL: blob: via the platform, DP-4b), getComputedStyle (the ghost's
+ * transport, DP-4), readURL (a local route's read), readText (a remote file's first bytes from the transport, DP-4b),
+ * getComputedStyle (the ghost's
  * type, DP-2), IntersectionObserver (a remote thumbnail is asked for near the viewport, DP-4c).
  *
  * Reuses: format.js esc; find-query.js (lexer, tokens, chooser, intervals,
@@ -816,10 +817,9 @@ export function createSearchFeature(deps){
     thumbWatch.disconnect();
     for (const t of feed.querySelectorAll("[data-thumb]")) thumbWatch.observe(t);
   }
-  /* a file's text is read from its resolved URL (DP-4b). A blob: URL is the transport's object URL in
-     a remote shell: the platform reads it, and it never travels over the channel. A route is read by
-     the shell's fetch, as before. */
-  const readURL = d.readURL || ((url, init) => (url.startsWith("blob:") ? globalThis.fetch(url, init) : fetchFn(url, init)));
+  /* a local shell's file is read from its route by the shell's fetch, as before. A remote shell's file is
+     read by readText from the bytes the transport holds (DP-4b): its object URL is never fetched. */
+  const readURL = d.readURL || fetchFn;
 
   let searchReturnFocus = null;
   /* the selection of that element when Find opened, given back on close (G10F-F5) */
@@ -1413,6 +1413,11 @@ export function createSearchFeature(deps){
       ftAbort = null;
       renderPreview();
     };
+    if (d.readText) {
+      Promise.resolve(d.readText(assetPath(row), FILE_PREVIEW_BYTES)).then((raw) => (raw === null
+        ? finish({ status: "failed" }) : finish(textPreviewState(raw))), () => finish({ status: "failed" }));
+      return;
+    }
     readURL(url, { signal: ctl.signal, headers: { Range: "bytes=0-" + (FILE_PREVIEW_BYTES - 1) } }).then(async (r) => {
       if (!r.ok) return finish({ status: "failed" });
       return finish(textPreviewState(await r.text()));

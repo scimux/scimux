@@ -152,7 +152,7 @@ export function mountHarnessRows(host, html, inspectRow) {
    required suppliers. No module-global default — a missing supplier throws,
    so a future caller cannot silently acquire the global. On the computer origin
    the browser entry below injects identity assetURL and the platform fetch. */
-export async function createApp({ fetchImpl, assetURL, retryAsset, document, window } = {}) {
+export async function createApp({ fetchImpl, assetURL, retryAsset, readText, document, window } = {}) {
   if (typeof fetchImpl !== "function") {
     throw new Error("createApp: fetchImpl is required");
   }
@@ -1230,6 +1230,8 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, document, win
     /* DP-4c: a remote thumbnail is asked for only when its row comes near the viewport */
     IntersectionObserver: globalThis.IntersectionObserver,
     resolveFile: findResolve,
+    /* DP-4b: a remote file's first bytes, read from the transport's own Blob (a local shell has none) */
+    readText,
     focusJump: (plan, t) => findFocusJump(plan, t),
     /* U-13b: copy a row's text through the app's clipboard path; U-11: the `new:` command opens
        the existing New Activity dialog with the text as its first message (nothing starts there) */

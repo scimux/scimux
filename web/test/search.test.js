@@ -4664,3 +4664,22 @@ test("DP-4c a local shell's thumbnail is a route the browser loads itself: no tr
   assert.deepEqual(asked, []);
   assert.match(h.roots.searchfeed.innerHTML, /<img class="findthumb" src="\/api\/nodes\/poller-timeout\/assets\/1111111111111111"/);
 });
+
+test("DP-4b a remote file the transport no longer holds, or cannot read, says the preview could not be loaded", async () => {
+  const failures = [async () => null, async () => { throw new Error("synthetic read failure"); }];
+  for (const readText of failures) {
+    const have = new Map();
+    const h = findFlow({
+      answers: [g10FileAnswer(g10FileRow())],
+      assetURL: p => have.get(p) || "",
+      resolveFile: async p => { have.set(p, "blob:plan"); return "blob:plan"; },
+      readText,
+    });
+    await typeQuery(h, "plan");
+    key(h, "ArrowDown");
+    key(h, "ArrowRight");
+    await settle();
+    await settle();
+    assert.match(h.roots.searchpreview.innerHTML, /The preview could not be loaded\./);
+  }
+});
