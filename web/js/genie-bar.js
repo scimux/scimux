@@ -4,6 +4,7 @@
  * module adds only the dynamic Genie names and ask: alias to that vocabulary.
  */
 import { keyCompletion } from "./find-query.js";
+import { esc as escDefault } from "./format.js";
 
 function normalizedGenies(genies) {
   return Array.isArray(genies) ? genies.filter((g) => g && typeof g.name === "string" && g.name !== "") : [];
@@ -50,10 +51,67 @@ export function genieNameCompletion(text, genies = []) {
   return { key, ghost: key.slice(word.length), name, via: "name" };
 }
 
-export function genieBarAction(_state, _event) {
-  return null;
+/* genieBarAction handles primary actions; find-nav.js owns arrow navigation
+   between the field and the rows. */
+export function genieBarAction(state = {}, event = {}) {
+  if (event.isComposing || state.composing) return null;
+  const rows = Array.isArray(state.rows) ? state.rows : [];
+  const selected = state.zone === "list" ? rows[state.selected] : null;
+  if ((event.metaKey || event.ctrlKey) && !event.altKey && String(event.key).toLowerCase() === "c")
+    return rows.some((row) => row.kind === "answer") ? "copy" : null;
+  if (event.key === "Escape") {
+    if (selected && selected.kind === "permission") return "deny";
+    return state.busy ? "stop-close" : "close";
+  }
+  if (event.key !== "Enter") return null;
+  if (state.zone === "list") {
+    if (!selected) return null;
+    if (selected.kind === "answer") return "copy";
+    if (selected.kind === "permission") return "allow";
+    if (selected.kind === "trust") return "trust";
+    return null;
+  }
+  return !state.busy && String(state.prompt || "").trim() ? "ask" : null;
 }
 
-export function genieFeedHTML(_state, _escape) {
-  return "";
+function permissionOption(options, kinds) {
+  return (Array.isArray(options) ? options : []).find((option) => kinds.includes(option?.kind));
+}
+
+/* genieFeedHTML renders only final answer rows, one collapsed step disclosure,
+   and the inline human actions already returned by the server. */
+export function genieFeedHTML(state = {}, escape) {
+  const e = escape || escDefault;
+  const answers = Array.isArray(state.answers) ? state.answers : [];
+  const actionRows = [];
+  let row = answers.map((answer, i) => {
+    const selected = state.zone === "list" && state.selected === i;
+    return `<button type="button" class="genieanswer${selected ? " selected" : ""}" data-genie-row="${i}" aria-pressed="${selected}">${e(answer?.text || "")}</button>`;
+  }).join("");
+  if (Number(state.steps) > 0) {
+    const steps = Array.isArray(state.step_list) ? state.step_list : [];
+    row += `<details class="geniesteps"><summary>Show steps (${Number(state.steps)})</summary>` +
+      (steps.length ? `<ol>${steps.map((step) => `<li>${e(step?.title || step?.kind || "Step")}</li>`).join("")}</ol>` : "") + `</details>`;
+  }
+  const permission = state.pending_permission;
+  if (permission) {
+    const index = answers.length;
+    const allow = permissionOption(permission.options, ["allow", "allow_always"]);
+    const deny = permissionOption(permission.options, ["reject", "reject_always"]);
+    const selected = state.zone === "list" && state.selected === index;
+    actionRows.push(`<div class="genieactionrow geniepermission${selected ? " selected" : ""}" data-genie-row="${index}" tabindex="-1">` +
+      `<span>${e(state.name || "Genie")} wants to ${e(permission.title || "use a tool")}</span>` +
+      `<button type="button" data-genie-allow="${e(allow?.key || "")}"${allow ? "" : " disabled"}>Allow</button>` +
+      `<button type="button" data-genie-deny="${e(deny?.key || "")}"${deny ? "" : " disabled"}>Deny</button></div>`);
+  }
+  if (state.trust_needed) {
+    const index = answers.length + actionRows.length;
+    const selected = state.zone === "list" && state.selected === index;
+    actionRows.push(`<div class="genieactionrow genietrust${selected ? " selected" : ""}" data-genie-row="${index}" tabindex="-1">` +
+      `<span>Claude asks to trust ${e(state.name || "the Genie")}’s folder</span>` +
+      `<button type="button" data-genie-trust>Trust</button></div>`);
+  }
+  const pulse = state.busy ? `<div class="genieprogress" aria-label="Working"></div>` : "";
+  const status = state.status ? `<div class="geniestatus" role="status">${e(state.status)}</div>` : "";
+  return pulse + status + `<div class="genieanswers">${row}${actionRows.join("")}</div>`;
 }

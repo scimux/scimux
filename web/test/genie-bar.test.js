@@ -49,7 +49,7 @@ test("Genie bar keys only produce ask on Enter and map rows to primary actions",
   assert.equal(genieBarAction({ zone: "list", selected: 1, rows }, { key: "Enter" }), "allow");
   assert.equal(genieBarAction({ zone: "list", selected: 2, rows }, { key: "Enter" }), "trust");
   assert.equal(genieBarAction({ zone: "list", selected: 1, rows }, { key: "Escape" }), "deny");
-  assert.equal(genieBarAction({ zone: "field", rows: [rows[0]] }, { key: "Escape", busy: true }), "stop-close");
+  assert.equal(genieBarAction({ zone: "field", rows: [rows[0]], busy: true }, { key: "Escape" }), "stop-close");
   assert.equal(genieBarAction({ zone: "field", rows: [rows[0]] }, { key: "Escape" }), "close");
   assert.equal(genieBarAction({ zone: "field", rows }, { key: "c", metaKey: true }), "copy");
 });
