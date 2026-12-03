@@ -4086,3 +4086,19 @@ test("G10F5 coverage: a page with no preview element still binds Find and takes 
   assert.equal(h.roots.searchinput.value, "f", "the field still takes the text");
   h.feature.destroy();
 });
+
+test("G10F5 focus: a file's text that arrives after ⇧Enter has closed Find does not take the focus back", async () => {
+  let arrive = null;
+  const h = findFlow({ answers: [g10FileAnswer(g10FileRow())], assetFn: () => new Promise(r => { arrive = r; }) });
+  browserFocus(h);
+  await typeQuery(h, "plan");
+  keyFocused(h, "ArrowDown");
+  keyFocused(h, "ArrowRight");
+  await settle();
+  keyFocused(h, "Enter", { shiftKey: true });
+  assert.equal(h.roots.searchoverlay.hidden, true, "Find is closed");
+  assert.equal(h.effects.preview.length, 1, "the preview window opened");
+  arrive({ ok: true, status: 206, text: async () => "late text" });
+  await settle();
+  assert.notEqual(h.document.activeElement, h.roots.searchpreview, "a closed Find takes no focus");
+});
