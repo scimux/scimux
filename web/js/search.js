@@ -28,7 +28,10 @@
  * fetch, AbortController, setTimeout, clearTimeout, requestAnimationFrame,
  * document, activeElement, contains, esc, origin (the visit's chat), wide (the
  * layout), zone (the time zone), chats (chooser titles), onJump (a result's target),
- * download (a file's target).
+ * download (a file's target), assetURL and resolveFile (a file route's URL through the asset
+ * transport, DP-4), readURL (a local route's read), readText (a remote file's first bytes from the transport, DP-4b),
+ * getComputedStyle (the ghost's
+ * type, DP-2), IntersectionObserver (a remote thumbnail is asked for near the viewport, DP-4c).
  *
  * Reuses: format.js esc; find-query.js (lexer, tokens, chooser, intervals,
  * corrections); find-nav.js (zones, selection, paging, the visit); asset-preview.js
@@ -432,8 +435,11 @@ export function findRowHTML(row, opts = {}) {
   if (kind !== "chat" && chat.title) meta.push(`<span class="findchat">${e(chat.title)}</span>`);
   if (row.section) meta.push(`<span class="findsection">${e(row.section)}</span>`);
   if (row.time) meta.push(`<time class="findwhen" datetime="${e(row.time)}" title="${e(row.time)}">${e(fmtWhen(row.time))}</time>`);
+  /* the thumbnail's source is the transport's URL for the file's route (DP-4); the route itself
+     when the shell gives no source */
   const thumb = opts.compact && f && isImageName(title)
-    ? assetInlineHTML({ name: title, src: `/api/nodes/${chat.node || ""}/assets/${f.asset_id}`, availability: f.availability })
+    ? assetInlineHTML({ name: title, src: opts.source ? opts.source(assetPath(row)) : assetPath(row), availability: f.availability,
+      path: assetPath(row) })
     : "";
   const dl = kind === "file" && f && f.availability === "present"
     ? `<button class="findrowdl" type="button" data-download="${i}" aria-label="Download ${e(title)}">Download</button>`
@@ -454,7 +460,7 @@ function rowsHTML(rows, ctx) {
   for (const r of rows) {
     const i = ctx.n++;
     out += findRowHTML(r, { esc: ctx.esc, index: i, compact: ctx.compact, selected: i === ctx.selected,
-      previewed: i === ctx.previewed });
+      previewed: i === ctx.previewed, source: ctx.source });
   }
   return out;
 }
@@ -473,7 +479,7 @@ function boundHTML(b, e){
 export function findSectionsHTML(model, opts = {}) {
   const e = opts.esc || escDefault;
   const m = model;
-  const ctx = { esc: e, n: 0, compact: !!opts.compact, selected: opts.selected ?? -1,
+  const ctx = { esc: e, n: 0, compact: !!opts.compact, source: opts.source, selected: opts.selected ?? -1,
     previewed: opts.previewed ?? -1 };
   const corrections = [...m.corrections, ...(opts.localCorrections || [])];
   let out = (opts.bound && m.status === "ok" ? boundHTML(opts.bound, e) : "") + statusHTML(m, e);
@@ -747,12 +753,29 @@ export function bareCategory(q) {
   return lx.tokens.length === 1 && lx.terms === "" && lx.kinds.length === 1;
 }
 
+/* ---------- ghost style (DP-2) ---------- */
+
+/* the input's computed type and box, which the ghost takes so that its text sits where the
+   typed text does: the same font, padding and border, and a one-line flex box that centres
+   its text vertically as an input does (WebKit centres input text). */
+const GHOST_TYPE = ["fontFamily", "fontSize", "fontWeight", "fontStyle", "fontVariant", "letterSpacing",
+  "wordSpacing", "lineHeight", "boxSizing", "paddingTop", "paddingRight", "paddingBottom", "paddingLeft",
+  "borderTopWidth", "borderRightWidth", "borderBottomWidth", "borderLeftWidth"];
+export function ghostTypography(computed){
+  const style = { display: "flex", alignItems: "center", borderStyle: "solid", borderColor: "transparent" };
+  for (const k of GHOST_TYPE) style[k] = computed[k];
+  return style;
+}
+
 /* ---------- factory ---------- */
 
 export function createSearchFeature(deps){
   const d = deps || {};
   const roots = d.roots || {};
   const doc = d.document || (typeof document !== "undefined" ? document : null);
+  /* the input's computed style (the shell passes the window's); without it the ghost keeps its
+     placement and takes no typography (DP-2) */
+  const computedOf = d.getComputedStyle || (() => ({}));
   const storage = d.storage || null;
   const esc = d.esc || escDefault;
   const setTimeoutFn = d.setTimeout || setTimeout;
@@ -766,6 +789,37 @@ export function createSearchFeature(deps){
   /* assetHref is an asset route through the shell's transport seam (FR-42); the bare path when
      the shell gives none. */
   const assetHref = (path) => (typeof d.assetURL === "function" ? d.assetURL(path) : path);
+  /* sourceOf is the URL a file route is read from (DP-4): the transport's URL once the bytes are on the
+     page. Until then the transport is asked once for them, and Find draws again when they arrive; a
+     failed ask is asked again at the next draw. */
+  const asked = new Set();
+  function sourceOf(path){
+    const now = assetHref(path);
+    if (now || typeof d.resolveFile !== "function" || asked.has(path)) return now;
+    asked.add(path);
+    Promise.resolve(d.resolveFile(path)).then((url) => {
+      asked.delete(path);
+      if (url && isOpen()) renderAll();
+    }, () => asked.delete(path));
+    return "";
+  }
+  /* A pending remote thumbnail is asked for only when its placeholder comes within FEED_PREFETCH_PX of the
+     viewport (DP-4c): one observer serves the list, and each render watches the placeholders it drew. With
+     no observer, nothing is asked: the list keeps its placeholders rather than asking for every row. */
+  const Observer = d.IntersectionObserver;
+  let thumbWatch = null;
+  function askNear(entries){
+    for (const en of entries) if (en.isIntersecting) sourceOf(en.target.dataset.thumb);
+  }
+  function watchThumbs(feed){
+    if (typeof Observer !== "function") return;
+    if (!thumbWatch) thumbWatch = new Observer(askNear, { rootMargin: FEED_PREFETCH_PX + "px 0px" });
+    thumbWatch.disconnect();
+    for (const t of feed.querySelectorAll("[data-thumb]")) thumbWatch.observe(t);
+  }
+  /* a local shell's file is read from its route by the shell's fetch, as before. A remote shell's file is
+     read by readText from the bytes the transport holds (DP-4b): its object URL is never fetched. */
+  const readURL = d.readURL || fetchFn;
 
   let searchReturnFocus = null;
   /* the selection of that element when Find opened, given back on close (G10F-F5) */
@@ -1219,10 +1273,10 @@ export function createSearchFeature(deps){
   function chooserAt(q, caret, closed){
     const ctx = closed ? null : chooserContext(q, caret);
     const spelled = closed ? null : exactChoice(q, caret, { hasOrigin: !!origin, chats: chatList() });
-    fnav = { ...fnav, chooser: ctx && !spelled
-      ? { key: ctx.key, at: ctx.at, index: 0, values: chooserOptions(ctx.key,
-          { filter: ctx.partial, hasOrigin: !!origin, chats: chatList() }) }
-      : null };
+    /* a key with nothing to choose (files:) opens no chooser: its arrows and Enter go to the list (DP-3) */
+    const values = ctx && !spelled
+      ? chooserOptions(ctx.key, { filter: ctx.partial, hasOrigin: !!origin, chats: chatList() }) : [];
+    fnav = { ...fnav, chooser: values.length ? { key: ctx.key, at: ctx.at, index: 0, values } : null };
   }
 
   function renderField(q){
@@ -1343,6 +1397,10 @@ export function createSearchFeature(deps){
       isTextName(row.title || "");
     const key = want ? row.id : "";
     if (key === ftKey) return;
+    /* the bytes come through the asset transport (DP-4): until its URL is there, sourceOf asks for
+       them and Find draws again, so this read starts then */
+    const url = want ? sourceOf(assetPath(row)) : "";
+    if (want && !url) return;
     ftKey = key;
     ftState = null;
     if (ftAbort){ ftAbort.abort(); ftAbort = null; }
@@ -1355,7 +1413,12 @@ export function createSearchFeature(deps){
       ftAbort = null;
       renderPreview();
     };
-    fetchFn(assetHref(assetPath(row)), { signal: ctl.signal, headers: { Range: "bytes=0-" + (FILE_PREVIEW_BYTES - 1) } }).then(async (r) => {
+    if (d.readText) {
+      Promise.resolve(d.readText(assetPath(row), FILE_PREVIEW_BYTES)).then((raw) => (raw === null
+        ? finish({ status: "failed" }) : finish(textPreviewState(raw))), () => finish({ status: "failed" }));
+      return;
+    }
+    readURL(url, { signal: ctl.signal, headers: { Range: "bytes=0-" + (FILE_PREVIEW_BYTES - 1) } }).then(async (r) => {
       if (!r.ok) return finish({ status: "failed" });
       return finish(textPreviewState(await r.text()));
     }).catch(() => finish({ status: "failed" }));
@@ -1369,7 +1432,7 @@ export function createSearchFeature(deps){
     if (row) loadPreview(row);
     loadFileText(row);
     el.innerHTML = row ? findPreviewHTML(row, { esc, win: pvKey === row.id ? pvWin : null, expanded: pvOpen,
-      file: ftKey === row.id ? ftState : null, assetHref, apple: appleKeys() }) : "";
+      file: ftKey === row.id ? ftState : null, assetHref: sourceOf, apple: appleKeys() }) : "";
     followAnchor(el, row);
     /* the zone holds the focus while Find is open (G10F5): the pane was hidden when the zone
        changed, so that focus did not land, and a re-render drops a focused row or pane control to
@@ -1402,8 +1465,9 @@ export function createSearchFeature(deps){
       ? keyCompletion(text, { composing: fnav.composing }) : null;
     g.innerHTML = comp ? `<span class="findghosttyped">${esc(text)}</span><span class="findghosttail">${esc(comp.ghost)}</span>` : "";
     g.hidden = !comp;
-    /* laid over the input's own text: the input's place in its field (CSS has the rest) */
+    /* laid over the input's own text: the input's place in its field and its typography (DP-2) */
     if (comp && input.offsetLeft !== undefined){
+      Object.assign(g.style, ghostTypography(computedOf(input)));
       g.style.left = input.offsetLeft + "px";
       g.style.top = input.offsetTop + "px";
       g.style.height = input.offsetHeight + "px";
@@ -1458,9 +1522,12 @@ export function createSearchFeature(deps){
     if (feed && command) feed.innerHTML = newCommandHTML(command.text, esc);
     else if (feed && model){
       const previewed = fnav.zone === nav.ZONE_PREVIEW ? fnav.selected : -1;
+      /* a row's thumbnail shows only the source the page has now: asking is left to watchThumbs (DP-4c) */
       feed.innerHTML = findSectionsHTML(model, { esc, bound: boundOf(), browse: bare, compact: !fnav.wide,
+        source: assetHref,
         selected: fnav.zone === nav.ZONE_LIST || fnav.zone === nav.ZONE_PREVIEW ? fnav.selected : -1,
         previewed, chooserOpen: !!fnav.chooser, localCorrections: lexFind(composed()).corrections });
+      watchThumbs(feed);
     }
     const input = root("searchinput");
     if (input && input.setAttribute && flat.length)
@@ -1666,12 +1733,23 @@ export function createSearchFeature(deps){
     }
   }
 
-  /* dispatch applies one nav result: its state, its effects, then the paint. */
+  /* dispatch applies one nav result: its state, its effects, then the paint. A selection
+     change (a show effect) then brings its row into view (DP-1): only a key or a tap moves
+     the view, never a page that arrives on its own. */
   function dispatch(res, ev){
     fnav = res.state;
     if (ev && res.effects.length && typeof ev.preventDefault === "function") ev.preventDefault();
     applyEffects(res.effects);
     renderAll();
+    const shown = res.effects.find((ef) => ef.type === "show");
+    if (shown) revealRow(shown.row);
+  }
+
+  /* revealRow scrolls the list row with the given index to the nearest edge that hides it,
+     so ↑/↓ keep the selection on screen, also for rows that a page has just added (DP-1). */
+  function revealRow(i){
+    const row = doc.getElementById("find-row-" + i);
+    if (row && typeof row.scrollIntoView === "function") row.scrollIntoView({ block: "nearest" });
   }
 
   function onOverlayKeydown(e){

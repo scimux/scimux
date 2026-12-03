@@ -135,8 +135,9 @@
 #searchfield { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
   padding: 4px 6px; border-radius: 10px; outline: 2px solid transparent; outline-offset: 2px; position: relative; }
 /* the ghost text of a filter key (U-10): laid over the input's own text, placed by search.js */
-#searchghost { position: absolute; left: 0; top: 0; padding: 1px 2px; font: inherit; font-size: 18px;
-  line-height: 1.2; white-space: pre; color: var(--dim); overflow: hidden; pointer-events: none; }
+/* its type and box are the input's computed style, set by search.js (ghostTypography, DP-2) */
+#searchghost { position: absolute; left: 0; top: 0; font: inherit; white-space: pre; color: var(--dim);
+  overflow: hidden; pointer-events: none; }
 #searchghost[hidden] { display: none; }
 #searchghost .findghosttyped { visibility: hidden; }
 #searchghost .findghosttail { pointer-events: auto; cursor: pointer; }

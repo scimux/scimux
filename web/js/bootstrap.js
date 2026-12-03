@@ -132,13 +132,15 @@ export function createRemoteAssetTransport({ channel, assets, createObjectURL, r
   let peopleServers = new Set(), verifiedServers = new Map(), copyInstances = new Map(), capabilityVisit = 0, capabilityPending = null;
   const serverEpoch = new Map();
   const peopleAssets = new Map(), copyEpoch = new Map();
+  /* the Blob behind each asset URL, dropped with it: readText reads a file's first bytes from it (DP-4b) */
+  const blobs = new Map();
   let peopleBytes = 0;
   function peopleRoom(extra) {
     if (extra > peopleByteBudget) return false;
     for (const [path, size] of peopleAssets) {
       if (peopleAssets.size < peopleAssetCap && peopleBytes + extra <= peopleByteBudget) return true;
       revokeObjectURL(assets.get(path));
-      assets.delete(path); peopleAssets.delete(path); peopleBytes -= size;
+      assets.delete(path); blobs.delete(path); peopleAssets.delete(path); peopleBytes -= size;
     }
     return peopleBytes + extra <= peopleByteBudget && peopleAssets.size < peopleAssetCap;
   }
@@ -176,9 +178,11 @@ export function createRemoteAssetTransport({ channel, assets, createObjectURL, r
         if ((shared || nativeAttachment) && peopleAssets.has(path)) {
           revokeObjectURL(assets.get(path));
           peopleBytes -= peopleAssets.get(path);
-          assets.delete(path); peopleAssets.delete(path);
+          assets.delete(path); blobs.delete(path); peopleAssets.delete(path);
         }
-        assets.set(path, createObjectURL(new Blob([bytes], { type })));
+        const blob = new Blob([bytes], { type });
+        assets.set(path, createObjectURL(blob));
+        blobs.set(path, blob);
         if (shared || nativeAttachment) { peopleAssets.set(path, bytes.byteLength); peopleBytes += bytes.byteLength; }
       } catch {
         // A failed image must not hide the chat; the next poll retries it.
@@ -264,16 +268,26 @@ export function createRemoteAssetTransport({ channel, assets, createObjectURL, r
       copyEpoch.set(copy, (copyEpoch.get(copy) || 0) + 1);
       for (const [path, size] of peopleAssets) if (path.startsWith(copy + '/attachments/')) {
         const url = assets.get(path); if (url) revokeObjectURL(url);
-        assets.delete(path); peopleAssets.delete(path); peopleBytes -= size;
+        assets.delete(path); blobs.delete(path); peopleAssets.delete(path); peopleBytes -= size;
       }
     }
     copyInstances = copies;
   }
   return {
     assetURL: path => assets.get(path) || '',
+    /* The first bytes of a file the transport holds, as text, read from its Blob (DP-4b). Null while it
+       holds no such file: a remote file is not on the page until retryAsset has loaded it. */
+    readText: async (path, bytes) => {
+      const blob = blobs.get(path);
+      return blob ? blob.slice(0, bytes).text() : null;
+    },
+    /* The one retry of an asset the page does not have (chat attachments and Find, DP-4). A People
+       route waits for a verified capability; a local asset or a native attachment loads at once.
+       load() admits only the routes it names, so any other path yields '' and never leaves. */
     retryAsset: async path => {
-      const match = typeof path === 'string' && path.match(/^\/api\/team\/subscriptions\/([0-9a-f]{32})\/[0-9a-f]{32}\/[0-9a-f]{16}\/[0-9a-f]{16}\/attachments\/[1-9][0-9]*\/[0-9a-f]{16}\?copy_instance=[0-9a-f]{32}$/);
-      if (!match || capabilityPending || !peopleServers.has(match[1])) return '';
+      if (typeof path !== 'string') return '';
+      const match = path.match(/^\/api\/team\/subscriptions\/([0-9a-f]{32})\/[0-9a-f]{32}\/[0-9a-f]{16}\/[0-9a-f]{16}\/attachments\/[1-9][0-9]*\/[0-9a-f]{16}\?copy_instance=[0-9a-f]{32}$/);
+      if (match && (capabilityPending || !peopleServers.has(match[1]))) return '';
       await load(path);
       return assets.get(path) || '';
     },
@@ -295,7 +309,7 @@ export function createRemoteAssetTransport({ channel, assets, createObjectURL, r
         const copy = deletePath; copyEpoch.set(copy, (copyEpoch.get(copy) || 0) + 1);
         for (const [path, size] of peopleAssets) if (path.startsWith(copy + '/attachments/')) {
           const url = assets.get(path); if (url) revokeObjectURL(url);
-          assets.delete(path); peopleAssets.delete(path); peopleBytes -= size;
+          assets.delete(path); blobs.delete(path); peopleAssets.delete(path); peopleBytes -= size;
         }
       }
       const json = response.json.bind(response);

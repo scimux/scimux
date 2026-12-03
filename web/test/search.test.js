@@ -1171,6 +1171,11 @@ function findFlow(overrides = {}){
       onJump: overrides.onJump || (t => jumps.push(t)),
       onOwnerTurn: overrides.onOwnerTurn || (o => owners.push(o)),
       assetURL: overrides.assetURL,
+      getComputedStyle: overrides.getComputedStyle,
+      resolveFile: overrides.resolveFile,
+      readURL: overrides.readURL,
+      readText: overrides.readText,
+      IntersectionObserver: overrides.IntersectionObserver,
       focusJump: overrides.focusJump || ((plan, t) => focusJumps.push({ plan, kind: t.kind, via: t.via })),
       download: t => downloads.push(t),
       isApple: overrides.isApple,
@@ -4376,4 +4381,305 @@ test("F12: Enter in a local file's preview downloads it under its real name (one
   key(h, "Enter", { metaKey: true });
   assert.equal(h.downloads.length, 2, "⌘Enter from the list downloads the same way");
   assert.equal(h.downloads[1].name, "photo.png");
+});
+
+/* ---------- device pass (DP-1 … DP-4, 2026-12-03) ---------- */
+
+/* revealRecorder makes the fake document's row elements: each records the scroll the
+   shell asks of it, as a browser's scrollIntoView would receive it. */
+function revealRecorder(h){
+  const revealed = [];
+  h.document.getElementById = (id) => ({ id, focus(){}, scrollIntoView(opts){ revealed.push({ id, opts }); } });
+  return revealed;
+}
+
+test("DP-1 ↑/↓ scrolls the selected row into view (block nearest) in the list, and a row loaded by paging too", async () => {
+  const h = findFlow({ answers: [findAnswerFixture(), findAnswerFixture()] });
+  const revealed = revealRecorder(h);
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  assert.deepEqual(revealed.at(-1), { id: "find-row-0", opts: { block: "nearest" } }, "entering the list reveals row 0");
+  key(h, "ArrowDown");
+  assert.deepEqual(revealed.at(-1), { id: "find-row-1", opts: { block: "nearest" } }, "↓ reveals the row it selects");
+  key(h, "ArrowUp");
+  assert.deepEqual(revealed.at(-1), { id: "find-row-0", opts: { block: "nearest" } }, "↑ reveals the row above");
+  key(h, "ArrowDown");
+  key(h, "ArrowDown");
+  await settle();
+  key(h, "ArrowDown");
+  await settle();
+  assert.equal(h.roots.searchfeed.innerHTML.includes('data-row="4"'), true, "the list grew by paging");
+  assert.deepEqual(revealed.at(-1), { id: "find-row-3", opts: { block: "nearest" } }, "a row loaded by paging is revealed when selected");
+});
+
+test("DP-1 a wheel scroll that pages the list does not yank the view back to the selected row", async () => {
+  const h = findFlow({ answers: [findAnswerFixture(), findAnswerFixture()] });
+  const revealed = revealRecorder(h);
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  const before = revealed.length;
+  h.roots.searchfeed.scrollHeight = 100; h.roots.searchfeed.scrollTop = 0; h.roots.searchfeed.clientHeight = 90;
+  h.roots.searchfeed.dispatch("scroll", {});
+  await settle();
+  assert.equal(revealed.length, before, "paging on scroll is not a selection change");
+});
+
+test("DP-3 a bare key accepted by Tab lists its rows, and ↓ enters the list on row 0", async () => {
+  const h = findFlow({ answers: [g10FileAnswer(g10FileRow())] });
+  typeRaw(h, "f");
+  assert.equal(keyWith(h, "Tab"), true, "Tab accepts the ghost");
+  h.flush(0);
+  await settle();
+  assert.match(h.roots.searchfeed.innerHTML, /data-row="0"/, "the rows of files: are on screen");
+  key(h, "ArrowDown");
+  assert.equal(h.roots.searchpanel.dataset.zone, "list", "↓ enters the list");
+  assert.match(h.roots.searchfeed.innerHTML, /data-row="0"[^>]*aria-selected="true"/, "row 0 is selected");
+});
+
+test("DP-1 a selection change with no row on the page (or a row that cannot scroll) asks for nothing and does not throw", async () => {
+  const h = findFlow({ answers: [findAnswerFixture()] });
+  h.document.getElementById = () => null;
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  key(h, "ArrowDown");
+  assert.equal(h.roots.searchpanel.dataset.zone, "list", "the list still moves without rows in the DOM");
+  h.document.getElementById = (id) => ({ id, focus(){} });
+  key(h, "ArrowUp");
+  assert.equal(h.roots.searchpanel.dataset.zone, "list", "a row without scrollIntoView is left alone");
+});
+
+/* DP-2: the ghost is laid over the input and takes the input's computed typography and box,
+   so the typed text and the ghost share one baseline in every engine (WebKit centres the
+   input's text vertically; a div with fixed type does not). The pixels are checked by eye. */
+const INPUT_COMPUTED = {
+  fontFamily: "Helvetica, Arial, sans-serif", fontSize: "17px", fontWeight: "500", fontStyle: "normal",
+  fontVariant: "normal", letterSpacing: "0.3px", wordSpacing: "0px", lineHeight: "normal", boxSizing: "border-box",
+  paddingTop: "3px", paddingRight: "4px", paddingBottom: "3px", paddingLeft: "6px",
+  borderTopWidth: "0px", borderRightWidth: "0px", borderBottomWidth: "0px", borderLeftWidth: "0px",
+};
+
+test("DP-2 the ghost is placed over the input's box and carries its typography when a key is typed", () => {
+  const h = findFlow({ getComputedStyle: () => INPUT_COMPUTED });
+  h.roots.searchinput.offsetLeft = 40;
+  h.roots.searchinput.offsetTop = 9;
+  h.roots.searchinput.offsetHeight = 34;
+  typeRaw(h, "f");
+  const g = h.roots.searchghost.style;
+  assert.equal(g.fontSize, "17px");
+  assert.equal(g.fontFamily, INPUT_COMPUTED.fontFamily);
+  assert.equal(g.paddingLeft, "6px");
+  assert.equal(g.display, "flex");
+  assert.equal(g.left, "40px");
+  assert.equal(g.top, "9px");
+  assert.equal(g.height, "34px");
+  assert.equal(ghostOf(h), "iles:");
+});
+
+/* DP-4: Find's thumbnails, previews and downloads read their bytes through the asset transport
+   (the one chat attachments use), never through a route the browser would fetch on its own. */
+test("DP-4 a compact file thumbnail is drawn from the asset transport: the bytes are asked for, and the thumbnail shows once they arrive", async () => {
+  const have = new Map(), asked = [], seen = [];
+  /* DP-4c: the thumbnail is asked for once the reader sees it (the observer reports it on screen) */
+  class SeenObserver { constructor(cb){ seen.push(cb); } observe(){} disconnect(){} }
+  const h = findFlow({
+    wide: false,
+    answers: [g10FileAnswer(g10FileRow({ title: "photo.png" }))],
+    assetURL: p => have.get(p) || "",
+    resolveFile: async p => { asked.push(p); have.set(p, "blob:photo"); return "blob:photo"; },
+    IntersectionObserver: SeenObserver,
+  });
+  await typeQuery(h, "photo");
+  assert.equal(/src="\/api\/nodes\//.test(h.roots.searchfeed.innerHTML), false, "no raw route is an image source");
+  assert.deepEqual(asked, [], "nothing is asked before the thumbnail is seen");
+  seen[0]([{ isIntersecting: true, target: { dataset: { thumb: "/api/nodes/poller-timeout/assets/cccccccccccccccc" } } }]);
+  await settle();
+  assert.deepEqual(asked, ["/api/nodes/poller-timeout/assets/cccccccccccccccc"]);
+  assert.match(h.roots.searchfeed.innerHTML, /<img class="findthumb" src="blob:photo"/);
+});
+
+test("DP-4 a text preview reads the file through the asset transport: the route is never fetched by Find", async () => {
+  const have = new Map(), reads = [], routed = [];
+  const h = findFlow({
+    answers: [g10FileAnswer(g10FileRow())],
+    assetURL: p => have.get(p) || "",
+    resolveFile: async p => { have.set(p, "blob:plan"); return "blob:plan"; },
+    readURL: async url => { reads.push(url); return { ok: true, status: 200, text: async () => "# Plan\nship it" }; },
+    assetFn: () => { routed.push(1); return { ok: false, status: 404 }; },
+  });
+  await typeQuery(h, "plan");
+  key(h, "ArrowDown");
+  key(h, "ArrowRight");
+  await settle();
+  await settle();
+  assert.deepEqual(reads, ["blob:plan"], "the text is read from the transport's URL");
+  assert.deepEqual(routed, [], "the route itself is never fetched");
+  assert.match(h.roots.searchpreview.innerHTML, /findpreviewtext/);
+});
+
+/* DP-3a: every bare key (a filter key with nothing after its colon) leaves ↓ to the list, however
+   it was entered: typed in full, accepted by Tab on the ghost, or chosen in the chooser of type:. */
+const BARE_KEYS = ["files:", "chats:", "messages:", "notes:", "bookmarks:", "people:", "groups:", "group:"];
+const GHOST_KEYS = [["f", "files:"], ["ch", "chats:"], ["m", "messages:"], ["n", "notes:"], ["b", "bookmarks:"], ["p", "people:"], ["g", "groups:"]];
+
+function listEntered(h, label){
+  key(h, "ArrowDown");
+  assert.equal(h.roots.searchpanel.dataset.zone, "list", label + ": ↓ enters the list");
+  assert.match(h.roots.searchfeed.innerHTML, /data-row="0"[^>]*aria-selected="true"/, label + ": row 0 is selected");
+}
+
+test("DP-3a ↓ enters the list on row 0 after every bare key typed in full", async () => {
+  for (const k of BARE_KEYS){
+    const h = findFlow({ answers: [g10FileAnswer(g10FileRow())] });
+    await typeQuery(h, k);
+    listEntered(h, "typed " + k);
+  }
+});
+
+test("DP-3a ↓ enters the list on row 0 after Tab accepts the ghost of every bare key", async () => {
+  for (const [prefix, full] of GHOST_KEYS){
+    const h = findFlow({ answers: [g10FileAnswer(g10FileRow())] });
+    typeRaw(h, prefix);
+    assert.equal(keyWith(h, "Tab"), true, "Tab accepts the ghost of " + prefix);
+    h.flush(0);
+    await settle();
+    assert.equal(h.roots.searchinput.value, full, "the ghost became " + full);
+    listEntered(h, "Tab " + full);
+  }
+});
+
+test("DP-3a ↓ enters the list on row 0 after a bare type:<kind>, typed or chosen in the chooser", async () => {
+  const h = findFlow({ answers: [g10FileAnswer(g10FileRow())] });
+  await typeQuery(h, "type:file");
+  listEntered(h, "typed type:file");
+  const c = findFlow({ answers: [g10FileAnswer(g10FileRow())] });
+  await typeQuery(c, "type:");
+  assert.notEqual(c.roots.searchpanel.dataset.zone, "list", "the chooser of type: has its own choices");
+  assert.equal(keyWith(c, "Enter"), true, "Enter takes the highlighted kind");
+  await settle();
+  listEntered(c, "chooser type:file");
+});
+
+/* DP-4b: in a remote shell the transport holds a file's Blob and reads its first bytes itself (readText):
+   no object URL is fetched and no blob: URL travels over the channel. */
+test("DP-4b a remote text preview is read from the bytes the transport holds: no fetch of the object URL, and the channel never sees a blob URL", async () => {
+  const have = new Map(), held = [];
+  const h = findFlow({
+    answers: [g10FileAnswer(g10FileRow())],
+    assetURL: p => have.get(p) || "",
+    resolveFile: async p => { have.set(p, "blob:plan"); return "blob:plan"; },
+    readText: async (path, bytes) => { held.push([path, bytes]); return "# Plan\nship it"; },
+  });
+  await typeQuery(h, "plan");
+  key(h, "ArrowDown");
+  key(h, "ArrowRight");
+  await settle();
+  await settle();
+  assert.deepEqual(held, [["/api/nodes/poller-timeout/assets/cccccccccccccccc", 4096]], "the transport reads the file's first bytes");
+  assert.equal(h.calls.some(c => c.url.startsWith("blob:")), false, "the channel never carries a blob URL");
+  assert.match(h.roots.searchpreview.innerHTML, /findpreviewtext/);
+});
+
+/* DP-4c: a remote thumbnail is asked for only when its row is near the viewport (an IntersectionObserver
+   with a 240px margin, FEED_PREFETCH_PX), so a long result list asks for the rows the reader sees. */
+function thumbRows(n){
+  return Array.from({ length: n }, (_, i) => g10FileRow({
+    id: "file|aaaa|0|" + (i + 1), title: "shot" + (i + 1) + ".png",
+    address: { segment: 0, record: i + 1 },
+    file: { asset_id: String(i + 1).repeat(16), version: "dddd", availability: "present" },
+  }));
+}
+const thumbPath = (row) => "/api/nodes/poller-timeout/assets/" + row.file.asset_id;
+
+test("DP-4c remote thumbnails are asked for only when their row comes near the viewport, one row at a time", async () => {
+  const have = new Map(), asked = [], observers = [];
+  let calls = 0;
+  class FakeObserver {
+    constructor(cb, opts){ this.cb = cb; this.opts = opts; this.watch = []; observers.push(this); }
+    observe(t){ this.watch.push(t); }
+    disconnect(){ this.watch = []; }
+  }
+  const rows = thumbRows(6);
+  const h = findFlow({
+    answers: [findAnswerFixture({ sections: [{ name: "this_chat", total: 6, more: 0, next: "", rows }] })],
+    wide: false,
+    assetURL: p => have.get(p) || "",
+    resolveFile: async p => {
+      asked.push(p);
+      if (p.includes("5555")) return "";
+      const url = "blob:thumb-" + (++calls);
+      have.set(p, url);
+      return url;
+    },
+    IntersectionObserver: FakeObserver,
+  });
+  /* the feed's pending thumbnails, as the page has them: a loaded one has its source and is no longer pending */
+  h.roots.searchfeed.querySelectorAll = sel => sel === "[data-thumb]"
+    ? rows.map(r => thumbPath(r)).filter(p => !have.has(p)).map(p => ({ dataset: { thumb: p } })) : [];
+  await typeQuery(h, "shot");
+  await settle();
+  assert.deepEqual(asked, [], "no thumbnail is asked for before its row is seen");
+  assert.equal(observers.length, 1, "one observer serves the list");
+  assert.deepEqual(observers[0].opts, { rootMargin: "240px 0px" }, "a row a little below the viewport counts as near");
+  assert.equal(observers[0].watch.length, 6, "every pending thumbnail is watched, none is fetched");
+  const [a, , c, , e] = observers[0].watch;
+  observers[0].cb([{ isIntersecting: false, target: a }, { isIntersecting: true, target: c }]);
+  await settle();
+  assert.deepEqual(asked, [thumbPath(rows[2])], "only the row that came near is asked for");
+  assert.match(h.roots.searchfeed.innerHTML, /<img class="findthumb" src="blob:thumb-1"/, "that thumbnail shows");
+  observers[0].cb([{ isIntersecting: true, target: c }]);
+  await settle();
+  assert.equal(asked.length, 1, "a thumbnail that has its source is not asked for again");
+  observers[0].cb([{ isIntersecting: true, target: e }]);
+  await settle();
+  assert.deepEqual(asked.slice(1), [thumbPath(rows[4])], "row 5 is asked for when it comes near, and its ask returns nothing");
+  observers[0].cb([{ isIntersecting: true, target: e }]);
+  await settle();
+  assert.deepEqual(asked.slice(2), [thumbPath(rows[4])], "a failed ask is asked again when its row is seen again");
+  assert.match(h.roots.searchfeed.innerHTML, /findthumbpending/, "a thumbnail without bytes stays a placeholder");
+});
+
+test("DP-4c without an observer no remote thumbnail is asked for: the list keeps its placeholders", async () => {
+  const have = new Map(), asked = [];
+  const h = findFlow({
+    answers: [findAnswerFixture({ sections: [{ name: "this_chat", total: 3, more: 0, next: "", rows: thumbRows(3) }] })],
+    wide: false,
+    assetURL: p => have.get(p) || "",
+    resolveFile: async p => { asked.push(p); have.set(p, "blob:x"); return "blob:x"; },
+  });
+  await typeQuery(h, "shot");
+  await settle();
+  assert.deepEqual(asked, [], "nothing is fetched without a way to see the rows");
+  assert.match(h.roots.searchfeed.innerHTML, /findthumbpending/);
+});
+
+test("DP-4c a local shell's thumbnail is a route the browser loads itself: no transport ask, and no watch", async () => {
+  const asked = [];
+  const h = findFlow({
+    answers: [findAnswerFixture({ sections: [{ name: "this_chat", total: 1, more: 0, next: "", rows: thumbRows(1) }] })],
+    wide: false,
+    resolveFile: async p => { asked.push(p); return "blob:x"; },
+  });
+  await typeQuery(h, "shot");
+  await settle();
+  assert.deepEqual(asked, []);
+  assert.match(h.roots.searchfeed.innerHTML, /<img class="findthumb" src="\/api\/nodes\/poller-timeout\/assets\/1111111111111111"/);
+});
+
+test("DP-4b a remote file the transport no longer holds, or cannot read, says the preview could not be loaded", async () => {
+  const failures = [async () => null, async () => { throw new Error("synthetic read failure"); }];
+  for (const readText of failures) {
+    const have = new Map();
+    const h = findFlow({
+      answers: [g10FileAnswer(g10FileRow())],
+      assetURL: p => have.get(p) || "",
+      resolveFile: async p => { have.set(p, "blob:plan"); return "blob:plan"; },
+      readText,
+    });
+    await typeQuery(h, "plan");
+    key(h, "ArrowDown");
+    key(h, "ArrowRight");
+    await settle();
+    await settle();
+    assert.match(h.roots.searchpreview.innerHTML, /The preview could not be loaded\./);
+  }
 });

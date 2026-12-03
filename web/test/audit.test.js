@@ -118,7 +118,7 @@ test("extracted attachment navigation requires the asset seam at every caller", 
   assert.match(guest, /const download = assetURL\(url\)/);
   assert.match(guest, /fallbackURL:download/);
   const bootstrap = readFileSync(join(WEB, "js/bootstrap.js"), "utf8");
-  assert.match(bootstrap, /!match \|\| capabilityPending \|\| !peopleServers\.has\(match\[1\]\)/);
+  assert.match(bootstrap, /if \(match && \(capabilityPending \|\| !peopleServers\.has\(match\[1\]\)\)\) return ''/);
   assert.match(bootstrap, /await load\(path\)/);
   for (const file of ["chat.js", "team-guest.js"]) {
     const source = readFileSync(join(WEB, "js", file), "utf8");

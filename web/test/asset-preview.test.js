@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createAssetPreview, bindAssetPreviewLinks } from "../js/asset-preview.js";
+import { createAssetPreview, bindAssetPreviewLinks, assetInlineHTML, resolveAsset, downloadAsset } from "../js/asset-preview.js";
 
 function target(){
   const listeners = new Map();
@@ -186,4 +186,44 @@ test("setAssetLink names the download and points at the resolved URL", () => {
   ap.setAssetLink(link, "/transport/api/nodes/n/assets/a_2", "plan.md");
   assert.equal(link.href, "/transport/api/nodes/n/assets/a_2");
   assert.equal(link.download, "plan.md");
+});
+
+test("DP-4 an image whose bytes are not on the page yet shows a loading placeholder, never an image with an empty source", () => {
+  const html = assetInlineHTML({ name: "photo.png", src: "", availability: "present" });
+  assert.doesNotMatch(html, /<img/, "no image without a source");
+  assert.match(html, /findthumbpending/);
+  assert.match(html, /aria-label="photo\.png"/);
+});
+
+test("DP-4 resolveAsset gives the transport's URL for a route: '' while its bytes are not there, the route itself without a transport", async () => {
+  const seen = [];
+  const route = "/api/nodes/a/assets/b";
+  assert.equal(await resolveAsset(route, { retryAsset: async (p) => { seen.push(p); return "blob:b"; }, assetURL: () => "" }), "blob:b");
+  assert.equal(await resolveAsset(route, { retryAsset: async () => undefined }), "", "no bytes yet is an empty URL");
+  assert.equal(await resolveAsset(route, { assetURL: (p) => "u:" + p }), "u:" + route, "a shell with only assetURL uses it");
+  assert.equal(await resolveAsset(route, {}), route, "a shell with no transport reads the route");
+  assert.equal(await resolveAsset("/x", { assetURL: () => undefined }), "", "an absent URL is empty");
+  assert.deepEqual(seen, [route]);
+});
+
+test("DP-4 downloadAsset saves a file under its real name from the transport's URL, and starts nothing without bytes", async () => {
+  const clicks = [];
+  const doc = {
+    body: { appendChild(link){ link.attached = true; } },
+    createElement(){
+      return { click(){ clicks.push({ href: this.href, download: this.download, attached: this.attached }); }, remove(){ this.removed = true; } };
+    },
+  };
+  const url = await downloadAsset(doc, async (p) => (p.endsWith("/plan") ? "blob:plan" : ""), "/api/nodes/a/assets/plan", "release-plan.md");
+  assert.equal(url, "blob:plan");
+  assert.deepEqual(clicks, [{ href: "blob:plan", download: "release-plan.md", attached: true }]);
+  assert.equal(await downloadAsset(doc, async () => "", "/api/nodes/a/assets/gone", "gone.md"), "");
+  assert.equal(clicks.length, 1, "no bytes, no download");
+});
+
+test("DP-4c a pending thumbnail names its route, so Find can watch it and ask only when its row is near the viewport", () => {
+  const pending = assetInlineHTML({ name: "photo.png", src: "", availability: "present", path: "/api/nodes/n/assets/a" });
+  assert.match(pending, /findthumbpending" role="img" aria-label="photo\.png" data-thumb="\/api\/nodes\/n\/assets\/a"/);
+  const loaded = assetInlineHTML({ name: "photo.png", src: "blob:x", availability: "present", path: "/api/nodes/n/assets/a" });
+  assert.doesNotMatch(loaded, /data-thumb/, "a thumbnail that has its source needs no watch");
 });
