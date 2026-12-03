@@ -216,3 +216,35 @@ func TestAPeopleHeadsAreNotAddedFromADamagedList(t *testing.T) {
 func TestNoAnswerHasNoNamesToApply(t *testing.T) {
 	applyPeopleNames(nil, t.TempDir())
 }
+
+// G13c S6: a People row names its copy's instance, the value the attachment routes
+// require (copy_instance). The answer carries it as an additive People field, read
+// from the subscription list at answer time, never stored in the index.
+func TestPeopleRowsCarryTheListedCopyInstanceForTheirAttachments(t *testing.T) {
+	original := listSubscriptionCopyInstance
+	t.Cleanup(func() { listSubscriptionCopyInstance = original })
+	listSubscriptionCopyInstance = func(dataDir string, id team.CopyID) (string, error) {
+		return strings.Repeat("e", 32), nil
+	}
+	a := findFixture(t, false)
+	spWritePeople(t, a)
+	publishFindIndex(t, a)
+	rec := httptest.NewRecorder()
+	a.handleSearch(rec, httptest.NewRequest("GET", "/api/search?q="+url.QueryEscape("people: quarry"), nil))
+	var raw struct {
+		Find struct {
+			Rows []struct {
+				People map[string]any `json:"people"`
+			} `json:"rows"`
+		} `json:"find"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil {
+		t.Fatalf("answer %q: %v", rec.Body.String(), err)
+	}
+	if len(raw.Find.Rows) != 1 || raw.Find.Rows[0].People == nil {
+		t.Fatalf("rows = %+v, want the one People comment", raw.Find.Rows)
+	}
+	if got := raw.Find.Rows[0].People["copy_instance"]; got != strings.Repeat("e", 32) {
+		t.Fatalf("People.copy_instance = %v, want the listed copy's instance", got)
+	}
+}
