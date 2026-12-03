@@ -3,6 +3,7 @@ package app
 import (
 	"encoding/json"
 	"net/http"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -144,4 +145,49 @@ func decodeAnswerPermission(t *testing.T, body []byte) map[string]any {
 		t.Fatalf("answers %s: %v", body, err)
 	}
 	return out.Pending
+}
+
+// A read-only lease covers only the dialogs it may answer. A write dialog under
+// it is the human's: attention shows it and no lease error is recorded. A read
+// dialog is covered, so it stays off attention; were the covering lease to
+// leave it unanswered, the existing inline error reports that.
+func TestGenieReadOnlyLeaseLeavesWriteDialogsToTheHuman(t *testing.T) {
+	cases := []struct {
+		tool, wantAttn string
+		wantErr        bool
+	}{
+		{"Bash", "approval", false},
+		{"Read", "", true},
+	}
+	for _, tc := range cases {
+		f := &fakeTmux{list: []string{"n1"}, alive: map[string]bool{"n1": true}, capture: "1. Yes"}
+		a := newTestApp(t, f)
+		n, bundle := seedPermClaude(t, a, "n1", hookSIDOwn)
+		perm := filepath.Join(bundle, "perm")
+		note := claudeAskedNotice{At: time.Now().UTC().Format(time.RFC3339Nano), Session: hookSIDOwn, Tool: tc.tool, Digest: "d1"}
+		if err := writeClaudePermFile(claudeAskedPath(perm, "req1"), note); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := mintClaudeVisibleEpoch(perm, hookSIDOwn); err != nil {
+			t.Fatal(err)
+		}
+		a.mu.Lock()
+		a.live[n.ID] = "active"
+		a.mu.Unlock()
+		a.enableAutoApproveLease(n.ID, nil, true)
+		a.poll()
+		if got := a.attn[n.ID]; got != tc.wantAttn {
+			t.Errorf("%s under a read-only lease: attention = %q, want %q", tc.tool, got, tc.wantAttn)
+		}
+		a.mu.Lock()
+		st := a.autoApprove[n.ID]
+		errText := ""
+		if st != nil {
+			errText = st.Error
+		}
+		a.mu.Unlock()
+		if (errText != "") != tc.wantErr {
+			t.Errorf("%s under a read-only lease: lease error = %q, want an error: %v", tc.tool, errText, tc.wantErr)
+		}
+	}
 }
