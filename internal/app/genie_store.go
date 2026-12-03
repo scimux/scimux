@@ -100,6 +100,9 @@ func (a *app) genieNodeIDs() map[string]bool {
 		return ids
 	}
 	for _, g := range f.Genies {
+		for _, node := range g.Nodes {
+			ids[node] = true
+		}
 		if g.NodeID != "" {
 			ids[g.NodeID] = true
 		}
@@ -124,6 +127,9 @@ func (a *app) setGenieNodeID(id, nodeID string) error {
 	}
 	next := append([]genie(nil), list...)
 	next[at].NodeID = nodeID
+	if nodeID != "" && !containsString(next[at].Nodes, nodeID) {
+		next[at].Nodes = append(next[at].Nodes, nodeID)
+	}
 	return a.writeGenies(next)
 }
 
@@ -141,7 +147,7 @@ func (a *app) deleteGenie(id string) error {
 	if at < 0 {
 		return errGenieNotFound
 	}
-	if node := f.Genies[at].NodeID; node != "" {
+	for _, node := range f.Genies[at].Nodes {
 		f.Retired = append(f.Retired, node)
 	}
 	f.Genies = append(append([]genie(nil), f.Genies[:at]...), f.Genies[at+1:]...)
@@ -182,6 +188,15 @@ func claimGenieDefault(list []genie, id string) {
 			list[i].Default = false
 		}
 	}
+}
+
+func containsString(list []string, s string) bool {
+	for _, v := range list {
+		if v == s {
+			return true
+		}
+	}
+	return false
 }
 
 func indexGenie(list []genie, id string) int {
