@@ -51,6 +51,11 @@ func (a *app) handleGenieAsk(w http.ResponseWriter, r *http.Request) {
 		writeJSONStatus(w, http.StatusConflict, map[string]string{"reason": "trust_needed"})
 		return
 	}
+	if !a.genieAwaitReady(n) {
+		a.genieEndTurn(g.ID)
+		writeJSONStatus(w, http.StatusConflict, map[string]string{"reason": "not_ready"})
+		return
+	}
 	// One primed lease per question (GN-6): read-only unless Auto-approve is on.
 	// The send arms it; a refused send leaves nothing primed behind.
 	a.enableAutoApproveLease(n.ID, a.proc(n), !g.AutoApprove)
@@ -62,6 +67,35 @@ func (a *app) handleGenieAsk(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_, _ = w.Write(body)
+}
+
+// genieReadyPoll is how often a waiting question re-reads the session's start.
+const genieReadyPoll = 25 * time.Millisecond
+
+// genieAwaitReady waits until a Genie's Claude session has acknowledged its
+// start, the moment the chat's send gate opens for a prompt. It gives up at
+// genieReadyWait, or at once when the launch failed. Other harnesses are ready
+// at once.
+func (a *app) genieAwaitReady(n *Node) bool {
+	if n.Agent != "claude" {
+		return true
+	}
+	deadline := time.Now().Add(a.genieReadyWait)
+	for {
+		a.mu.Lock()
+		sup := a.claudeSupervisionOf(n)
+		a.mu.Unlock()
+		switch sup {
+		case claudeSupStrict:
+			return true
+		case claudeSupFailed:
+			return false
+		}
+		if !time.Now().Before(deadline) {
+			return false
+		}
+		time.Sleep(genieReadyPoll)
+	}
 }
 
 // genieReadyWaitDefault is how long a question waits for its warm Claude session
