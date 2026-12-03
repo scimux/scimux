@@ -341,19 +341,51 @@ func (a *app) clearClaudeAttention(n *Node) {
 	}
 }
 
-// claudeContinuedDialogCorroborated reports whether visible pane text
-// corroborates a continued AskUserQuestion dialog. A validated numbered menu
-// corroborates it. So does the cancel anchor when the working footer is absent.
-// Pane text only corroborates. It never creates attention.
 func claudeContinuedDialogCorroborated(visible string) bool {
-	return false
+	if _, ok := dialoghint.NumberedOptions(visible); ok {
+		return true
+	}
+	return dialoghint.HasCancelAnchor(visible) && !dialoghint.HasInterruptAnchor(visible)
 }
 
-// claudeContinuedDialogVisible reports whether the node's visible pane
-// corroborates a continued dialog. It is false when the server is missing
-// or the capture fails.
 func (a *app) claudeContinuedDialogVisible(n *Node) bool {
-	return false
+	if a.server == nil || n == nil {
+		return false
+	}
+	visible, err := a.server.Session(n.ID).CaptureVisible()
+	if err != nil {
+		return false
+	}
+	return claudeContinuedDialogCorroborated(visible)
+}
+
+func (a *app) continueClaudeQuestionOnKey(n *Node, epoch string) bool {
+	if n == nil || epoch == "" {
+		return false
+	}
+	a.mu.Lock()
+	bundle, sid := "", ""
+	if a.claudeSupervisionOf(n) == claudeSupStrict {
+		bundle, sid = a.claudePermBundleLocked(n.ID), n.SessionID
+	}
+	a.mu.Unlock()
+	if bundle == "" {
+		return false
+	}
+	perm := filepath.Join(bundle, "perm")
+	cur, ok := readClaudeVisibleEpoch(perm)
+	if !ok || cur.Epoch != epoch || cur.HintTool != "AskUserQuestion" || !standingClaudeAskFor(perm, sid, "AskUserQuestion", time.Now()) {
+		return false
+	}
+	if a.claudeInteractionBlocksNativeKey(n) {
+		return false
+	}
+	outstanding, explicit := standingQuestionsForSession(bundle, sid)
+	if len(outstanding) > 0 || len(explicit) > 0 {
+		return false
+	}
+	_, ok = continueClaudeVisibleEpoch(perm, cur, time.Now())
+	return ok
 }
 
 // retireClaudeVisibleDialog retires only the server-minted visible-dialog
@@ -442,6 +474,9 @@ func (a *app) claudeVisibleDialog(n *Node) claudeVisibleDialog {
 	if !ok || ep.Epoch == "" {
 		return empty
 	}
+	if ep.Continued && !a.claudeContinuedDialogVisible(n) {
+		return empty
+	}
 	// Standing ask tool is the classifier. A generic Notification title
 	// ("Permission Required") must not override AskUserQuestion / ExitPlanMode.
 	tool := ep.HintTool
@@ -485,28 +520,33 @@ func (a *app) claudeVisibleDialog(n *Node) claudeVisibleDialog {
 // empty options — the chat shows a manual-response state instead of invented
 // choices.
 func (a *app) claudeDialogOptions(n *Node, dlg claudeVisibleDialog) []PermOption {
+	opts, _ := a.claudeDialogSurface(n, dlg)
+	return opts
+}
+
+func (a *app) claudeDialogSurface(n *Node, dlg claudeVisibleDialog) ([]PermOption, *dialoghint.AXQuestionView) {
 	if n == nil || dlg.DialogID == "" || a.server == nil {
-		return nil
+		return nil, nil
 	}
 	vis, err := a.server.Session(n.ID).CaptureVisible()
 	if err != nil || vis == "" {
-		return nil
+		return nil, nil
 	}
 	a.mu.Lock()
 	trustID := claudeWorkspaceTrustRequestID(n.SessionID)
 	a.mu.Unlock()
 	if dlg.DialogID == trustID {
 		if !dialoghint.LooksLikeWorkspaceTrust(vis) {
-			return nil
+			return nil, nil
 		}
 		return []PermOption{
 			{Key: "y", Name: "Trust directory", Kind: "allow"},
 			{Key: "n", Name: "Cancel launch", Kind: "reject"},
-		}
+		}, nil
 	}
 	items, ok := dialoghint.NumberedOptions(vis)
 	if !ok {
-		return nil
+		return nil, nil
 	}
 	out := make([]PermOption, 0, len(items))
 	for _, it := range items {
@@ -520,7 +560,13 @@ func (a *app) claudeDialogOptions(n *Node, dlg claudeVisibleDialog) []PermOption
 			Kind: kind,
 		})
 	}
-	return out
+	var question *dialoghint.AXQuestionView
+	if dlg.Question {
+		if view, parsed := dialoghint.AXQuestion(vis); parsed {
+			question = &view
+		}
+	}
+	return out, question
 }
 
 // resetClaudePermissionTurn tombstones unresolved asked/epoch state

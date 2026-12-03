@@ -742,6 +742,12 @@ body.cards-open #msgs { overflow: hidden; }
 #keyrow .ci-card .ci-action { font: inherit; }
 #keyrow .ci-card .ci-native-choice { font: inherit; text-align: left; }
 #keyrow .ci-card textarea { font: inherit; width: 100%; }
+#keyrow .qc-card { display: flex; flex-direction: column; gap: 8px; }
+#keyrow .qc-head { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+#keyrow .qc-text, #keyrow .qc-card .ci-desc, #keyrow .ci-card .ci-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+#keyrow .qc-note, #keyrow .qc-card .ci-desc, #keyrow .ci-card .qc-pos { color: var(--dim); font-size: 12px; }
+#keyrow .qc-rec { margin-left: 6px; }
+#keyrow .ci-card .ci-answer.ci-primary { font-weight: 650; }
 
 /* Rename control in a group's chat header. The later rule wins over the 34px
    headtoggle. */

@@ -72,8 +72,7 @@ type claudeStandingOption struct {
 	ID          string `json:"id"`
 	Label       string `json:"label"`
 	Description string `json:"description,omitempty"`
-	// Preview is the option-level preview string. It is display-only.
-	Preview string `json:"preview,omitempty"`
+	Preview     string `json:"preview,omitempty"`
 }
 
 func standingFromModel(rec claudeInteractionRequest, model claudeInteractionModel) claudeStandingQuestion {
@@ -89,7 +88,7 @@ func standingFromModel(rec claudeInteractionRequest, model claudeInteractionMode
 		}
 		for _, option := range question.Options {
 			item.Options = append(item.Options, claudeStandingOption{
-				ID: option.ID, Label: option.Label, Description: option.Description,
+				ID: option.ID, Label: option.Label, Description: option.Description, Preview: option.Preview,
 			})
 		}
 		st.Questions = append(st.Questions, item)
@@ -490,7 +489,7 @@ func (a *app) projectStandingQuestion(n *Node, st claudeStandingQuestion) (sessi
 		}
 		for _, option := range question.Options {
 			item.Options = append(item.Options, sessionworker.InteractionOption{
-				ID: option.ID, Label: option.Label, Description: option.Description,
+				ID: option.ID, Label: option.Label, Description: option.Description, Preview: option.Preview,
 			})
 		}
 		view.Questions = append(view.Questions, item)
@@ -650,7 +649,7 @@ func (a *app) claudeStandingInteractionView(n *Node, bundle string) (sessionwork
 					Multi: question.Multi, Preview: question.Preview,
 				}
 				for _, option := range question.Options {
-					item.Options = append(item.Options, sessionworker.InteractionOption{ID: option.ID, Label: option.Label, Description: option.Description})
+					item.Options = append(item.Options, sessionworker.InteractionOption{ID: option.ID, Label: option.Label, Description: option.Description, Preview: option.Preview})
 				}
 				view.Questions = append(view.Questions, item)
 			}

@@ -52,12 +52,13 @@ const claudeAskedTTL = 4 * time.Hour
 // identifies the call. The armed path audits the full input separately, where
 // the human has consented by arming.
 type claudeAskedNotice struct {
-	At       string `json:"at"`
-	Session  string `json:"session"`
-	Tool     string `json:"tool"`
-	AgentID  string `json:"agent_id,omitempty"`
-	PromptID string `json:"prompt_id,omitempty"`
-	Digest   string `json:"digest"`
+	At           string `json:"at"`
+	Session      string `json:"session"`
+	Tool         string `json:"tool"`
+	AgentID      string `json:"agent_id,omitempty"`
+	PromptID     string `json:"prompt_id,omitempty"`
+	Digest       string `json:"digest"`
+	NativeReason string `json:"native_reason,omitempty"`
 }
 
 // claudeAskedDirName is the notice subdirectory inside perm/.
@@ -78,6 +79,23 @@ func newClaudeAskedNotice(ev claudePermissionEvent, now time.Time) claudeAskedNo
 		PromptID: ev.PromptID,
 		Digest:   hex.EncodeToString(sum[:])[:16],
 	}
+}
+
+func noteClaudeAskedNativeReason(perm, id, reason string) {
+	if perm == "" || id == "" || reason == "" || !safePathComponent(id) {
+		return
+	}
+	path := claudeAskedPath(perm, id)
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	var note claudeAskedNotice
+	if json.Unmarshal(b, &note) != nil {
+		return
+	}
+	note.NativeReason = reason
+	_ = writeClaudePermFile(path, note)
 }
 
 // writeClaudeAskedNotice records one escalation. Best-effort by design: the

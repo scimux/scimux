@@ -92,24 +92,32 @@ type claudeVisibleEpoch struct {
 	Continued bool   `json:"continued,omitempty"`
 }
 
-// claudeContinuedEpochID mints the id of a continued visible-dialog epoch.
-// Test seam: tests replace it to force an id error.
 var claudeContinuedEpochID = newClaudeDialogEpoch
 
-// standingClaudeAskFor reports whether perm still holds an unanswered notice
-// for tool in session. It uses the same filters as newestStandingAsk: a safe
-// id, not already answered, and a session that matches or is empty on either
-// side. It does not change which notice newestStandingAsk returns.
 func standingClaudeAskFor(perm, session, tool string, now time.Time) bool {
+	for _, f := range readClaudeAskedFiles(perm, now) {
+		id := strings.TrimSuffix(filepath.Base(f.path), ".json")
+		if !safePathComponent(id) || claudeRequestAnswered(perm, id) || (session != "" && f.note.Session != "" && f.note.Session != session) {
+			continue
+		}
+		if f.note.Tool == tool {
+			return true
+		}
+	}
 	return false
 }
 
-// continueClaudeVisibleEpoch writes a successor of cur and returns it. The
-// successor keeps Session, Title and HintTool, takes a fresh epoch id, sets
-// At to now in UTC, and sets Continued. On an id error or a write error it
-// returns false and leaves the current file alone.
 func continueClaudeVisibleEpoch(perm string, cur claudeVisibleEpoch, now time.Time) (claudeVisibleEpoch, bool) {
-	return claudeVisibleEpoch{}, false
+	id, err := claudeContinuedEpochID()
+	if err != nil {
+		return claudeVisibleEpoch{}, false
+	}
+	next := cur
+	next.Epoch, next.At, next.Continued = id, now.UTC().Format(time.RFC3339Nano), true
+	if writeClaudePermFile(claudeVisibleEpochPath(perm), next) != nil {
+		return claudeVisibleEpoch{}, false
+	}
+	return next, true
 }
 
 type claudeTurnClosed struct {

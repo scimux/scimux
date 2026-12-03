@@ -98,8 +98,7 @@ type claudeInteractionOption struct {
 	ID          string
 	Label       string
 	Description string
-	// Preview is the option-level preview string. It is display-only.
-	Preview string
+	Preview     string
 }
 
 type claudeInteractionAnswer struct {
@@ -225,22 +224,24 @@ func classifyQuestionInput(raw []byte, fields []jsonField) (claudeInteractionMod
 		return interactionNative("question count")
 	}
 	questions := make([]claudeInteractionQuestion, 0, len(elems))
-	seen := map[string]bool{}
 	rendered := 0
 	for i, elem := range elems {
 		question, reason, size := parseInteractionQuestion(elem, i+1)
 		if reason != "" {
 			return interactionNative(reason)
 		}
+		rendered += size
+		if rendered > interactionRenderedMax {
+			return interactionNative("rendered length")
+		}
+		questions = append(questions, question)
+	}
+	seen := map[string]bool{}
+	for _, question := range questions {
 		if seen[question.Text] {
 			return interactionNative("duplicate question")
 		}
 		seen[question.Text] = true
-		rendered += size
-		questions = append(questions, question)
-	}
-	if rendered > interactionRenderedMax {
-		return interactionNative("rendered length")
 	}
 	return acceptedInteraction("AskUserQuestion", raw, questions, "", ""), nil
 }
@@ -326,7 +327,7 @@ func parseInteractionQuestion(raw []byte, index int) (claudeInteractionQuestion,
 		}
 		seenLabel[opt.Label] = true
 		labels = append(labels, opt.Label)
-		size += len(opt.Label) + len(opt.Description)
+		size += len(opt.Label) + len(opt.Description) + len(opt.Preview)
 		question.Options = append(question.Options, opt)
 	}
 	// A single-select answer is exactly one label, so only a multi-select ", "
@@ -342,14 +343,16 @@ func parseInteractionOption(raw []byte, questionID string, index int) (claudeInt
 	if err != nil {
 		return claudeInteractionOption{}, "option shape"
 	}
-	var labelRaw, descRaw []byte
-	hasLabel, hasDesc := false, false
+	var labelRaw, descRaw, previewRaw []byte
+	hasLabel, hasDesc, hasPreview := false, false, false
 	for _, field := range fields {
 		switch field.Key {
 		case "label":
 			labelRaw, hasLabel = field.Raw, true
 		case "description":
 			descRaw, hasDesc = field.Raw, true
+		case "preview":
+			previewRaw, hasPreview = field.Raw, true
 		default:
 			if !benignJSONValue(field.Raw) {
 				return claudeInteractionOption{}, "unknown member"
@@ -367,10 +370,17 @@ func parseInteractionOption(raw []byte, questionID string, index int) (claudeInt
 			return claudeInteractionOption{}, reason
 		}
 	}
+	preview := ""
+	if hasPreview && !jsonNull(previewRaw) {
+		if preview, reason = optionalInteractionString(previewRaw, "preview type", "preview length", interactionPreviewMax); reason != "" {
+			return claudeInteractionOption{}, reason
+		}
+	}
 	return claudeInteractionOption{
 		ID:          fmt.Sprintf("%so%d", questionID, index),
 		Label:       label,
 		Description: desc,
+		Preview:     preview,
 	}, ""
 }
 
