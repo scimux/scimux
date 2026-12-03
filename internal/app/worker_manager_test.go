@@ -332,6 +332,13 @@ func TestWorkerManagerRejectsInvalidAndDuplicateLaunches(t *testing.T) {
 	}
 }
 
+func TestWorkerManagerWarmLaunchRejectsNilNode(t *testing.T) {
+	m := syntheticWorkerManager(t, t.TempDir())
+	if _, err := m.LaunchNodeWarm(nil, ""); err == nil {
+		t.Fatal("nil warm node launch accepted")
+	}
+}
+
 func TestConnectWorkerRejectsIncompleteLocator(t *testing.T) {
 	client, capabilities, err := connectWorker(sessionworker.Locator{})
 	if err == nil || client != nil || capabilities != nil {
