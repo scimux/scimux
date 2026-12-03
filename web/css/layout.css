@@ -207,6 +207,9 @@
 .findrowdl { font: inherit; font-size: 13px; color: var(--work); background: none; border: 1px solid var(--hairline);
   border-radius: 8px; padding: 4px 10px; margin-top: 6px; min-height: 32px; cursor: pointer; }
 .findthumb { display: block; width: 56px; height: 56px; object-fit: cover; border-radius: 6px; margin-top: 6px; }
+/* DP-7: the wide preview's image, bounded by the pane and never hidden by the list's thumbnail rule */
+.findpreviewimg { display: block; max-width: 100%; max-height: min(60dvh, 480px); width: auto; height: auto;
+  object-fit: contain; border-radius: 6px; margin-top: 6px; }
 /* G7-16e: a thumbnail that failed to load is the file icon in the same box */
 .findthumbfallback { display: flex; align-items: center; justify-content: center; color: var(--dim); object-fit: initial; }
 .findthumbfallback .findcat { width: 24px; height: 24px; }
@@ -244,7 +247,7 @@
     grid-template-areas: "bar preview" "chooser preview" "feed preview"; }
   #searchpanel[data-zone="preview"] #searchpreview { grid-area: preview; border-top: none;
     border-left: 1px solid var(--hairline); }
-  .findrowdl, .findthumb { display: none; }
+  .findrowdl, #searchfeed .findthumb { display: none; }
   /* G9 (G8-3): the preview zone has a fixed panel height and the pane scrolls inside
      itself, so the list column keeps its size whatever the matched turn's length */
   #searchpanel[data-zone="preview"] { height: min(80dvh, 760px); grid-template-rows: auto auto minmax(0, 1fr); }

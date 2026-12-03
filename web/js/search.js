@@ -610,7 +610,7 @@ function filePreviewHTML(row, opts, e) {
     `<p class="findpreviewmeta" title="${e(row.time || "")}">${e(chat.title || "")} · ${e(fmtWhen(row.time || ""))}</p>`;
   const src = opts.assetHref ? opts.assetHref(assetPath(row)) : assetPath(row);
   let body;
-  if (!present || isImageName(name)) body = assetInlineHTML({ name, src, availability: avail });
+  if (!present || isImageName(name)) body = assetInlineHTML({ name, src, availability: avail, pane: true });
   else if (isTextName(name)) body = textPreviewHTML(opts.file, e);
   else body = `<div class="findasset"><span class="findassetname">${e(name)}</span>` +
     `<span class="findstatus">No preview for this file type.</span></div>`;

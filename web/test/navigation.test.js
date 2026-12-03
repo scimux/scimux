@@ -11,6 +11,7 @@ import {
   captureNotesTouchStart,
   notesSwipeBackDecision,
   journeyToggleState,
+  chatPaneAfterSelection,
 } from "../js/navigation.js";
 import { bookmarksToggleState } from "../js/bookmarks.js";
 import { readFileSync } from "node:fs";
@@ -433,4 +434,25 @@ test("journeyToggleState is the mirror of the right-hand bookmarks toggle", () =
 
 test("journeyToggleState treats a missing argument as closed", () => {
   assert.deepEqual(journeyToggleState(), journeyToggleState(false));
+});
+
+/* ---------- DP-6: a chat chosen from over the chat shows the chat on a phone ---------- */
+test("chatPaneAfterSelection: a phone brings the chat forward (level 1)", () => {
+  assert.deepEqual(chatPaneAfterSelection({ isDesktop: false }), { type: "setLevel", level: 1 });
+});
+
+test("chatPaneAfterSelection: a missing layout is treated as a phone", () => {
+  assert.deepEqual(chatPaneAfterSelection(), { type: "setLevel", level: 1 });
+});
+
+test("chatPaneAfterSelection: desktop has no pane stack, so no action", () => {
+  assert.equal(chatPaneAfterSelection({ isDesktop: true }), null);
+});
+
+test("DP-6: Find, People, bookmark-source preview and team-panel selection go through selectShowingChat", () => {
+  const appSrc = readFileSync(join(__dirname, "../js/app.js"), "utf8");
+  /* the bare selections that left the phone's Activities drawer over the chat */
+  assert.doesNotMatch(appSrc, /select\((?:id|node|t\.node|"team\/" \+ key), "jump"\)/);
+  assert.match(appSrc, /function selectShowingChat\(id, how\)/);
+  assert.match(appSrc, /select: \(id, how\) => selectShowingChat\(id, how\)/);
 });

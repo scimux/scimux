@@ -87,7 +87,7 @@ import {
 import {
   clampLevel, scrimStep, captureTouchStart, documentSwipeDecision,
   captureNotesTouchStart, notesSwipeBackDecision, journeyToggleState,
-  bootLevel, loadStoredLevel, saveLevel,
+  bootLevel, loadStoredLevel, saveLevel, chatPaneAfterSelection,
 } from "./navigation.js";
 import {
   withCsrf as withCsrfMod, api as apiMod,
@@ -621,7 +621,7 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, readText, doc
   const bubbleController = createBubbleActionController();
   const peopleFileStore = own(createBrowserPeopleFileStore(globalThis.indexedDB));
   const sheetHooks = { openSheet: id => sheetsFeature.openSheet(id), closeSheets: () => sheetsFeature.closeSheets() };
-  const guestFeature = own(createGuestFeature({ hubSections, ...sheetHooks, bubbleController, peopleFileStore, api, assetURL, retainPeople: (key, entries, signal, copyInstance) => retainPeopleEntries({key, entries, copyInstance, fetchImpl, signal}), toast, doc: document, now: () => Date.now(), invalidateCards: () => { cardsFeature.invalidate(); cardsFeature.render(); }, randomBytes: n => crypto.getRandomValues(new Uint8Array(n)), uiMutate: op => uiMutate(op), bookmarks: () => getUI().bookmarks, openSendTo: opts => bookmarksFeature.openSendTo(opts), people: () => getUI().people, localNodes: () => orderedNodes(), storage: store, selectedNode: () => sel, selectedUID: () => localLogIdentity.node === sel ? localLogIdentity.uid : "", localAgentAvailable: () => { const node = nodeById(sel); return !!node && !node.ended_at; }, confirmRemove: confirm, isPhoneTouch, panel: { captureBookmark: bookmarkCapture.capture, sharedMarkers: source => sharedBubbleMarkersHTML(source, {bookmarks:getUI().bookmarks, links:getUI().forward_links, iconBookmark:ICON_BUBBLE_BOOKMARK, iconInto:ICON_INTO}), openMarker: (source, kind) => chatFeature.openSharedMarker(source, kind), ownerUnavailable: source => { if (pendingJump?.team === source) { pendingJump = null; toast("This shared message is unavailable — the saved bookmark remains."); } }, ownerJump: (node, source) => { pendingJump = {node, team:source, visit:selGen, ts:Date.now()}; chatFeature.invalidate(); refreshChat(); return true; }, bubbleActions: bubbleActionsHTML, branchIcon: ICON_BRANCH, copyIcon: ICON_COPY, penIcon: ICON_PENCIL, moreIcon: ICON_MENU_DOTS, promptIcon: ICON_INTO, choosePersonAction: opts => bookmarksFeature.openChoiceList(opts), fork: capture => sheetsFeature.openNewActivity({prompt:discloseQuoted(capture.text, capture), focusTitle:true, forwardSources:[capture.team], explicitSend:true}), copy: text => copyText(text), chooseDescription: opts => bookmarksFeature.openChoiceList(opts), editDescription: (id, capture) => { select(id); chatFeature.useTurnAsDescription(discloseQuoted(capture.text, capture)); }, preparePrompt: (capture, source, actionCurrent) => { const preparedSource = {...source, role:capture.role, who:capture.who, prov:capture.prov}; const text = discloseQuoted(capture.text, capture); return composerFeature.prepareCapturePrompt(text, preparedSource, capture.attachments, actionCurrent); }, select: (id, how) => { select(id, how); if (!isDesktop()) setLevel(1); }, loaded: () => { if (sel.startsWith("team/") && guestFeature.hasActivity(sel) && guestFeature.tab.selected() !== sel) select(sel); }, changed: () => { if (composerFeature) composerFeature.refreshDestination(); }, ownerChanged: () => { ownerPending = ownerExpected && !guestFeature.peopleContext()?.owner; if (composerFeature) composerFeature.contextChanged(); if (chatFeature) { chatFeature.invalidate(); refreshChat(); } }, removed: () => { const first = orderedNodes()[0]; if (first) { select(first.id); $("#chattitle").focus(); } else { select(""); setLevel(2); $("#plusbtn").focus(); } } } }));
+  const guestFeature = own(createGuestFeature({ hubSections, ...sheetHooks, bubbleController, peopleFileStore, api, assetURL, retainPeople: (key, entries, signal, copyInstance) => retainPeopleEntries({key, entries, copyInstance, fetchImpl, signal}), toast, doc: document, now: () => Date.now(), invalidateCards: () => { cardsFeature.invalidate(); cardsFeature.render(); }, randomBytes: n => crypto.getRandomValues(new Uint8Array(n)), uiMutate: op => uiMutate(op), bookmarks: () => getUI().bookmarks, openSendTo: opts => bookmarksFeature.openSendTo(opts), people: () => getUI().people, localNodes: () => orderedNodes(), storage: store, selectedNode: () => sel, selectedUID: () => localLogIdentity.node === sel ? localLogIdentity.uid : "", localAgentAvailable: () => { const node = nodeById(sel); return !!node && !node.ended_at; }, confirmRemove: confirm, isPhoneTouch, panel: { captureBookmark: bookmarkCapture.capture, sharedMarkers: source => sharedBubbleMarkersHTML(source, {bookmarks:getUI().bookmarks, links:getUI().forward_links, iconBookmark:ICON_BUBBLE_BOOKMARK, iconInto:ICON_INTO}), openMarker: (source, kind) => chatFeature.openSharedMarker(source, kind), ownerUnavailable: source => { if (pendingJump?.team === source) { pendingJump = null; toast("This shared message is unavailable — the saved bookmark remains."); } }, ownerJump: (node, source) => { pendingJump = {node, team:source, visit:selGen, ts:Date.now()}; chatFeature.invalidate(); refreshChat(); return true; }, bubbleActions: bubbleActionsHTML, branchIcon: ICON_BRANCH, copyIcon: ICON_COPY, penIcon: ICON_PENCIL, moreIcon: ICON_MENU_DOTS, promptIcon: ICON_INTO, choosePersonAction: opts => bookmarksFeature.openChoiceList(opts), fork: capture => sheetsFeature.openNewActivity({prompt:discloseQuoted(capture.text, capture), focusTitle:true, forwardSources:[capture.team], explicitSend:true}), copy: text => copyText(text), chooseDescription: opts => bookmarksFeature.openChoiceList(opts), editDescription: (id, capture) => { select(id); chatFeature.useTurnAsDescription(discloseQuoted(capture.text, capture)); }, preparePrompt: (capture, source, actionCurrent) => { const preparedSource = {...source, role:capture.role, who:capture.who, prov:capture.prov}; const text = discloseQuoted(capture.text, capture); return composerFeature.prepareCapturePrompt(text, preparedSource, capture.attachments, actionCurrent); }, select: (id, how) => selectShowingChat(id, how), loaded: () => { if (sel.startsWith("team/") && guestFeature.hasActivity(sel) && guestFeature.tab.selected() !== sel) select(sel); }, changed: () => { if (composerFeature) composerFeature.refreshDestination(); }, ownerChanged: () => { ownerPending = ownerExpected && !guestFeature.peopleContext()?.owner; if (composerFeature) composerFeature.contextChanged(); if (chatFeature) { chatFeature.invalidate(); refreshChat(); } }, removed: () => { const first = orderedNodes()[0]; if (first) { select(first.id); $("#chattitle").focus(); } else { select(""); setLevel(2); $("#plusbtn").focus(); } } } }));
   /* Activities card feature factory — owns #cardtabs/#cardlist only. */
   const cardsFeature = own(createCardsFeature({
     requireChatIdentity: true,
@@ -1201,7 +1201,7 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, readText, doc
     nodeById: id => nodeById(id),
     laneColor: id => laneColor(id),
     agentLogo: a => agentLogo(a),
-    select: id => { setReturnContext(RETURN_SEARCH); select(id, "jump"); },
+    select: id => { setReturnContext(RETURN_SEARCH); selectShowingChat(id, "jump"); },
     setPendingJump: v => { pendingJump = v; },
     invalidateChat: () => chatFeature.invalidate(),
     setBookmarksOpen: o => setBookmarksOpen(o),
@@ -1273,7 +1273,7 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, readText, doc
       /* the chat was removed after the answer: Find stays open with its visit (item 5) */
       if (!nodeById(t.node)){ toast("That chat is no longer here."); return false; }
       if (t.kind !== "chat"){ pendingJump = buildPendingJump(t.node, t.time, { uid: t.uid, segment: t.segment, record: t.record }, Date.now()); chatFeature.invalidate(); }
-      setReturnContext(RETURN_SEARCH); select(t.node, "jump");
+      setReturnContext(RETURN_SEARCH); selectShowingChat(t.node, "jump");
       return;
     }
     if (t.uid) return void openPreview(t.uid, t.segment, t.record, t.time, RETURN_SEARCH);
@@ -1286,7 +1286,7 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, readText, doc
   function findJumpPeople(t){
     const p = t.people, key = [p.server, p.owner, p.chat, p.generation].join("/");
     setReturnContext(RETURN_SEARCH);
-    if (!p.log){ select("team/" + key, "jump"); return; }
+    if (!p.log){ selectShowingChat("team/" + key, "jump"); return; }
     if (guestFeature.jumpToSource({ server: p.server, owner: p.owner, chat: p.chat, generation: p.generation, log: p.log, seq: p.seq })) return;
     returnCtx = null;
     renderChatBack();
@@ -1843,6 +1843,12 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, readText, doc
     $("#scrim").classList.toggle("on", level >= 2);
     if (level === 3){ mapFeature.invalidate(); renderMap(); mapFeature.scrollMapToTop(); }
   }
+  /* DP-6: a chat chosen from over the chat (Find, People, a bookmark source's preview, the team
+     panel) brings the chat forward on a phone; otherwise the Activities drawer and scrim stay on top. */
+  function selectShowingChat(id, how){
+    select(id, how);
+    applyNavAction(chatPaneAfterSelection({ isDesktop: isDesktop() }));
+  }
   function applyNavAction(action){
     if (!action || action.type === "suppress") return;
     if (action.type === "setLevel") setLevel(action.level);
@@ -2021,7 +2027,7 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, readText, doc
        presenter — stays open behind the preview and is already where its own ✕
        lands, so a chat reached from there needs no second promise. */
     if (from && from.kind === RETURN_SEARCH) setReturnContext(RETURN_SEARCH, from);
-    select(node, "jump");
+    selectShowingChat(node, "jump");
   }
   $("#previewback").addEventListener("click", closePreview);
   $("#previewclose").addEventListener("click", closePreview);
