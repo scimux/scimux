@@ -1,0 +1,186 @@
+package findindex
+
+import (
+	"errors"
+	"fmt"
+
+	"github.com/scimux/scimux/internal/team"
+)
+
+// peopleRef names a People chat by its copy identity. No session log or node
+// has that UID, so a People chat never collides with a chat of this seat.
+func peopleRef(id team.CopyID) ChatRef {
+	return ChatRef{UID: "team:" + id.Server + "/" + id.Owner + "/" + id.Chat + "/" + id.Generation}
+}
+
+// peopleScope says what kind of People chat a copy is: a room (its owner is
+// its server), this seat's own share, or a shared chat received from a sharer.
+func peopleScope(src PeopleSource) string {
+	switch {
+	case team.KindOf(src.ID.Server, src.ID.Owner, src.ID.Chat) != "":
+		return "room"
+	case src.Access == "owner":
+		return "own"
+	}
+	return "shared"
+}
+
+// peopleState is one People copy's projection: its readers, the fold that
+// replays its comments, and its items. A copy this seat owns is read for its
+// comments only: its transcript is already a session log.
+type peopleState struct {
+	src      PeopleSource
+	ref      ChatRef
+	scope    string
+	mirror   *team.CopyCursor // nil for an own share
+	comments *team.CopyCursor
+	fold     *team.CopyFold
+	set      itemSet
+}
+
+// openPeople starts a copy's projection at the beginning of its files.
+func openPeople(dir string, subs []team.Subscription, src PeopleSource) (*peopleState, error) {
+	st := &peopleState{src: src, ref: peopleRef(src.ID), scope: peopleScope(src), fold: team.NewCopyFold(), set: newItemSet()}
+	var err error
+	if src.Access != "owner" {
+		if st.mirror, err = team.OpenCopyCursor(dir, src.ID, team.MirrorLog, subs); err != nil {
+			return nil, err
+		}
+	}
+	if st.comments, err = team.OpenCopyCursor(dir, src.ID, team.CommentsLog, subs); err != nil {
+		return nil, err
+	}
+	return st, nil
+}
+
+// clone copies the projection so that a pass which fails leaves the old one.
+func (st *peopleState) clone() *peopleState {
+	c := *st
+	c.set = st.set.clone()
+	c.fold = st.fold.Clone()
+	if st.mirror != nil {
+		m := *st.mirror
+		c.mirror = &m
+	}
+	m := *st.comments
+	c.comments = &m
+	return &c
+}
+
+// syncPeople brings one copy's projection up to its files. It returns the
+// projection to keep and whether any of its items changed. The old projection
+// is never changed: the pass works on a clone.
+func syncPeople(dir string, subs []team.Subscription, src PeopleSource, old *peopleState) (*peopleState, bool, error) {
+	var st *peopleState
+	if old == nil {
+		var err error
+		if st, err = openPeople(dir, subs, src); err != nil {
+			return nil, false, err
+		}
+	} else {
+		st = old.clone()
+	}
+	changed := false
+	read := func(log string, cur *team.CopyCursor) error {
+		if cur == nil {
+			return nil
+		}
+		_, err := cur.Read(func(rec team.MirrorRecord) error {
+			entry, ok := st.fold.Feed(log, rec)
+			if ok {
+				st.apply(log, entry)
+				changed = true
+			}
+			return nil
+		})
+		return err
+	}
+	if err := read(team.MirrorLog, st.mirror); err != nil {
+		return nil, false, err
+	}
+	if err := read(team.CommentsLog, st.comments); err != nil {
+		return nil, false, err
+	}
+	return st, changed, nil
+}
+
+// apply folds one searchable record into the projection. An edit replaces the
+// text of its comment's item, which keeps its identity and its place.
+func (st *peopleState) apply(log string, e team.CopyEntry) {
+	switch e.Kind {
+	case team.CopyComment:
+		st.set.upsert(Item{Kind: KindComment, ID: st.itemID(log, e.Seq), Chat: st.ref, Time: e.At, Body: e.Text,
+			Author: e.Author, Address: Address{Log: log, Seq: e.Seq}, People: st.scope})
+	case team.CopyEdit:
+		if i, ok := st.set.pos[st.itemID(team.CommentsLog, e.Target)]; ok {
+			it := st.set.items[i]
+			it.Body = e.Text
+			st.set.upsert(it)
+		}
+	default:
+		it := Item{Kind: KindMessage, ID: st.itemID(log, e.Seq), Chat: st.ref, Time: e.At, Body: e.Text,
+			Address: Address{Log: log, Seq: e.Seq}, People: st.scope, Role: "user"}
+		switch e.Kind {
+		case team.CopyForwarded:
+			it.Provenance = "forwarded"
+		case team.CopyAssistant:
+			it.Role, it.Provenance, it.Agent = "assistant", "agent", e.Agent
+		}
+		st.set.upsert(it)
+	}
+}
+
+// itemID is the stable identity of one copy record's item.
+func (st *peopleState) itemID(log string, seq uint64) string {
+	return fmt.Sprintf("people|%s|%s|%d", st.ref.Key(), log, seq)
+}
+
+// chatItem is the People chat's title item.
+func (st *peopleState) chatItem() Item {
+	return Item{Kind: KindChat, ID: "chat|" + st.ref.Key(), Chat: st.ref, Time: st.src.Created, Title: st.src.Title, People: st.scope}
+}
+
+// segments returns the projection's index segments; the first carries its chat item.
+func (st *peopleState) segments() []*Index { return st.set.segments(st.chatItem()) }
+
+// peopleStale reports whether an error means the copy must leave the answer
+// (it is no longer listed, or another generation replaced it), as opposed to
+// a damaged copy, which keeps its last good projection.
+func peopleStale(err error) bool {
+	return errors.Is(err, team.ErrCopyNotListed) || errors.Is(err, team.ErrCopySuperseded)
+}
+
+// syncAllPeople brings every People copy of in up to date. A copy that has left
+// the subscription list drops out; a copy that cannot be read is kept as it
+// was and reported in Skipped. The returned states are in input order.
+func (m *Maintainer) syncAllPeople(in Input, rep *Report) (map[string]*peopleState, []*peopleState, bool) {
+	next := make(map[string]*peopleState, len(in.People))
+	var out []*peopleState
+	changed := false
+	for _, src := range in.People {
+		key := peopleRef(src.ID).Key()
+		old := m.people[key]
+		st, moved, err := syncPeople(in.PeopleDir, in.Subs, src, old)
+		switch {
+		case peopleStale(err):
+			changed = changed || old != nil
+			continue
+		case err != nil:
+			rep.Skipped = append(rep.Skipped, key)
+			if old != nil {
+				next[key] = old
+				out = append(out, old)
+			}
+			continue
+		}
+		changed = changed || moved || old == nil
+		next[key] = st
+		out = append(out, st)
+	}
+	for key := range m.people {
+		if next[key] == nil {
+			changed = true // the copy left the input
+		}
+	}
+	return next, out, changed
+}

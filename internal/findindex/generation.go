@@ -115,16 +115,18 @@ type Sweep struct {
 // projection state and its segment; an update rebuilds only the segments of the
 // logs whose items changed, plus the notes-and-bookmarks segment.
 type Maintainer struct {
-	mu      sync.RWMutex
-	cur     *Generation
-	held    []*Generation // older generations, newest first, at most MaxHeld
-	logs    map[string]*logState
-	states  []*logState         // the logs' states in input order, as of the last update
-	notes   map[string]noteFile // each note as last read, by ID (the stat gate)
-	central []Item              // the notes and bookmarks of the current generation
-	marked  map[string]bool     // bookmark IDs as of the last successful update
-	partial bool
-	next    uint64
+	mu       sync.RWMutex
+	cur      *Generation
+	held     []*Generation // older generations, newest first, at most MaxHeld
+	logs     map[string]*logState
+	states   []*logState             // the logs' states in input order, as of the last update
+	people   map[string]*peopleState // the People copies by chat key, as of the last update
+	peopleSt []*peopleState          // the same copies in input order
+	notes    map[string]noteFile     // each note as last read, by ID (the stat gate)
+	central  []Item                  // the notes and bookmarks of the current generation
+	marked   map[string]bool         // bookmark IDs as of the last successful update
+	partial  bool
+	next     uint64
 }
 
 // NewMaintainer returns an empty maintainer; its first Update publishes.
@@ -202,9 +204,12 @@ func (m *Maintainer) Sweep(in Input, sw Sweep) (Report, error) {
 		return rep, err
 	}
 	central := centralItems(states, in.Bookmarks, notes)
+	peopleNext, peopleStates, peopleChanged := m.syncAllPeople(in, &rep)
+	changed = changed || peopleChanged
 	partial := len(rep.Skipped) > 0
 	changed = changed || partial != m.partial || !reflect.DeepEqual(central, m.central)
 	m.logs, m.marked, m.states = next, marked, states
+	m.people, m.peopleSt = peopleNext, peopleStates
 	if !changed && m.cur != nil {
 		rep.Gen = m.cur.ID
 		return rep, nil
@@ -212,6 +217,9 @@ func (m *Maintainer) Sweep(in Input, sw Sweep) (Report, error) {
 	var segs []*Index
 	for _, st := range states {
 		segs = append(segs, st.segments()...)
+	}
+	for _, ps := range peopleStates {
+		segs = append(segs, ps.segments()...)
 	}
 	segs = append(segs, Build(central))
 	m.next++

@@ -503,26 +503,30 @@ func nodeOwner(node string, states []*logState) ChatRef {
 }
 
 // logState is one log's projection: its identity and frontier, the chat item,
-// the items the log emitted (upserted by ID, first position kept) and the
-// bookmarks it owned. States are copied before they change, so a failed update
-// leaves the state it started from.
+// the items the log emitted and the bookmarks it owned. States are copied before
+// they change, so a failed update leaves the state it started from.
 type logState struct {
-	src   ChatSource
-	fr    Frontier
-	chat  Item
-	items []Item
-	pos   map[string]int
+	src  ChatSource
+	fr   Frontier
+	chat Item
+	itemSet
 	owned map[string]Item
-	segs  []*Index  // one per chunk, the first with the chat item; nil = stale
-	cuts  []int     // the first item of each chunk; cuts[0] is 0
-	open  int       // the text weight of the last chunk
 	last  time.Time // the newest message's time: the chat's last activity (U-4)
 }
 
-// Chunks close at chunkItems items or at chunkWeight of text, whichever comes
-// first; an item weighs its text plus itemOverhead. An append rebuilds only the
-// segment of the last chunk, so neither a log's size nor a few large turns set
-// the cost of an update.
+// itemSet is a source's items, upserted by ID (a changed item keeps its position),
+// in chunks that each become one index segment. Chunks close at chunkItems items
+// or at chunkWeight of text, whichever comes first; an item weighs its text plus
+// itemOverhead. An append rebuilds only the segment of the last chunk, so neither
+// a source's size nor a few large items set the cost of an update.
+type itemSet struct {
+	items []Item
+	pos   map[string]int
+	segs  []*Index // one per chunk; nil = stale
+	cuts  []int    // the first item of each chunk; cuts[0] is 0
+	open  int      // the text weight of the last chunk
+}
+
 const (
 	chunkItems   = 256
 	chunkWeight  = 32 << 10
@@ -531,17 +535,24 @@ const (
 
 // newLogState starts a log's state at fr.
 func newLogState(src ChatSource, fr Frontier) *logState {
-	return &logState{src: src, fr: fr, pos: map[string]int{}, owned: map[string]Item{}, cuts: []int{0}}
+	return &logState{src: src, fr: fr, itemSet: newItemSet(), owned: map[string]Item{}}
 }
+
+// newItemSet is an empty set with its first chunk open.
+func newItemSet() itemSet { return itemSet{pos: map[string]int{}, cuts: []int{0}} }
 
 // clone copies a state's slices and maps.
 func (st *logState) clone() *logState {
-	c := &logState{src: st.src, fr: st.fr, chat: st.chat, segs: append([]*Index(nil), st.segs...),
-		items: append([]Item(nil), st.items...), pos: make(map[string]int, len(st.pos)),
-		owned: make(map[string]Item, len(st.owned)), cuts: append([]int(nil), st.cuts...), open: st.open,
-		last: st.last}
-	maps.Copy(c.pos, st.pos)
-	maps.Copy(c.owned, st.owned)
+	owned := make(map[string]Item, len(st.owned))
+	maps.Copy(owned, st.owned)
+	return &logState{src: st.src, fr: st.fr, chat: st.chat, itemSet: st.itemSet.clone(), owned: owned, last: st.last}
+}
+
+// clone copies the set's slices and maps.
+func (s *itemSet) clone() itemSet {
+	c := itemSet{items: append([]Item(nil), s.items...), pos: make(map[string]int, len(s.pos)),
+		segs: append([]*Index(nil), s.segs...), cuts: append([]int(nil), s.cuts...), open: s.open}
+	maps.Copy(c.pos, s.pos)
 	return c
 }
 
@@ -550,8 +561,7 @@ func (st *logState) clone() *logState {
 // segment of its chunk.
 func (st *logState) apply(items []Item, replace bool) {
 	if replace {
-		st.items, st.pos, st.owned, st.segs, st.cuts, st.open = nil, map[string]int{}, map[string]Item{}, nil, []int{0}, 0
-		st.last = time.Time{}
+		st.itemSet, st.owned, st.last = newItemSet(), map[string]Item{}, time.Time{}
 	}
 	for _, it := range items {
 		if it.Kind == KindBookmark {
@@ -561,61 +571,70 @@ func (st *logState) apply(items []Item, replace bool) {
 		if t, err := time.Parse(time.RFC3339Nano, it.Time); err == nil && it.Kind == KindMessage && t.After(st.last) {
 			st.last = t // the chat's last activity; the generation ranks chats by it
 		}
-		if i, ok := st.pos[it.ID]; ok {
-			st.items[i] = it
-			st.stale(i)
-			continue
-		}
-		st.pos[it.ID] = len(st.items)
-		st.items = append(st.items, it)
-		st.place(it)
-		st.stale(len(st.items) - 1)
+		st.upsert(it)
 	}
+}
+
+// upsert replaces the item with its ID in place, or appends it, and stales the
+// chunk that holds it.
+func (s *itemSet) upsert(it Item) {
+	if i, ok := s.pos[it.ID]; ok {
+		s.items[i] = it
+		s.stale(i)
+		return
+	}
+	s.pos[it.ID] = len(s.items)
+	s.items = append(s.items, it)
+	s.place(it)
+	s.stale(len(s.items) - 1)
 }
 
 // place closes the last chunk when it is full and counts the new item into the
-// chunk that now ends the state.
-func (st *logState) place(it Item) {
-	n := len(st.items) - 1
-	if n-st.cuts[len(st.cuts)-1] >= chunkItems || st.open >= chunkWeight {
-		st.cuts = append(st.cuts, n)
-		st.open = 0
+// chunk that now ends the set.
+func (s *itemSet) place(it Item) {
+	n := len(s.items) - 1
+	if n-s.cuts[len(s.cuts)-1] >= chunkItems || s.open >= chunkWeight {
+		s.cuts = append(s.cuts, n)
+		s.open = 0
 	}
-	st.open += len(it.Title) + len(it.Heading) + len(it.Body) + len(it.Context) + itemOverhead
+	s.open += len(it.Title) + len(it.Heading) + len(it.Body) + len(it.Context) + itemOverhead
 }
 
 // stale marks the segment that holds item i for rebuilding.
-func (st *logState) stale(i int) {
-	k := sort.Search(len(st.cuts), func(k int) bool { return st.cuts[k] > i }) - 1
-	for len(st.segs) <= k {
-		st.segs = append(st.segs, nil)
+func (s *itemSet) stale(i int) {
+	k := sort.Search(len(s.cuts), func(k int) bool { return s.cuts[k] > i }) - 1
+	for len(s.segs) <= k {
+		s.segs = append(s.segs, nil)
 	}
-	st.segs[k] = nil
+	s.segs[k] = nil
 }
 
-// segments returns the state's segments, building the stale ones. The first
-// segment carries the chat item.
-func (st *logState) segments() []*Index {
-	n := len(st.cuts)
-	for len(st.segs) < n {
-		st.segs = append(st.segs, nil)
+// segments returns the set's segments, building the stale ones. The first
+// segment carries head, the source's chat item.
+func (s *itemSet) segments(head Item) []*Index {
+	n := len(s.cuts)
+	for len(s.segs) < n {
+		s.segs = append(s.segs, nil)
 	}
 	for k := 0; k < n; k++ {
-		if st.segs[k] != nil {
+		if s.segs[k] != nil {
 			continue
 		}
-		hi := len(st.items)
+		hi := len(s.items)
 		if k+1 < n {
-			hi = st.cuts[k+1]
+			hi = s.cuts[k+1]
 		}
 		var items []Item
 		if k == 0 {
-			items = append(items, st.chatItem())
+			items = append(items, head)
 		}
-		st.segs[k] = Build(append(items, st.items[st.cuts[k]:hi]...))
+		s.segs[k] = Build(append(items, s.items[s.cuts[k]:hi]...))
 	}
-	return st.segs[:n]
+	return s.segs[:n]
 }
+
+// segments returns the log's segments; the first carries its chat item.
+func (st *logState) segments() []*Index { return st.itemSet.segments(st.chatItem()) }
 
 // ref is the chat the state names: its identity as far as the log proves it.
 func (st *logState) ref() ChatRef { return refOf(st.src, st.fr.uid) }
@@ -628,6 +647,10 @@ func (m *Maintainer) items() []Item {
 	for _, st := range m.states {
 		out = append(out, st.chatItem())
 		out = append(out, st.items...)
+	}
+	for _, ps := range m.peopleSt {
+		out = append(out, ps.chatItem())
+		out = append(out, ps.set.items...)
 	}
 	return append(out, m.central...)
 }

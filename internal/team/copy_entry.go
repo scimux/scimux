@@ -118,3 +118,12 @@ func (f *CopyFold) commentEntry(rec MirrorRecord) (CopyEntry, bool) {
 	}
 	return CopyEntry{}, false
 }
+
+// Clone returns an independent copy of the fold, for a pass that may be discarded.
+func (f *CopyFold) Clone() *CopyFold {
+	c := &CopyFold{targets: make(map[uint64]foldTarget, len(f.targets))}
+	for seq, target := range f.targets {
+		c.targets[seq] = target
+	}
+	return c
+}
