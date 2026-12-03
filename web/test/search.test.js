@@ -4377,3 +4377,56 @@ test("F12: Enter in a local file's preview downloads it under its real name (one
   assert.equal(h.downloads.length, 2, "⌘Enter from the list downloads the same way");
   assert.equal(h.downloads[1].name, "photo.png");
 });
+
+/* ---------- device pass (DP-1 … DP-4, 2026-12-03) ---------- */
+
+/* revealRecorder makes the fake document's row elements: each records the scroll the
+   shell asks of it, as a browser's scrollIntoView would receive it. */
+function revealRecorder(h){
+  const revealed = [];
+  h.document.getElementById = (id) => ({ id, focus(){}, scrollIntoView(opts){ revealed.push({ id, opts }); } });
+  return revealed;
+}
+
+test("DP-1 ↑/↓ scrolls the selected row into view (block nearest) in the list, and a row loaded by paging too", async () => {
+  const h = findFlow({ answers: [findAnswerFixture(), findAnswerFixture()] });
+  const revealed = revealRecorder(h);
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  assert.deepEqual(revealed.at(-1), { id: "find-row-0", opts: { block: "nearest" } }, "entering the list reveals row 0");
+  key(h, "ArrowDown");
+  assert.deepEqual(revealed.at(-1), { id: "find-row-1", opts: { block: "nearest" } }, "↓ reveals the row it selects");
+  key(h, "ArrowUp");
+  assert.deepEqual(revealed.at(-1), { id: "find-row-0", opts: { block: "nearest" } }, "↑ reveals the row above");
+  key(h, "ArrowDown");
+  key(h, "ArrowDown");
+  await settle();
+  key(h, "ArrowDown");
+  await settle();
+  assert.equal(h.roots.searchfeed.innerHTML.includes('data-row="4"'), true, "the list grew by paging");
+  assert.deepEqual(revealed.at(-1), { id: "find-row-3", opts: { block: "nearest" } }, "a row loaded by paging is revealed when selected");
+});
+
+test("DP-1 a wheel scroll that pages the list does not yank the view back to the selected row", async () => {
+  const h = findFlow({ answers: [findAnswerFixture(), findAnswerFixture()] });
+  const revealed = revealRecorder(h);
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  const before = revealed.length;
+  h.roots.searchfeed.scrollHeight = 100; h.roots.searchfeed.scrollTop = 0; h.roots.searchfeed.clientHeight = 90;
+  h.roots.searchfeed.dispatch("scroll", {});
+  await settle();
+  assert.equal(revealed.length, before, "paging on scroll is not a selection change");
+});
+
+test("DP-3 a bare key accepted by Tab lists its rows, and ↓ enters the list on row 0", async () => {
+  const h = findFlow({ answers: [g10FileAnswer(g10FileRow())] });
+  typeRaw(h, "f");
+  assert.equal(keyWith(h, "Tab"), true, "Tab accepts the ghost");
+  h.flush(0);
+  await settle();
+  assert.match(h.roots.searchfeed.innerHTML, /data-row="0"/, "the rows of files: are on screen");
+  key(h, "ArrowDown");
+  assert.equal(h.roots.searchpanel.dataset.zone, "list", "↓ enters the list");
+  assert.match(h.roots.searchfeed.innerHTML, /data-row="0"[^>]*aria-selected="true"/, "row 0 is selected");
+});
