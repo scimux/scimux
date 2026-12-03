@@ -1124,8 +1124,8 @@ export function createSearchFeature(deps){
     const selected = fnav.zone === nav.ZONE_LIST ? rows[fnav.selected] : null;
     const answer = selected?.kind === "answer" ? selected.answer : [...genieState.answers].at(-1);
     const result = d.copyText(answer.text);
-    const confirm = () => { if (typeof d.toast === "function") d.toast("Copied."); };
-    const refuse = () => { if (typeof d.toast === "function") d.toast("Could not copy."); };
+    const confirm = () => d.toast("Copied.");
+    const refuse = () => d.toast("Could not copy.");
     if (result && typeof result.then === "function") result.then(confirm, refuse);
     else confirm();
   }
