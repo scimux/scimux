@@ -4738,6 +4738,77 @@ test("Genie chip pre-warms without asking; field edits, down and Escape never se
   assert.equal(calls.filter(([path]) => path.endsWith("/reset")).length, 1);
 });
 
+function nativeInputFocus(h){
+  const input = h.roots.searchinput;
+  const body = { tagName: "BODY" };
+  let disabled = false;
+  Object.defineProperty(input, "disabled", {
+    configurable: true,
+    get(){ return disabled; },
+    set(value){
+      disabled = !!value;
+      if (disabled && h.document.activeElement === input) h.document.activeElement = body;
+    },
+  });
+  input.focus();
+}
+
+test("Genie busy lock preserves field focus and Escape reaches stop before closing", async () => {
+  const calls = [];
+  let releaseAsk;
+  const pendingAsk = new Promise(resolve => { releaseAsk = resolve; });
+  const h = createFeature({ extraDeps: { api: async (path) => {
+    calls.push(path);
+    if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+    if (path.endsWith("/ask")) return pendingAsk;
+    if (path.includes("/answers?")) return { answers: [], busy: true, next: 0 };
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle();
+  nativeInputFocus(h);
+  await inputSearch(h, "Ada: count files");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  await settle();
+  assert.equal(h.roots.searchinput.disabled, false, "the field stays focusable while locked");
+  assert.equal(h.roots.searchinput.readOnly, true);
+  assert.equal(h.roots.searchinput.attrs["aria-busy"], "true");
+  assert.equal(h.document.activeElement, h.roots.searchinput, "locking does not drop focus out of the overlay");
+  keyFocused(h, "Escape");
+  releaseAsk({}); await settle();
+  assert.equal(calls.filter(path => path.endsWith("/stop")).length, 1, "Escape sends stop while the field owns focus");
+  assert.equal(h.roots.searchoverlay.hidden, true);
+  assert.equal(calls.filter(path => path.endsWith("/reset")).length, 1);
+});
+
+test("Genie answer navigation moves down from the focused bar into the selected answer", async () => {
+  let asks = 0;
+  const h = createFeature({ extraDeps: { api: async (path) => {
+    if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+    if (path.endsWith("/ask")) { asks++; return {}; }
+    if (path.includes("/answers?")) return asks
+      ? { answers: [{ seq: 1, text: "Synthetic answer" }], busy: false, next: 1 }
+      : { answers: [], busy: false, next: 0 };
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle();
+  nativeInputFocus(h);
+  await inputSearch(h, "Ada: count files");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  await settle();
+  assert.equal(h.document.activeElement, h.roots.searchinput, "answer arrival keeps keyboard focus in the bar");
+  keyFocused(h, "ArrowDown");
+  assert.equal(h.roots.searchpanel.dataset.zone, "list");
+  assert.match(h.roots.searchfeed.innerHTML, /class="genieanswer selected"/);
+});
+
+test("Genie placeholder names the selected Genie", async () => {
+  const h = createFeature({ extraDeps: { api: async path => path === "/api/genies"
+    ? { genies: [{ name: "Ada", default: true }] } : {} } });
+  h.feature.bind(); h.feature.open(); await settle();
+  await inputSearch(h, "Ada: count files");
+  assert.equal(h.roots.searchinput.placeholder, "Ask Ada…");
+});
+
 test("without the app API adapter, opening Find does not route its search fetch through Genie discovery", async () => {
   const paths = [];
   const h = createFeature({ fetch: async path => { paths.push(path); return { ok: true, json: async () => ({ groups: [] }) }; } });

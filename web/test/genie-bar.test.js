@@ -72,6 +72,11 @@ test("Genie answer feed escapes rows, collapses steps, and exposes permission/tr
   assert.match(html, /data-genie-trust/);
 });
 
+test("Genie answer feed places each submitted question above its answer", () => {
+  const html = genieFeedHTML({ answers: [{ seq: 4, question: "Summarize files", text: "Synthetic answer" }] });
+  assert.match(html, /class="geniequestion"[^>]*>Summarize files<\/div>[\s\S]*class="genieanswer/);
+});
+
 test("Genie command edge inputs cover unavailable and ambiguous configuration", () => {
   assert.equal(parseGenieCommand(null, null), null);
   assert.equal(parseGenieCommand("ask: check", [{ name: "Ada", default: true }, { name: "Ben", default: true }]), null);
