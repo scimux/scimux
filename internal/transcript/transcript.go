@@ -157,6 +157,8 @@ func ParseLine(line []byte) (Turn, bool) {
 			if json.Unmarshal(msg.Content, &scalar) == nil {
 				if pasted, ok := unwrapClaudePastedContent(scalar); ok {
 					text = pasted
+				} else if command, ok := claudeSlashCommandText(scalar); ok {
+					text = command
 				}
 			}
 		}
@@ -220,6 +222,73 @@ func unwrapClaudePastedContent(text string) (string, bool) {
 		return "", false
 	}
 	return body[1 : len(body)-1], true
+}
+
+// claudeSlashCommandText renders Claude Code's transcript record of a slash
+// command typed at its prompt (`/goal …`, `/compact`) as the line the user
+// typed. The record is a scalar envelope of exactly three tags in a fixed
+// order, the message tag repeating the name without its slash:
+//
+//	<command-name>/goal</command-name>
+//	            <command-message>goal</command-message>
+//	            <command-args>…</command-args>
+//
+// Like the pasted_content unwrap, this is a narrow, exact exception to the
+// "user text beginning with '<'" scaffolding rule: anything else (other tags,
+// disagreeing name/message, trailing text) stays hidden. /clear stays hidden
+// on purpose: its page turn is proven by the SessionStart hook and recorded
+// as a source seam, never as a chat bubble.
+func claudeSlashCommandText(text string) (string, bool) {
+	const (
+		nameOpen, nameClose = "<command-name>/", "</command-name>"
+		msgOpen, msgClose   = "<command-message>", "</command-message>"
+		argsOpen, argsClose = "<command-args>", "</command-args>"
+	)
+	s := strings.TrimSpace(text)
+	if !strings.HasPrefix(s, nameOpen) || !strings.HasSuffix(s, argsClose) {
+		return "", false
+	}
+	s = s[len(nameOpen) : len(s)-len(argsClose)]
+	end := strings.Index(s, nameClose)
+	if end < 0 {
+		return "", false
+	}
+	name := s[:end]
+	if !validClaudeCommandName(name) || name == "clear" {
+		return "", false
+	}
+	s = strings.TrimLeft(s[end+len(nameClose):], " \t\n")
+	head := msgOpen + name + msgClose
+	if !strings.HasPrefix(s, head) {
+		return "", false
+	}
+	s = strings.TrimLeft(s[len(head):], " \t\n")
+	if !strings.HasPrefix(s, argsOpen) {
+		return "", false
+	}
+	args := strings.TrimSpace(s[len(argsOpen):])
+	if args == "" {
+		return "/" + name, true
+	}
+	return "/" + name + " " + args, true
+}
+
+// validClaudeCommandName bounds a command name to the characters Claude Code
+// uses for built-in, skill and plugin commands (`goal`, `plugin:do-thing`).
+func validClaudeCommandName(name string) bool {
+	if name == "" || len(name) > 64 {
+		return false
+	}
+	for i, r := range name {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') {
+			continue
+		}
+		if i > 0 && (r == '-' || r == '_' || r == ':') {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 func validClaudePastedContentID(id string) bool {
@@ -1085,6 +1154,33 @@ func (t *Tailer) Poll() []Turn {
 	}
 	t.offset += int64(len(chunk))
 	t.buf = append(t.buf, chunk...)
+	t.consumeLines()
+	return t.Turns
+}
+
+// TurnsWithin reports how many visible turns the first size bytes of path
+// yield, parsed exactly as a Tailer that had read only that far (a trailing
+// partial line stays unparsed). The mirror compares it with its durable turn
+// watermark to notice that a widened parser now finds more turns in bytes it
+// already mirrored. ok is false when the file cannot be read.
+func TurnsWithin(path string, size int64) (int, bool) {
+	f, err := os.Open(path)
+	if err != nil {
+		return 0, false
+	}
+	defer f.Close()
+	chunk, err := io.ReadAll(io.LimitReader(f, size))
+	if err != nil {
+		return 0, false
+	}
+	t := &Tailer{Path: path, buf: chunk}
+	t.consumeLines()
+	return len(t.Turns), true
+}
+
+// consumeLines parses every complete line in t.buf, leaving a trailing
+// partial line buffered. Callers hold t.mu or own t exclusively.
+func (t *Tailer) consumeLines() {
 	for {
 		i := bytes.IndexByte(t.buf, '\n')
 		if i < 0 {
@@ -1130,7 +1226,6 @@ func (t *Tailer) Poll() []Turn {
 			}
 		}
 	}
-	return t.Turns
 }
 
 // FindClaudeTranscript locates the session log for a Claude Code session id

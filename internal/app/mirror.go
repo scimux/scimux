@@ -87,7 +87,9 @@ func (a *app) syncMirror(n *Node) {
 	// JSONL, not the agent's large transcript — is what lets an unchanged
 	// transcript skip the far more expensive tailer parse on restart. Re-run
 	// when the log path changes (a retitled node's slug moves the file).
+	recovered := false
 	if m.logw == nil || m.logw.Path != logPath {
+		recovered = true
 		m.logw = &sessionlog.Writer{Path: logPath}
 		st := replayMirrorState(logPath)
 		m.path, m.mirrored, m.mirroredTools, m.lastUsed, m.lastWin, m.lastTurnID, m.tsize =
@@ -106,7 +108,8 @@ func (a *app) syncMirror(n *Node) {
 	// instead of a full-file re-parse. A grown or shrunken file falls through to
 	// the full parse below (correctness over the speed-up on change).
 	forceRemirror := false
-	if fi, err := os.Stat(tpath); err == nil && tpath == m.path && fi.Size() == m.tsize {
+	fi, statErr := os.Stat(tpath)
+	if statErr == nil && tpath == m.path && fi.Size() == m.tsize {
 		// Usually unchanged bytes are the whole restart fast path. One narrow
 		// exception is a parser widening: tailerFor's startup catch-up may now
 		// recover a turn that the durable mirror watermark predates. Preserve
@@ -119,6 +122,17 @@ func (a *app) syncMirror(n *Node) {
 			return
 		}
 		forceRemirror = true
+	} else if recovered && statErr == nil && tpath == m.path && m.tsize > 0 && fi.Size() > m.tsize {
+		// The same widening, seen through a transcript that kept growing while
+		// scimux restarted (a live chat across an upgrade). The full parse
+		// below would slice the widened turn list at the old positional count,
+		// duplicating a mirrored turn and still dropping the recovered one.
+		// Count the bytes the watermark covers instead: more turns there than
+		// were mirrored means the parser widened, so re-mirror. Fewer can only
+		// be a stale mark after a failed append and stays incremental.
+		if prior, ok := transcript.TurnsWithin(tpath, m.tsize); ok && prior > m.mirrored {
+			forceRemirror = true
+		}
 	}
 
 	tl := a.tailerFor(n)

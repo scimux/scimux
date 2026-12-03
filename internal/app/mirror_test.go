@@ -239,6 +239,115 @@ func TestMirrorRestartRecoversClaudePastedPromptDiscardedByOldParser(t *testing.
 	}
 }
 
+func claudeCommandTurn(name, args, ts string) string {
+	content := "<command-name>/" + name + "</command-name>\n            <command-message>" + name +
+		"</command-message>\n            <command-args>" + args + "</command-args>"
+	return fmt.Sprintf(`{"type":"user","timestamp":%q,"message":{"role":"user","content":%q}}`, ts, content) + "\n"
+}
+
+func TestMirrorRecordsClaudeSlashCommandAsUserTurn(t *testing.T) {
+	a := mirrorTestApp(t)
+	tdir := t.TempDir()
+	tp := filepath.Join(tdir, "sid.jsonl")
+	if err := os.WriteFile(tp, []byte(claudeTurn("user", "plan it", "t1")+claudeTurn("assistant", "planned", "t2")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	n := &Node{ID: "n1", Agent: "claude", Model: "opus", Dir: tdir, Transcript: tp}
+	a.syncMirror(n)
+	appendFile(t, tp, claudeCommandTurn("goal", "Execute the synthetic plan", "t3")+
+		claudeTurn("assistant", "Goal acknowledged.", "t4"))
+	a.syncMirror(n)
+	seg := sessionlog.ReadSegment(filepath.Join(a.sessionsDir, "n1.jsonl"))
+	if len(seg.Turns) != 4 {
+		t.Fatalf("turns = %#v, want prompt, answer, /goal, acknowledgement", seg.Turns)
+	}
+	if got := seg.Turns[2]; got.Role != "user" || got.Text != "/goal Execute the synthetic plan" || got.Time != "t3" {
+		t.Fatalf("command turn = %+v, want the user's /goal", got)
+	}
+}
+
+// A live Claude chat keeps growing across a scimux upgrade. The old parser
+// mirrored the transcript without the slash command; the restarted mirror
+// must not slice the widened turn list at the old positional count (which
+// would duplicate a mirrored turn and still lose the command). It re-mirrors
+// the corrected view, as the unchanged-size path already does.
+func TestMirrorRestartRemirrorsGrownTranscriptAfterParserWidening(t *testing.T) {
+	a := mirrorTestApp(t)
+	tdir := t.TempDir()
+	tp := filepath.Join(tdir, "sid.jsonl")
+	mirroredText := claudeTurn("user", "plan it", "t1") + claudeTurn("assistant", "planned", "t2") +
+		claudeCommandTurn("goal", "Execute the synthetic plan", "t3") +
+		claudeTurn("assistant", "Goal acknowledged.", "t4")
+	if err := os.WriteFile(tp, []byte(mirroredText), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(a.sessionsDir, "n1.jsonl")
+	w := &sessionlog.Writer{Path: logPath}
+	for _, ev := range []sessionlog.Event{
+		sessionlog.NewMeta("n1", "claude", "opus", "", tdir),
+		sessionlog.NewSource(tp, "sid"),
+		{T: "user", Text: "plan it", Time: "t1"},
+		{T: "assistant", Text: "planned", Time: "t2"},
+		{T: "assistant", Text: "Goal acknowledged.", Time: "t4"},
+		sessionlog.NewMark(int64(len(mirroredText))),
+	} {
+		if err := w.Append(ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The agent kept working while scimux was being upgraded.
+	appendFile(t, tp, claudeTurn("assistant", "Setup is done.", "t5"))
+
+	n := &Node{ID: "n1", Agent: "claude", Model: "opus", Dir: tdir, Transcript: tp}
+	a.syncMirror(n)
+	seg := sessionlog.ReadSegment(logPath)
+	var texts []string
+	for _, turn := range seg.Turns {
+		texts = append(texts, turn.Text)
+	}
+	want := []string{"plan it", "planned", "/goal Execute the synthetic plan", "Goal acknowledged.", "Setup is done."}
+	if strings.Join(texts, "|") != strings.Join(want, "|") {
+		t.Fatalf("current segment = %q, want %q", texts, want)
+	}
+	if history := sessionlog.ReadHistory(logPath); len(history) != 2 {
+		t.Fatalf("segments = %d, want old history + corrected current", len(history))
+	}
+}
+
+// A grown transcript whose mirrored prefix still parses to the recorded count
+// takes the ordinary incremental path: no extra seam.
+func TestMirrorRestartGrownTranscriptWithoutWideningStaysIncremental(t *testing.T) {
+	a := mirrorTestApp(t)
+	tdir := t.TempDir()
+	tp := filepath.Join(tdir, "sid.jsonl")
+	mirroredText := claudeTurn("user", "plan it", "t1") + claudeTurn("assistant", "planned", "t2")
+	if err := os.WriteFile(tp, []byte(mirroredText), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(a.sessionsDir, "n1.jsonl")
+	w := &sessionlog.Writer{Path: logPath}
+	for _, ev := range []sessionlog.Event{
+		sessionlog.NewMeta("n1", "claude", "opus", "", tdir),
+		sessionlog.NewSource(tp, "sid"),
+		{T: "user", Text: "plan it", Time: "t1"},
+		{T: "assistant", Text: "planned", Time: "t2"},
+		sessionlog.NewMark(int64(len(mirroredText))),
+	} {
+		if err := w.Append(ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	appendFile(t, tp, claudeTurn("assistant", "more", "t3"))
+	n := &Node{ID: "n1", Agent: "claude", Model: "opus", Dir: tdir, Transcript: tp}
+	a.syncMirror(n)
+	if history := sessionlog.ReadHistory(logPath); len(history) != 1 {
+		t.Fatalf("segments = %d, want one (no remirror)", len(history))
+	}
+	if seg := sessionlog.ReadSegment(logPath); len(seg.Turns) != 3 {
+		t.Fatalf("turns = %#v, want 3", seg.Turns)
+	}
+}
+
 func TestMirrorClearRolloverWritesNewSource(t *testing.T) {
 	a := mirrorTestApp(t)
 	tdir := t.TempDir()

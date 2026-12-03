@@ -171,6 +171,105 @@ func TestParseLineRejectsMalformedClaudePastedContentEnvelope(t *testing.T) {
 	}
 }
 
+// claudeCommandContent is the exact scalar envelope Claude Code writes for a
+// slash command typed at its prompt (observed through 2.1.335): three tags,
+// each continuation line indented by twelve spaces.
+func claudeCommandContent(name, message, args string) string {
+	return "<command-name>" + name + "</command-name>\n            <command-message>" + message +
+		"</command-message>\n            <command-args>" + args + "</command-args>"
+}
+
+func TestParseLineClaudeSlashCommandIsUserTurn(t *testing.T) {
+	cases := []struct {
+		name, message, args, want string
+	}{
+		{"/goal", "goal", "Execute the synthetic plan exactly. Hard stop 1 h.", "/goal Execute the synthetic plan exactly. Hard stop 1 h."},
+		{"/goal", "goal", "  first line\nsecond line  ", "/goal first line\nsecond line"},
+		{"/compact", "compact", "", "/compact"},
+		{"/plugin:do-thing", "plugin:do-thing", "x", "/plugin:do-thing x"},
+	}
+	for _, tc := range cases {
+		content := claudeCommandContent(tc.name, tc.message, tc.args)
+		line := `{"type":"user","timestamp":"2027-01-02T03:04:05.000Z","message":{"role":"user","content":` + strconv.Quote(content) + `}}`
+		got, ok := ParseLine([]byte(line))
+		if !ok {
+			t.Errorf("slash command %q was discarded as scaffolding", tc.name)
+			continue
+		}
+		if got.Role != "user" || got.Text != tc.want || got.Time != "2027-01-02T03:04:05.000Z" {
+			t.Errorf("slash command %q = %+v, want user turn %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+// /clear keeps its page-turn semantics: the SessionStart hook appends the
+// seam, and the command itself never becomes a chat bubble.
+func TestParseLineClaudeClearCommandStaysHidden(t *testing.T) {
+	content := claudeCommandContent("/clear", "clear", "")
+	line := `{"type":"user","message":{"role":"user","content":` + strconv.Quote(content) + `}}`
+	if got, ok := ParseLine([]byte(line)); ok {
+		t.Fatalf("/clear yielded visible turn %+v", got)
+	}
+}
+
+func TestParseLineRejectsMalformedClaudeSlashCommand(t *testing.T) {
+	contents := []string{
+		"<command-name>/goal</command-name>",
+		"<command-name>/goal<command-args>x</command-args>",
+		claudeCommandContent("/goal", "other", "x"),
+		claudeCommandContent("goal", "goal", "x"),
+		claudeCommandContent("/", "", "x"),
+		claudeCommandContent("/go al", "go al", "x"),
+		claudeCommandContent("/<user_instructions>", "<user_instructions>", "x"),
+		claudeCommandContent("/goal", "goal", "x") + " trailing",
+		claudeCommandContent("/goal", "goal", "x") + "\n<user_instructions>secret</user_instructions>",
+		"<command-message>goal</command-message>\n<command-name>/goal</command-name>\n<command-args>x</command-args>",
+		"<command-name>/goal</command-name><command-message>goal</command-message><command-args>x",
+		"<command-name>/goal</command-name>\n  <command-message>goal</command-message> junk <command-args>x</command-args>",
+	}
+	for _, content := range contents {
+		line := `{"type":"user","message":{"role":"user","content":` + strconv.Quote(content) + `}}`
+		if got, ok := ParseLine([]byte(line)); ok {
+			t.Errorf("malformed/lookalike command envelope yielded %+v from %q", got, content)
+		}
+	}
+	// Only the scalar form has been observed; a block array stays unknown.
+	block := `{"type":"user","message":{"role":"user","content":[{"type":"text","text":` +
+		strconv.Quote(claudeCommandContent("/goal", "goal", "x")) + `}]}}`
+	if got, ok := ParseLine([]byte(block)); ok {
+		t.Errorf("array-form command envelope yielded %+v", got)
+	}
+	// An assistant record never carries a user's command.
+	asst := `{"type":"assistant","message":{"role":"assistant","content":` +
+		strconv.Quote(claudeCommandContent("/goal", "goal", "x")) + `}}`
+	if got, ok := ParseLine([]byte(asst)); ok && got.Text == "/goal x" {
+		t.Errorf("assistant record was unwrapped as a command: %+v", got)
+	}
+}
+
+func TestTurnsWithinCountsOnlyTheMirroredPrefix(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sid.jsonl")
+	first := `{"type":"user","timestamp":"t1","message":{"role":"user","content":"hello"}}` + "\n" +
+		`{"type":"assistant","timestamp":"t2","message":{"role":"assistant","content":"hi"}}` + "\n"
+	later := `{"type":"user","timestamp":"t3","message":{"role":"user","content":"more"}}` + "\n" +
+		`{"type":"user","timestamp":"t4","message":{"role":"user","content":"part`
+	if err := os.WriteFile(path, []byte(first+later), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := TurnsWithin(path, int64(len(first))); !ok || got != 2 {
+		t.Fatalf("TurnsWithin(prefix) = %d, %v; want 2, true", got, ok)
+	}
+	if got, ok := TurnsWithin(path, int64(len(first)+len(later))); !ok || got != 3 {
+		t.Fatalf("TurnsWithin(all) = %d, %v; want 3 (partial line unparsed), true", got, ok)
+	}
+	if _, ok := TurnsWithin(filepath.Join(t.TempDir(), "missing.jsonl"), 10); ok {
+		t.Fatal("TurnsWithin on a missing file reported ok")
+	}
+	if _, ok := TurnsWithin(t.TempDir(), 10); ok {
+		t.Fatal("TurnsWithin on an unreadable directory reported ok")
+	}
+}
+
 func TestTailerIncrementalAndPartialLines(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "live.jsonl")

@@ -31,6 +31,16 @@ Claude lifecycle changes also require `docs/invariants/claude-hooks.md`.
     the ordinary scaffolding guard on the unwrapped body. A loose exception to
     the "user text beginning with `<`" rule can expose injected instructions;
     rejecting the wrapper strands every scimux-delivered Claude prompt.
+  - A slash command typed at Claude's prompt (`/goal …`) is recorded as a
+    scalar `<command-name>/x</command-name>`, `<command-message>x</command-message>`,
+    `<command-args>…</command-args>` envelope. It is the user's turn: render
+    it as `/x args` only when the three tags appear exactly in that order, the
+    bounded name agrees with the message, and nothing follows the args.
+    `/clear` stays hidden; its page turn is the hook's seam, not a bubble.
+  - A parser change that recovers turns from already-mirrored bytes must not
+    slice the widened list at the old positional watermark. On restart the
+    mirror counts turns in the bytes its last mark covers; more than were
+    mirrored re-mirrors under a fresh seam, whether or not the transcript grew.
 
 - **Append-only store.** `~/.scimux/nodes.jsonl` is replayed at startup;
   corrections are new records, never rewrites.
