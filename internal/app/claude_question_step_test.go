@@ -161,3 +161,19 @@ func TestQuestionLetteredMenuWithoutReview(t *testing.T) {
 		t.Fatalf("question = %#v, want none outside a review step", question)
 	}
 }
+
+// TestLetteredMenuStaysOffPermissionDialogs: a permission (non-question) epoch
+// whose pane shows a lettered y/n menu closed by its Enter prompt gets no
+// lettered perm_options and no question view. Lettered options are a question
+// epoch's surface only.
+func TestLetteredMenuStaysOffPermissionDialogs(t *testing.T) {
+	f, a, n, _ := contClaude(t)
+	contPane(f, "Allow the sample command to run?\ny. Yes, allow it\nn. No, deny it\nEnter y/n:", "")
+	opts, question := a.claudeDialogSurface(n, claudeVisibleDialog{DialogID: "epoch-permission", Tool: "Bash"})
+	if len(opts) != 0 {
+		t.Fatalf("permission options = %#v, want none from a lettered menu", opts)
+	}
+	if question != nil {
+		t.Fatalf("permission question = %#v, want none", question)
+	}
+}
