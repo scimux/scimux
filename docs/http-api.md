@@ -1363,6 +1363,18 @@ session is started with no first prompt, and nothing is sent to its agent until
 this route is called. At most two Genies are warm; a third evicts the least
 recently used one, which starts again on demand. Its log stays.
 
+### `GET /api/genies/{name}/answers`
+
+Reads the Genie's current turn from its ordinary session log. `after` is a
+cursor (default `0`); rows with a sequence number at or after it are returned,
+and `next` is the cursor for the following poll. `answers` holds the final
+assistant text rows after the last question, so a Genie may return several
+alternatives. Tool steps are a collapsed `steps` count; `steps=1` adds
+`step_list` with each step's `seq`, `title` and `kind`. `busy` is true while the
+question runs. When the turn has finished (an answer follows the question and
+the agent is not active), the lock is released and `busy` is false. A bad
+`after` is `400`; an unknown Genie is `404`.
+
 ## Notes
 
 Synthesis documents (not bookmarks — those live in `ui.json`). Each note is a

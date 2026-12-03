@@ -3,7 +3,12 @@
 // opt-in list. Read from the Genie's ordinary session log, no new format.
 package app
 
-import "github.com/scimux/scimux/internal/sessionlog"
+import (
+	"net/http"
+	"strconv"
+
+	"github.com/scimux/scimux/internal/sessionlog"
+)
 
 // genieAnswer is one final answer row of the current turn.
 type genieAnswer struct {
@@ -18,16 +23,108 @@ type genieStep struct {
 	Kind  string `json:"kind,omitempty"`
 }
 
-// genieAnswerRows returns the final assistant rows of the current turn with
-// seq >= after, the number of tool steps in the turn, and the next cursor.
-// G2 red stub.
-func genieAnswerRows(events []sessionlog.Event, after int) ([]genieAnswer, int, int) {
-	return nil, 0, 0
+// genieTurnStart is the index of the last question, or -1 when there is none.
+// Everything after it belongs to the current turn.
+func genieTurnStart(events []sessionlog.Event) int {
+	for i := len(events) - 1; i >= 0; i-- {
+		if events[i].T == "user" {
+			return i
+		}
+	}
+	return -1
 }
 
-// genieTurnDone reports whether the current turn has finished: the last record
-// is an answer after the last question, and the agent is not active.
-// G2 red stub.
+// genieAnswerRows returns the final assistant rows of the current turn with
+// seq >= after, the number of tool steps in the turn, and the next cursor.
+func genieAnswerRows(events []sessionlog.Event, after int) ([]genieAnswer, int, int) {
+	rows := []genieAnswer{}
+	steps := 0
+	for i := genieTurnStart(events) + 1; i < len(events); i++ {
+		switch events[i].T {
+		case "tool":
+			steps++
+		case "assistant":
+			if i >= after && events[i].Text != "" {
+				rows = append(rows, genieAnswer{Seq: i, Text: events[i].Text})
+			}
+		}
+	}
+	return rows, steps, len(events)
+}
+
+// genieSteps lists the tool steps of the current turn with seq >= after. It is
+// returned only when the caller opts in; the collapsed count is the default.
+func genieSteps(events []sessionlog.Event, after int) []genieStep {
+	steps := []genieStep{}
+	for i := genieTurnStart(events) + 1; i < len(events); i++ {
+		if events[i].T == "tool" && events[i].Tool != nil && i >= after {
+			steps = append(steps, genieStep{Seq: i, Title: events[i].Tool.Title, Kind: events[i].Tool.Kind})
+		}
+	}
+	return steps
+}
+
+// genieTurnDone reports whether the current turn has finished: an answer
+// follows the last question, and the agent is not active.
 func genieTurnDone(events []sessionlog.Event, live string) bool {
+	start := genieTurnStart(events)
+	if start < 0 || live == "active" {
+		return false
+	}
+	for i := start + 1; i < len(events); i++ {
+		if events[i].T == "assistant" && events[i].Text != "" {
+			return true
+		}
+	}
 	return false
+}
+
+// handleGenieAnswers reads the Genie's current turn: final answer rows from
+// the cursor on, a collapsed step count (and the steps themselves when
+// steps=1), the busy flag, and the next cursor. A finished turn releases the
+// bar's lock.
+func (a *app) handleGenieAnswers(w http.ResponseWriter, r *http.Request) {
+	g, ok := a.genieNamed(r.PathValue("name"))
+	if !ok {
+		http.Error(w, errGenieNotFound.Error(), http.StatusNotFound)
+		return
+	}
+	after := 0
+	if v := r.URL.Query().Get("after"); v != "" {
+		parsed, err := strconv.Atoi(v)
+		if err != nil || parsed < 0 {
+			http.Error(w, "after must be a non-negative cursor", http.StatusBadRequest)
+			return
+		}
+		after = parsed
+	}
+	var events []sessionlog.Event
+	live := "quiet"
+	a.mu.Lock()
+	n := a.byID[g.NodeID]
+	a.mu.Unlock()
+	if n != nil {
+		events = sessionlog.ReadEvents(a.sessionLogPath(n.ID))
+		if pm := a.proc(n); pm != nil {
+			live = pm.Live(n.ID)
+		}
+	}
+	rows, steps, next := genieAnswerRows(events, after)
+	busy := a.genieIsBusy(g.ID)
+	if busy && genieTurnDone(events, live) {
+		a.genieEndTurn(g.ID)
+		busy = false
+	}
+	resp := map[string]any{"answers": rows, "steps": steps, "busy": busy, "next": next}
+	if r.URL.Query().Get("steps") == "1" {
+		resp["step_list"] = genieSteps(events, after)
+	}
+	writeJSON(w, resp)
+}
+
+// genieIsBusy reports whether a question is still running for the Genie.
+func (a *app) genieIsBusy(id string) bool {
+	a.genieWarmMu.Lock()
+	defer a.genieWarmMu.Unlock()
+	return a.genieBusy[id]
 }
