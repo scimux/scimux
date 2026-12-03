@@ -26,6 +26,7 @@ var productionJSURLs = []string{
 	"/js/composer.js",
 	"/js/find-nav.js",
 	"/js/find-query.js",
+	"/js/genie-bar.js",
 	"/js/format.js",
 	"/js/fold.js",
 	"/js/harness.js",
