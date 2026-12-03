@@ -3907,3 +3907,171 @@ test("G10F4 F9 a file row without an owner still reads its turn by time", async 
 test("G10F4 R2 jumpLanding reads a missing host as an editable-less chat: the title", () => {
   assert.equal(find.jumpLanding("composer"), "title");
 });
+
+/* ---------- G10F5: the preview holds the focus (G10F4-2); a binary file is not shown as text (G10F4-3) ---------- */
+
+function inside(host, n){
+  for (let p = n; p; p = p.parentNode) if (p === host) return true;
+  return false;
+}
+
+/* browserFocus gives the fake page the focus rules a browser applies to what these tests assert:
+   the preview region starts hidden and takes the focus only once shown and with a tabindex; a
+   re-rendered element drops a focused descendant (a result row, a control in the pane) to the
+   body, and keeps the element itself; a key reaches Find only from a focused element inside
+   the overlay. The field ends up focused, as it does after Find opens. */
+function browserFocus(h){
+  const { roots, document: doc } = h;
+  const body = { tagName: "BODY" };
+  const pane = roots.searchpreview;
+  pane.hidden = true;
+  roots.searchoverlay.appendChild(pane);
+  doc.activeElement = body;
+  for (const host of [roots.searchfeed, pane]){
+    let html = host.innerHTML;
+    Object.defineProperty(host, "innerHTML", {
+      configurable: true,
+      get(){ return html; },
+      set(v){
+        html = v;
+        const a = doc.activeElement;
+        if (a !== host && inside(host, a)) doc.activeElement = body;
+      },
+    });
+  }
+  doc.getElementById = (id) => {
+    if (id.indexOf("find-row-") !== 0 || roots.searchfeed.innerHTML.indexOf('id="' + id + '"') < 0) return null;
+    return { id, parentNode: roots.searchfeed, focus(){ doc.activeElement = this; } };
+  };
+  pane.focus = () => {
+    if (pane.hidden || pane.attrs.tabindex !== "-1") return;
+    doc.activeElement = pane;
+  };
+  roots.searchinput.focus();
+}
+
+function keyFocused(h, k, extra = {}){
+  if (inside(h.roots.searchoverlay, h.document.activeElement)) key(h, k, extra);
+}
+
+test("G10F5 focus: the preview region is focusable (tabindex -1) once Find is bound", () => {
+  const h = findFlow({ answers: [findAnswerFixture()] });
+  assert.equal(h.roots.searchpreview.attrs.tabindex, "-1");
+});
+
+test("G10F5 focus: → opens the preview with the focus on the preview region, inside Find", async () => {
+  const h = findFlow({ answers: [findAnswerFixture()] });
+  browserFocus(h);
+  await typeQuery(h, "poller");
+  keyFocused(h, "ArrowDown");
+  keyFocused(h, "ArrowRight");
+  await settle();
+  assert.equal(h.roots.searchpreview.hidden, false, "the preview is shown");
+  assert.equal(h.document.activeElement, h.roots.searchpreview, "the preview region holds the focus");
+});
+
+test("G10F5 focus: ↓ in the open preview moves the selection, and the window's arrival keeps the focus", async () => {
+  const h = findFlow({ answers: [findAnswerFixture()] });
+  browserFocus(h);
+  await typeQuery(h, "poller");
+  keyFocused(h, "ArrowDown");
+  keyFocused(h, "ArrowRight");
+  await settle();
+  keyFocused(h, "ArrowDown");
+  await settle();
+  assert.match(h.roots.searchfeed.innerHTML, /id="find-row-1"[^>]*aria-selected="true"/, "the selection followed ↓");
+  assert.equal(h.document.activeElement, h.roots.searchpreview, "the focus stayed in the preview");
+});
+
+test("G10F5 focus: ← closes the preview and the focus returns to the row it came from", async () => {
+  const h = findFlow({ answers: [findAnswerFixture()] });
+  browserFocus(h);
+  await typeQuery(h, "poller");
+  keyFocused(h, "ArrowDown");
+  keyFocused(h, "ArrowRight");
+  await settle();
+  keyFocused(h, "ArrowLeft");
+  await settle();
+  assert.equal(h.roots.searchpanel.dataset.zone, "list");
+  assert.equal(h.roots.searchpreview.hidden, true, "the preview is hidden");
+  assert.equal(h.document.activeElement.id, "find-row-0", "the focus is on the row");
+});
+
+test("G10F5 focus: ⌘Enter on a file row downloads it after the preview is closed with ←", async () => {
+  const h = findFlow({ answers: [g10FileAnswer(g10FileRow())], assetFn: () => ({ ok: true, status: 200, text: async () => "x" }) });
+  browserFocus(h);
+  await typeQuery(h, "plan");
+  keyFocused(h, "ArrowDown");
+  keyFocused(h, "ArrowRight");
+  await settle();
+  keyFocused(h, "ArrowLeft");
+  keyFocused(h, "Enter", { metaKey: true });
+  assert.equal(h.downloads.length, 1, "the file downloads from the list");
+  assert.equal(h.roots.searchoverlay.hidden, false, "Find stays open");
+});
+
+test("G10F5 focus: Enter in the open preview downloads the file, from the focused preview", async () => {
+  const h = findFlow({ answers: [g10FileAnswer(g10FileRow())], assetFn: () => ({ ok: true, status: 200, text: async () => "x" }) });
+  browserFocus(h);
+  await typeQuery(h, "plan");
+  keyFocused(h, "ArrowDown");
+  keyFocused(h, "ArrowRight");
+  await settle();
+  keyFocused(h, "Enter");
+  assert.equal(h.downloads.length, 1);
+});
+
+test("G10F5 focus: a focused control in the pane that a re-render removes hands the focus to the pane, not the body", async () => {
+  const h = findFlow({ answers: [findAnswerFixture()] });
+  browserFocus(h);
+  await typeQuery(h, "poller");
+  keyFocused(h, "ArrowDown");
+  keyFocused(h, "ArrowRight");
+  await settle();
+  const control = el("button");
+  h.roots.searchpreview.appendChild(control);
+  h.document.activeElement = control;
+  keyFocused(h, "ArrowDown");
+  await settle();
+  assert.equal(h.document.activeElement, h.roots.searchpreview, "the pane is re-drawn and keeps the focus");
+});
+
+function textFileFlow(text){
+  return findFlow({
+    answers: [g10FileAnswer(g10FileRow())],
+    assetFn: () => ({ ok: true, status: 206, text: async () => text }),
+  });
+}
+async function openTextPreview(h){
+  await typeQuery(h, "plan");
+  key(h, "ArrowDown");
+  key(h, "ArrowRight");
+  await settle();
+}
+
+test("G10F5 text: a file whose first bytes hold a control character says there is no text preview", async () => {
+  const h = textFileFlow("\u0000\u0001PK\u0003\u0004 binary");
+  await openTextPreview(h);
+  assert.match(h.roots.searchpreview.innerHTML, /No text preview for this file/);
+  assert.doesNotMatch(h.roots.searchpreview.innerHTML, /findpreviewtext/, "no mojibake is drawn");
+});
+
+test("G10F5 text: an invalid UTF-8 byte (a replacement character inside the text) says there is no text preview", async () => {
+  const h = textFileFlow("Caf� au lait\nsecond line");
+  await openTextPreview(h);
+  assert.match(h.roots.searchpreview.innerHTML, /No text preview for this file/);
+  assert.doesNotMatch(h.roots.searchpreview.innerHTML, /findpreviewtext/);
+});
+
+test("G10F5 text: tab, newline and carriage return are text", async () => {
+  const h = textFileFlow("name\tvalue\r\nAda\tBen\n");
+  await openTextPreview(h);
+  assert.ok(h.roots.searchpreview.innerHTML.includes('<pre class="findpreviewtext">name\tvalue\r\nAda\tBen\n</pre>'));
+  assert.doesNotMatch(h.roots.searchpreview.innerHTML, /No text preview for this file/);
+});
+
+test("G10F5 text: a range that ends inside a multi-byte character is still text, without its cut character", async () => {
+  const h = textFileFlow("plain text ok�");
+  await openTextPreview(h);
+  assert.ok(h.roots.searchpreview.innerHTML.includes('<pre class="findpreviewtext">plain text ok</pre>'));
+});
