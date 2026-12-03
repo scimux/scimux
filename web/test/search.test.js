@@ -4734,18 +4734,30 @@ test("Genie chip pre-warms without asking; field edits, down and Escape never se
   assert.equal(calls.filter(([path]) => path.endsWith("/reset")).length, 1);
 });
 
+test("without the app API adapter, opening Find does not route its search fetch through Genie discovery", async () => {
+  const paths = [];
+  const h = createFeature({ fetch: async path => { paths.push(path); return { ok: true, json: async () => ({ groups: [] }) }; } });
+  h.feature.bind();
+  h.feature.open();
+  await settle();
+  assert.deepEqual(paths, []);
+});
+
 test("Enter sends exactly the field text to the selected Genie and locks while busy", async () => {
   const calls = [];
+  let asked = false;
   const h = createFeature({ extraDeps: { api: async (path, opts = {}) => {
     calls.push([path, opts]);
     if (path === "/api/genies") return { genies: [{ name: "Ada", default: false }] };
-    if (path.endsWith("/answers?after=0&steps=1")) return { answers: [], steps: 0, busy: true, next: 0 };
+    if (path.endsWith("/ask")) { asked = true; return {}; }
+    if (path.endsWith("/answers?after=0&steps=1")) return { answers: [], steps: 0, busy: asked, next: 0 };
     return {};
   } } });
   h.feature.bind();
   h.feature.open();
   await settle();
   await inputSearch(h, "Ada: count files");
+  assert.equal(h.roots.searchinput.disabled, false, "warming is not an active ask");
   h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
   await settle();
   const asks = calls.filter(([path]) => path.endsWith("/ask"));
