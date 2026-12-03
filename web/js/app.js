@@ -123,6 +123,7 @@ import {
   makeReturnContext, returnAfterSelection, chatBackState, returnPillState,
   mapJumpReturnKind,
   RETURN_MAP, RETURN_SEARCH, RETURN_NOTE,
+  jumpEntry, pushJumpEntry, popJumpEntry, jumpKeyDecision, jumpRestorePlan, JUMP_SKIPPED_TOAST,
 } from "./returnto.js";
 import { createSheetsFeature } from "./sheets.js";
 import { createPairingFeature, createDeviceList, createUnlinkControl, createPairControl, createHomeScreenControl, homeScreenInstallable } from "./pairing-ui.js";
@@ -831,6 +832,9 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, readText, doc
 
   /* Chat feature factory — owns head/details, msgs, terminal, keys, workpulse. */
   let pendingJump = null;    // jump-to-source in flight (set by bookmarks/search; consumed by chat)
+  /* U-17: the in-page jump history. Memory only: never history.pushState, never browser storage (R-cache). */
+  let jumpHistory = [];
+  let jumpRestore = null;    // the step being restored, applied once the chat has rendered
   /* composerFeature / bookmarksFeature / notesFeature / searchFeature /
      sheetsFeature are assigned after createChatFeature; chat/bookmarks/cards/map
      inject lazy wrappers so effects resolve after construction (Bookmarks must
@@ -957,7 +961,12 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, readText, doc
     longpress: (container, selector, fn) => longpress(container, selector, fn),
   }));
   function renderChatHead(){ if (!sel.startsWith("team/")) chatFeature.renderHead(); }
-  async function refreshChat(){ if (!sel.startsWith("team/")) return chatFeature.render(); }
+  async function refreshChat(){
+    if (sel.startsWith("team/")) { applyJumpRestore(); return; }
+    const rendered = await chatFeature.render();
+    applyJumpRestore();
+    return rendered;
+  }
   function loadChatHistory(id, st){ return chatFeature.loadHistory(id, st); }
   function jumpChatToNow(){ chatFeature.jumpToNow(); }
   function restartWorkPulse(){ chatFeature.restartWorkPulse(); }
@@ -1557,14 +1566,65 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, readText, doc
   function renderChatBack(){
     const btn = $("#chatback");
     if (!btn) return;
-    const st = chatBackState(returnCtx, { mac: isApplePlatform() });
+    const st = chatBackState(returnCtx, { mac: isApplePlatform(), previous: jumpHistory[jumpHistory.length - 1] || null });
     btn.innerHTML = st.html;
     btn.setAttribute("aria-label", st.ariaLabel);
     if (st.title) btn.setAttribute("title", st.title);
     else btn.removeAttribute("title");
     btn.classList.toggle("hasreturn", st.hasReturn);
   }
+  /* U-17: the place the user left, read from the field and the chat at the moment of the jump. */
+  function promptText(el){ return el ? el.textContent || "" : ""; }
+  function promptCaret(el){
+    const s = window.getSelection ? window.getSelection() : null;
+    if (!el || !s || !s.rangeCount || !el.contains(s.focusNode)) return null;
+    const r = document.createRange();
+    r.selectNodeContents(el);
+    r.setEnd(s.focusNode, s.focusOffset);
+    return r.toString().length;
+  }
+  function placeCaret(el, offset){
+    const r = document.createRange();
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    let left = offset, node = walker.nextNode();
+    while (node && left > node.length){ left -= node.length; node = walker.nextNode(); }
+    if (node) r.setStart(node, left);
+    else { r.selectNodeContents(el); r.collapse(false); }
+    const s = window.getSelection();
+    s.removeAllRanges();
+    s.addRange(r);
+  }
+  function captureJumpStep(){
+    const prompt = $("#prompt");
+    return jumpEntry({ id: sel, title: $("#chattitle")?.textContent, scroll: $("#msgs")?.scrollTop,
+      draft: promptText(prompt), caret: promptCaret(prompt) });
+  }
+  function jumpBack({ keyboard = false } = {}){
+    const isLive = id => id.startsWith("team/") ? guestFeature.hasActivity(id) : !!nodeById(id);
+    const step = popJumpEntry(jumpHistory, isLive);
+    jumpHistory = step.history;
+    returnCtx = null;
+    if (step.skipped) toast(JUMP_SKIPPED_TOAST);
+    if (!step.entry){ renderChatBack(); return; }
+    jumpRestore = { entry: step.entry, focus: keyboard };
+    selectShowingChat(step.entry.id, "restore");
+  }
+  /* Runs once the chat it belongs to is on screen: the draft and caret are put back
+     (the draft only if it differs, so a restored chat keeps what the composer saved),
+     then the scroll. The prompt takes focus only for a keyboard step (no soft keyboard on a tap). */
+  function applyJumpRestore(){
+    const step = jumpRestore;
+    if (!step || step.entry.id !== sel) return;
+    jumpRestore = null;
+    const prompt = $("#prompt");
+    const plan = jumpRestorePlan(step.entry, { draft: promptText(prompt) });
+    if (plan.setDraft !== null && prompt){ prompt.textContent = plan.setDraft; prompt.dispatchEvent(new Event("input")); }
+    if (plan.focusPrompt && step.focus && prompt){ prompt.focus(); placeCaret(prompt, plan.caret); }
+    const msgs = $("#msgs");
+    if (msgs) msgs.scrollTop = plan.scroll;
+  }
   function returnFromChat(){
+    if (!returnCtx && jumpHistory.length){ jumpBack(); return; }
     const ctx = returnCtx;
     returnCtx = null;
     renderChatBack();
@@ -1576,6 +1636,7 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, readText, doc
   }
 
   function select(id, how){
+    if (how === "jump" && sel) jumpHistory = pushJumpEntry(jumpHistory, captureJumpStep());
     returnCtx = returnAfterSelection(returnCtx, how);
     /* U-7: only a jump keeps Find's visit; any other chat chosen ends it */
     if (how !== "jump" && searchFeature) searchFeature.dropVisit();
@@ -1620,6 +1681,18 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, readText, doc
     renderMap();   /* full-screen wall map: move the selection marker + action bar */
     refreshChat();
   }
+  /* U-17: ⌥← (macOS) / Alt+← (elsewhere) steps back through the jump history; the rules are jumpKeyDecision's. */
+  teardown.on(document, "keydown", e => {
+    const el = e.target;
+    const editable = !!el && (el.isContentEditable || el.tagName === "TEXTAREA" || el.tagName === "INPUT");
+    const fieldText = editable ? ("value" in el ? el.value : el.textContent) : "";
+    const d = jumpKeyDecision({ key: e.key, altKey: e.altKey, metaKey: e.metaKey, ctrlKey: e.ctrlKey, shiftKey: e.shiftKey,
+      repeat: e.repeat, editable, empty: !fieldText,
+      overlay: !!searchFeature?.isOpen() || previewOpen(), historyLength: jumpHistory.length });
+    if (!d.preventDefault) return;
+    e.preventDefault();
+    if (d.pop) jumpBack({ keyboard: true });
+  });
   teardown.on(document, "keydown", e => {
     const titleInput = e.target.closest("[data-title-input]");
     if (titleInput){
