@@ -252,7 +252,8 @@ test('rooms are not owner groups: sharedActivityGroups leaves them out', () => {
   assert.equal(chats.includes('chat-ben'), false);
 });
 
-// G6 C1: a hub card shows its entry's name, its status line and the icon's title.
+// Hub cards are single-line unless a flag needs attention. The descriptor is the
+// icon title and the open button's aria-label, not a status line.
 function cardOf(html, id) {
   const start = html.indexOf('id="card-' + id + '"');
   const end = html.indexOf('</div></div>', html.indexOf('roundactions', start));
@@ -265,20 +266,23 @@ test('C1: a person card shows the person, "Direct chat" and the person icon titl
   const card = cardOf(f.html(), sharedActivityId(benSub));
   assert.doesNotMatch(card, /Untitled chat/);
   assert.match(card, /<span class="title">Ben<\/span>/);
-  assert.match(card, /<div class="status">Direct chat<\/div>/);
+  assert.doesNotMatch(card, /<div class="status">/, 'a normal direct card has no status line');
   assert.match(card, /<span class="agent-logo" title="Direct chat">/);
+  assert.match(card, /aria-label="open Ben, Direct chat">/);
 });
 
-// D3 (G9a, review-G8 Q3): a person card with a direct chat carries the same
-// hint as the open button: in its status line and in the open button's aria text.
+// D3: a direct chat whose peer needs to update keeps one flag line, and the
+// descriptor stays on the icon and the open button.
 test('D3: a person card whose peer is not capable says "needs to update" in its status and aria', () => {
   const chenLive = base({ chat: 'chat-chen-live', generation: 'g6', title: '', kind: 'direct', peer: { seat: CHEN, name: 'Chen' }, members: [{ seat: ADA, access: 'write' }, { seat: CHEN, access: 'write' }] });
   const notCapable = [{ ...directory[0], capable_seats: [ADA, BEN] }];
   const f = cardsFixture({ views: [generalSub, chenLive], dirInput: notCapable });
   f.feature.render();
   const card = cardOf(f.html(), sharedActivityId(chenLive));
-  assert.match(card, /<div class="status">Direct chat · needs to update<\/div>/);
-  assert.match(card, /aria-label="open Chen, needs to update"/);
+  assert.equal((card.match(/<div class="status">/g) || []).length, 1);
+  assert.match(card, /<div class="status">Needs to update<\/div>/);
+  assert.match(card, /<span class="agent-logo" title="Direct chat">/);
+  assert.match(card, /aria-label="open Chen, Direct chat, needs to update">/);
 });
 
 test('D3: a person card whose peer is capable keeps "Direct chat" and no hint', () => {
@@ -287,8 +291,10 @@ test('D3: a person card whose peer is capable keeps "Direct chat" and no hint', 
   const f = cardsFixture({ views: [generalSub, chenLive], dirInput: capable });
   f.feature.render();
   const card = cardOf(f.html(), sharedActivityId(chenLive));
-  assert.match(card, /<div class="status">Direct chat<\/div>/);
-  assert.match(card, /aria-label="open Chen"/);
+  assert.doesNotMatch(card, /<div class="status">/, 'a capable direct card has no status line');
+  assert.match(card, /<span class="agent-logo" title="Direct chat">/);
+  assert.match(card, /aria-label="open Chen, Direct chat">/);
+  assert.doesNotMatch(card, /needs to update/);
 });
 
 test('C1: a group card shows its title, "Group · N members" and the group icon title', () => {
@@ -296,8 +302,9 @@ test('C1: a group card shows its title, "Group · N members" and the group icon 
   f.feature.render();
   const card = cardOf(f.html(), sharedActivityId(seminarSub));
   assert.match(card, /<span class="title">seminar<\/span>/);
-  assert.match(card, /<div class="status">Group · 2 members<\/div>/);
-  assert.match(card, /<span class="agent-logo" title="Group">/);
+  assert.doesNotMatch(card, /<div class="status">/, 'a normal group card has no status line');
+  assert.match(card, /<span class="agent-logo" title="Group · 2 members">/);
+  assert.match(card, /aria-label="open seminar, Group · 2 members">/);
 });
 
 test('C1: the general room reads "Everyone on <server>"', () => {
@@ -305,7 +312,9 @@ test('C1: the general room reads "Everyone on <server>"', () => {
   f.feature.render();
   const card = cardOf(f.html(), sharedActivityId(generalSub));
   assert.match(card, /<span class="title">general<\/span>/);
-  assert.match(card, /<div class="status">Everyone on lab<\/div>/);
+  assert.doesNotMatch(card, /<div class="status">/, 'a normal general card has no status line');
+  assert.match(card, /<span class="agent-logo" title="Everyone on lab">/);
+  assert.match(card, /aria-label="open general, Everyone on lab">/);
 });
 
 test('C1: the chat with yourself is named "<name> (you)"', () => {
@@ -314,7 +323,9 @@ test('C1: the chat with yourself is named "<name> (you)"', () => {
   f.feature.render();
   const card = cardOf(f.html(), sharedActivityId(selfSub));
   assert.match(card, /<span class="title">Ada \(you\)<\/span>/);
-  assert.match(card, /<div class="status">Direct chat<\/div>/);
+  assert.doesNotMatch(card, /<div class="status">/, 'a normal self chat has no status line');
+  assert.match(card, /<span class="agent-logo" title="Direct chat">/);
+  assert.match(card, /aria-label="open Ada \(you\), Direct chat">/);
 });
 
 test('C1: an ended chat reads "Ended"', () => {
@@ -322,6 +333,7 @@ test('C1: an ended chat reads "Ended"', () => {
   const f = cardsFixture({ views: [generalSub, ended] });
   f.feature.render();
   const card = cardOf(f.html(), sharedActivityId(ended));
+  assert.equal((card.match(/<div class="status">/g) || []).length, 1);
   assert.match(card, /<div class="status">Ended<\/div>/);
 });
 
@@ -329,10 +341,14 @@ test('C1: a high or full room says so in its status line', () => {
   const withUsage = (used) => JSON.parse(JSON.stringify(directory).replace('"chat":"seminar-chat","title":"seminar","kind":"group","member_count":2,"joined":true', '"chat":"seminar-chat","title":"seminar","kind":"group","member_count":2,"joined":true,"usage":{"log_bytes":' + used + ',"log_max":100,"blob_bytes":0,"blob_max":100,"blobs":0,"blobs_max":10}'));
   const high = cardsFixture({ views: [generalSub, seminarSub], dirInput: withUsage(96) });
   high.feature.render();
-  assert.match(cardOf(high.html(), sharedActivityId(seminarSub)), /<div class="status">Group · 2 members · 96 % full<\/div>/);
+  const highCard = cardOf(high.html(), sharedActivityId(seminarSub));
+  assert.equal((highCard.match(/<div class="status">/g) || []).length, 1);
+  assert.match(highCard, /<div class="status">96 % full<\/div>/);
   const full = cardsFixture({ views: [generalSub, seminarSub], dirInput: withUsage(100) });
   full.feature.render();
-  assert.match(cardOf(full.html(), sharedActivityId(seminarSub)), /<div class="status">Group · 2 members · Full<\/div>/);
+  const fullCard = cardOf(full.html(), sharedActivityId(seminarSub));
+  assert.equal((fullCard.match(/<div class="status">/g) || []).length, 1);
+  assert.match(fullCard, /<div class="status">Full<\/div>/);
 });
 
 test('C1: an ordinary shared card keeps its own title and status', () => {
@@ -344,6 +360,18 @@ test('C1: an ordinary shared card keeps its own title and status', () => {
   assert.doesNotMatch(card, /<div class="status">/, 'a chat the reader can comment on has no status line (#68)');
   assert.match(card, /data-card-leave=/, 'an ordinary card keeps its Leave');
   assert.match(card, /<span class="agent-logo" title="Shared activity">/);
+  assert.match(card, /aria-label="open Ben chat">/);
+});
+
+test('C1: a read-access received card still says "Can view"', () => {
+  const read = base({ owner: BEN, owner_name: 'Ben', chat: 'ben-read', generation: 'x2', title: 'Ben chat', access: 'read' });
+  const f = cardsFixture({ views: [generalSub, read] });
+  f.feature.render();
+  const card = cardOf(f.html(), sharedActivityId(read));
+  assert.match(card, /<span class="agent-logo" title="Shared activity">/);
+  assert.match(card, /aria-label="open Ben chat">/);
+  assert.equal((card.match(/<div class="status">/g) || []).length, 1);
+  assert.match(card, /<div class="status">Can view<\/div>/);
 });
 
 // G7 pin (the false arm of hubSectionHTML's `if (view)`): an entry whose
