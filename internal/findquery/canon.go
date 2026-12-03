@@ -21,6 +21,9 @@ var textPairs = [][2]string{{`"`, `"`}, {"“", "”"}}
 // yields the same filters and terms.
 func (q Query) Canonical() string {
 	var parts []string
+	if q.People != "" {
+		parts = append(parts, q.People+":")
+	}
 	for _, k := range q.Kinds {
 		parts = append(parts, "type:"+string(k))
 	}

@@ -17,6 +17,10 @@ var keyShortcuts = map[string]Kind{
 	"bookmarks": KindBookmark,
 }
 
+// peopleKeys are the People scope keys. people: names human-written People
+// messages; rooms: names room messages only, the narrower scope.
+var peopleKeys = map[string]bool{"people": true, "rooms": true}
+
 // recognisedKeys are the only words that become tokens. Any other word with a
 // colon is literal text.
 var recognisedKeys = map[string]bool{
@@ -58,6 +62,7 @@ type parser struct {
 	words     []string
 	phrase    bool
 	kindSet   map[Kind]bool
+	people    string // the People scope key, if any
 	formatSet map[Format]bool
 	cats      [2]category // [from, until] precision category, when set
 }
@@ -109,7 +114,7 @@ func (p *parser) keyAt(i int) (string, int, bool) {
 		return "", 0, false
 	}
 	key := strings.ToLower(string(p.r[i:j]))
-	if !recognisedKeys[key] && keyShortcuts[key] == "" {
+	if !recognisedKeys[key] && keyShortcuts[key] == "" && !peopleKeys[key] {
 		return "", 0, false
 	}
 	return key, j + 1, true
@@ -223,8 +228,22 @@ func (p *parser) apply(key string, v value) (Status, string) {
 		return p.applyScope(v)
 	case "from", "until":
 		return p.applyBound(key == "until", v)
+	case "people", "rooms":
+		return p.applyPeople(key, v)
 	}
 	return p.applyShortcut(key, v)
+}
+
+// applyPeople sets the People scope. rooms: wins over people:, since a room is
+// a narrower scope than the People messages; the value text is free text.
+func (p *parser) applyPeople(key string, v value) (Status, string) {
+	if key == "rooms" || p.people == "" {
+		p.people = key
+	}
+	if v.text != "" {
+		p.words = append(p.words, v.text)
+	}
+	return StatusOK, ""
 }
 
 func (p *parser) applyType(v value) (Status, string) {
@@ -343,6 +362,7 @@ func (p *parser) finish() {
 	}
 	p.q.Terms = terms
 	p.q.Kinds = orderedKinds(p.kindSet)
+	p.q.People = p.people
 	p.q.Formats = orderedFormats(p.formatSet)
 }
 
@@ -366,7 +386,7 @@ func orderedFormats(set map[Format]bool) []Format {
 	return out
 }
 
-var kindOrder = []Kind{KindChat, KindMessage, KindNote, KindBookmark, KindFile}
+var kindOrder = []Kind{KindChat, KindMessage, KindNote, KindBookmark, KindFile, KindComment}
 
 var formatOrder = []Format{FormatPDF, FormatImage, FormatMarkdown, FormatCSV}
 
@@ -382,6 +402,7 @@ var typeValues = map[string]typeValue{
 	"message": {kind: KindMessage}, "messages": {kind: KindMessage},
 	"note": {kind: KindNote}, "notes": {kind: KindNote},
 	"bookmark": {kind: KindBookmark}, "bookmarks": {kind: KindBookmark},
+	"comment": {kind: KindComment}, "comments": {kind: KindComment},
 	"pdf":      {kind: KindFile, format: FormatPDF},
 	"image":    {kind: KindFile, format: FormatImage},
 	"images":   {kind: KindFile, format: FormatImage},
