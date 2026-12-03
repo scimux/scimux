@@ -28,7 +28,8 @@
  * fetch, AbortController, setTimeout, clearTimeout, requestAnimationFrame,
  * document, activeElement, contains, esc, origin (the visit's chat), wide (the
  * layout), zone (the time zone), chats (chooser titles), onJump (a result's target),
- * download (a file's target).
+ * download (a file's target), assetURL and resolveFile (a file route's URL through the asset
+ * transport, DP-4), readURL (the text read of a file's URL), getComputedStyle (the ghost's type, DP-2).
  *
  * Reuses: format.js esc; find-query.js (lexer, tokens, chooser, intervals,
  * corrections); find-nav.js (zones, selection, paging, the visit); asset-preview.js
