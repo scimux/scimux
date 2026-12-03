@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -312,8 +313,17 @@ func previewAsk(t *testing.T, preview string, textN, descN, nQ, nOpt int) []byte
 				"preview":     preview,
 			}
 		}
+		text := strings.Repeat("q", textN)
+		if nQ > 1 && textN > 0 {
+			mark := strconv.Itoa(i + 1)
+			if len(mark) >= textN {
+				text = mark
+			} else {
+				text = mark + strings.Repeat("q", textN-len(mark))
+			}
+		}
 		questions[i] = map[string]any{
-			"question":    strings.Repeat("q", textN),
+			"question":    text,
 			"header":      "H",
 			"options":     opts,
 			"multiSelect": false,

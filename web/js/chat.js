@@ -1095,6 +1095,8 @@ function inspectDismissButton(){
   return `<button type="button" data-dismiss-attention="inspect" class="permbtn" title="${title}" aria-label="${aria}">Dismiss</button>`;
 }
 
+/* nativeQuestionHTML is the description-only AX question card. Option buttons
+   still send their existing key. The card does not create attention. */
 function nativeQuestionHTML({ permQuestion, permDialogId, escape }){
   const q = permQuestion || {};
   const headers = Array.isArray(q.headers) ? q.headers : [];
@@ -1107,7 +1109,7 @@ function nativeQuestionHTML({ permQuestion, permDialogId, escape }){
     const desc = o && o.description ? `<span class="ci-desc">${escape(o.description)}</span>` : "";
     return `<button type="button" data-key="${escape(o.key)}"${dialogAttr} class="permbtn qc-opt"><span class="ci-label">${escape(split.label)}</span>${badge}${desc}</button>`;
   }).join("");
-  return `<div class="qc-card"><div class="qc-head"><span class="qc-ask">Claude asks</span>${chips}</div>` +
+  return `<div class="qc-card"><div class="qc-head"><span class="qc-ask">Claude asks</span><span class="qc-chips">${chips}</span></div>` +
     `<p class="qc-text">${escape(q.text || "")}</p><div class="permbtns">${btns}</div>` +
     `<p class="qc-note">Auto-approve never answers questions.</p></div>`;
 }
@@ -1116,11 +1118,20 @@ export function peekBlockHTML({
   forcePeek, label, termFull, peekText, unconfirmed, escape = esc, folded = false,
 } = {}){
   if (!peekText) return "";
-  const body = folded ? String(peekText).split("\n")[0] : peekText;
+  /* A folded question terminal shows the dialog's own last non-empty line,
+     which is the prompt, and keeps the earlier pane text out of the row. */
+  let body = peekText;
+  if (folded){
+    const lines = String(peekText).split("\n");
+    body = "";
+    for (let i = lines.length - 1; i >= 0; i--){
+      if (lines[i].trim() !== ""){ body = lines[i]; break; }
+    }
+  }
   const toggle = folded
     ? `<button id="termfull" type="button" data-show-terminal="1">Show terminal</button>`
     : `<button id="termfull" aria-label="${termFull ? "shrink terminal" : "expand terminal"}">${termFull ? "\u2921 shrink" : "\u2922 expand"}</button>`;
-  return `<div class="peekblock">
+  return `<div class="${folded ? "peekblock folded" : "peekblock"}">
            <div class="peekhead">
              <span class="plabel">${forcePeek ? escape(label) : "Terminal"}</span>
              ${toggle}
@@ -1649,6 +1660,8 @@ export function createChatFeature(deps){
 
   /* Repaint the terminal pane in place. Called on every refresh — including
      the transcript's skip path, which is the point. */
+  /* questionCardEpoch is the in-memory fold key: the structured request id,
+     or the visible-dialog epoch while perm_question is shown. */
   function questionCardEpoch(data){
     const view = data && data.claude_interaction;
     if (interactionCardVisible(view)) return view.request_id || "";

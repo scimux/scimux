@@ -742,12 +742,30 @@ body.cards-open #msgs { overflow: hidden; }
 #keyrow .ci-card .ci-action { font: inherit; }
 #keyrow .ci-card .ci-native-choice { font: inherit; text-align: left; }
 #keyrow .ci-card textarea { font: inherit; width: 100%; }
-#keyrow .qc-card { display: flex; flex-direction: column; gap: 8px; }
+#keyrow .qc-card { display: flex; flex-direction: column; gap: 8px; max-width: 100%; min-width: 0; }
+#keyrow .qc-card .qc-text, #keyrow .qc-card .qc-note { margin: 0; }
+#keyrow .ci-card { max-width: 100%; min-width: 0; }
 #keyrow .qc-head { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
-#keyrow .qc-text, #keyrow .qc-card .ci-desc, #keyrow .ci-card .ci-text { white-space: pre-wrap; overflow-wrap: anywhere; }
-#keyrow .qc-note, #keyrow .qc-card .ci-desc, #keyrow .ci-card .qc-pos { color: var(--dim); font-size: 12px; }
-#keyrow .qc-rec { margin-left: 6px; }
-#keyrow .ci-card .ci-answer.ci-primary { font-weight: 650; }
+#keyrow .qc-ask { margin-right: auto; color: var(--work); font-size: 12px; font-weight: 650; letter-spacing: .05em; text-transform: uppercase; }
+#keyrow .qc-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+#keyrow .qc-chip { border: 1px solid var(--hairline); border-radius: 999px; padding: 2px 10px; color: var(--dim); font-size: 12px; }
+#keyrow .qc-chip[data-state="answered"] { color: color-mix(in srgb, var(--work) 55%, var(--dim)); border-color: color-mix(in srgb, var(--work) 40%, var(--hairline)); }
+#keyrow .qc-chip[data-state="answered"]::before { content: "✓\00a0"; }
+#keyrow .qc-chip[data-state="current"] { color: var(--work); border-color: var(--work); }
+#keyrow .qc-pos, #keyrow .qc-note, #keyrow .qc-card .ci-desc, #keyrow .ci-card .ci-desc { color: var(--dim); font-size: 12px; }
+#keyrow .qc-text, #keyrow .ci-card .ci-text, #keyrow .ci-preview { white-space: pre-wrap; overflow-wrap: anywhere; }
+#keyrow .qc-opt, #keyrow .ci-card .ci-option { display: block; width: 100%; box-sizing: border-box; border: 1px solid var(--hairline); border-radius: 11px; padding: 11px 14px; text-align: left; overflow-wrap: anywhere; background: var(--surface); }
+#keyrow .qc-opt .ci-label, #keyrow .ci-card .ci-option .ci-label { font-weight: 650; }
+#keyrow .qc-rec { display: inline-block; margin-left: 6px; padding: 1px 8px; border-radius: 999px; font-size: 11px; font-weight: 650; color: var(--work); background: color-mix(in srgb, var(--work) 14%, var(--surface)); }
+#keyrow .qc-card .ci-desc, #keyrow .ci-card .ci-option .ci-desc, #keyrow .ci-preview { display: block; }
+#keyrow .ci-preview { font: 12px/1.45 ui-monospace, "SF Mono", monospace; color: var(--dim); background: var(--code-bg); }
+#keyrow .ci-card .ci-answer.ci-primary { font-weight: 650; background: var(--work); color: #fff; border-radius: 999px; padding: 8px 18px; }
+.peekblock.folded { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.peekblock.folded .peekhead { display: contents; }
+.peekblock.folded .plabel { display: none; }
+.peekblock.folded .peek { order: 2; flex: 1; min-width: 0; height: auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 4px 8px; }
+.peekblock.folded #termfull { order: 3; margin-left: auto; }
+.peekblock.folded .pnotice { flex: 1 0 100%; }
 
 /* Rename control in a group's chat header. The later rule wins over the 34px
    headtoggle. */

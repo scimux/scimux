@@ -341,6 +341,10 @@ func (a *app) clearClaudeAttention(n *Node) {
 	}
 }
 
+// claudeContinuedDialogCorroborated reports whether visible pane text
+// corroborates a continued AskUserQuestion dialog. A validated numbered menu
+// corroborates it, as does the cancel anchor when the working footer is
+// absent. Pane text only corroborates. It never creates attention.
 func claudeContinuedDialogCorroborated(visible string) bool {
 	if _, ok := dialoghint.NumberedOptions(visible); ok {
 		return true
@@ -348,6 +352,9 @@ func claudeContinuedDialogCorroborated(visible string) bool {
 	return dialoghint.HasCancelAnchor(visible) && !dialoghint.HasInterruptAnchor(visible)
 }
 
+// claudeContinuedDialogVisible reports whether the node's visible pane
+// corroborates a continued dialog. It is false when the server is missing
+// or the capture fails. Pane text only corroborates. It never creates attention.
 func (a *app) claudeContinuedDialogVisible(n *Node) bool {
 	if a.server == nil || n == nil {
 		return false
@@ -359,6 +366,11 @@ func (a *app) claudeContinuedDialogVisible(n *Node) bool {
 	return claudeContinuedDialogCorroborated(visible)
 }
 
+// continueClaudeQuestionOnKey replaces the current AskUserQuestion epoch
+// with a successor when the ask still stands and no structured interaction
+// or standing question owns the session. Only handleKey calls it. An id or
+// write error returns false so the caller clears the epoch. Other retire
+// callers keep today's clear.
 func (a *app) continueClaudeQuestionOnKey(n *Node, epoch string) bool {
 	if n == nil || epoch == "" {
 		return false
@@ -524,6 +536,10 @@ func (a *app) claudeDialogOptions(n *Node, dlg claudeVisibleDialog) []PermOption
 	return opts
 }
 
+// claudeDialogSurface reads perm_options and, for a question epoch, the
+// description-only perm_question from one CaptureVisible. A pane that is not
+// the AX question layout leaves the question nil. Pane text only describes
+// the dialog. It never creates attention and never adds a key.
 func (a *app) claudeDialogSurface(n *Node, dlg claudeVisibleDialog) ([]PermOption, *dialoghint.AXQuestionView) {
 	if n == nil || dlg.DialogID == "" || a.server == nil {
 		return nil, nil

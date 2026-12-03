@@ -94,11 +94,14 @@ type claudeInteractionQuestion struct {
 	Options []claudeInteractionOption
 }
 
+// claudeInteractionOption is one structured choice. Preview is display-only
+// and is counted in the rendered size. The answer still uses the option id.
 type claudeInteractionOption struct {
 	ID          string
 	Label       string
 	Description string
-	Preview     string
+	// Preview is the option-level preview string. It is display-only.
+	Preview string
 }
 
 type claudeInteractionAnswer struct {
@@ -224,24 +227,22 @@ func classifyQuestionInput(raw []byte, fields []jsonField) (claudeInteractionMod
 		return interactionNative("question count")
 	}
 	questions := make([]claudeInteractionQuestion, 0, len(elems))
+	seen := map[string]bool{}
 	rendered := 0
 	for i, elem := range elems {
 		question, reason, size := parseInteractionQuestion(elem, i+1)
 		if reason != "" {
 			return interactionNative(reason)
 		}
-		rendered += size
-		if rendered > interactionRenderedMax {
-			return interactionNative("rendered length")
-		}
-		questions = append(questions, question)
-	}
-	seen := map[string]bool{}
-	for _, question := range questions {
 		if seen[question.Text] {
 			return interactionNative("duplicate question")
 		}
 		seen[question.Text] = true
+		rendered += size
+		questions = append(questions, question)
+	}
+	if rendered > interactionRenderedMax {
+		return interactionNative("rendered length")
 	}
 	return acceptedInteraction("AskUserQuestion", raw, questions, "", ""), nil
 }

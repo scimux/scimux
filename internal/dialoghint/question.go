@@ -5,42 +5,50 @@ import (
 	"strings"
 )
 
+// AXQuestionHeader is one name from Claude's "Questions:" line.
+// Answered is true when that name carries the "(answered)" marker.
 type AXQuestionHeader struct {
 	Name     string `json:"name"`
 	Answered bool   `json:"answered"`
 }
 
+// AXQuestionOption is one numbered choice in an AX question menu.
+// Key is the digit the prompt accepts. Label and Description split on the
+// first " — " (space, em dash, space). The label keeps a trailing
+// "(Recommended)" marker; display strips it later.
 type AXQuestionOption struct {
 	Key         string `json:"key"`
 	Label       string `json:"label"`
 	Description string `json:"description,omitempty"`
 }
 
+// AXQuestionView describes one AX question dialog. It is description-only:
+// pane text never creates attention.
 type AXQuestionView struct {
 	Headers []AXQuestionHeader `json:"headers"`
 	Text    string             `json:"text"`
 	Options []AXQuestionOption `json:"options"`
 }
 
+// AXQuestion parses the question dialog whose numbered run
+// extractNumberedOptions anchors on the cancel line. The question text is
+// the contiguous "> " run directly above that run's "1." line, and an
+// optional "Questions:" line is the line directly above that "> " run.
+// Nothing outside the block counts. A numbered line between the run and the
+// cancel anchor rejects the layout. Pane text only describes; it never
+// creates attention.
 func AXQuestion(pane string) (AXQuestionView, bool) {
 	s := stripANSI(pane)
 	lines := strings.Split(s, "\n")
-	headers, parts, saw := []AXQuestionHeader{}, []string{}, false
-	for _, line := range lines {
-		trim := strings.TrimSpace(line)
-		if !saw && strings.HasPrefix(trim, "Questions:") {
-			headers, saw = axHeaders(trim), true
-			continue
-		}
-		if rest, ok := strings.CutPrefix(trim, "> "); ok {
-			parts = append(parts, strings.TrimSpace(rest))
-		}
-	}
-	numbered, ok := extractNumberedOptions(s)
-	if len(parts) == 0 || !ok || !axRunComplete(lines, len(numbered)) {
+	numbered, start, cancel, ok := anchoredNumberedRun(lines)
+	if !ok || !axRunComplete(lines, start, cancel, len(numbered)) {
 		return AXQuestionView{}, false
 	}
-	view := AXQuestionView{Headers: headers, Text: strings.Join(parts, " ")}
+	text, headers, ok := axQuestionText(lines, start)
+	if !ok {
+		return AXQuestionView{}, false
+	}
+	view := AXQuestionView{Headers: headers, Text: text}
 	const split = " \u2014 "
 	for _, opt := range numbered {
 		label, desc := opt.Label, ""
@@ -52,9 +60,45 @@ func AXQuestion(pane string) (AXQuestionView, bool) {
 	return view, true
 }
 
+// axQuestionText reads the contiguous "> " lines directly above the dialog's
+// "1." line and joins them with one space. The line directly above that run
+// is the optional "Questions:" header. Any other line ends the block.
+func axQuestionText(lines []string, start int) (string, []AXQuestionHeader, bool) {
+	parts := []string{}
+	i := start - 1
+	for i >= 0 {
+		trim := strings.TrimSpace(lines[i])
+		rest, isQuestion := strings.CutPrefix(trim, "> ")
+		if !isQuestion {
+			break
+		}
+		parts = append(parts, strings.TrimSpace(rest))
+		i--
+	}
+	if len(parts) == 0 {
+		return "", nil, false
+	}
+	for a, b := 0, len(parts)-1; a < b; a, b = a+1, b-1 {
+		parts[a], parts[b] = parts[b], parts[a]
+	}
+	headers := []AXQuestionHeader{}
+	if i >= 0 {
+		trim := strings.TrimSpace(lines[i])
+		if strings.HasPrefix(trim, "Questions:") {
+			headers = axHeaders(trim)
+		}
+	}
+	return strings.Join(parts, " "), headers, true
+}
+
+// axHeaders splits a "Questions:" line into names. A trailing " (answered)"
+// marks that name answered. Names outside the dialog block are not passed here.
 func axHeaders(line string) []AXQuestionHeader {
 	rest := strings.TrimSpace(strings.TrimPrefix(line, "Questions:"))
 	out := []AXQuestionHeader{}
+	if rest == "" {
+		return out
+	}
 	for _, chunk := range strings.Split(rest, ",") {
 		name := strings.TrimSpace(chunk)
 		answered := strings.HasSuffix(name, " (answered)")
@@ -62,16 +106,20 @@ func axHeaders(line string) []AXQuestionHeader {
 			name = strings.TrimSpace(strings.TrimSuffix(name, " (answered)"))
 		}
 		if name != "" {
-			out = append(out, AXQuestionHeader{name, answered})
+			out = append(out, AXQuestionHeader{Name: name, Answered: answered})
 		}
 	}
 	return out
 }
 
-func axRunComplete(lines []string, n int) bool {
+// axRunComplete reports whether every numbered line from the dialog's "1."
+// through its cancel anchor belongs to the accepted run. A skipped number
+// inside that span rejects the layout. Numbered lines outside the span,
+// including earlier agent output, do not count.
+func axRunComplete(lines []string, start, cancel, n int) bool {
 	count := 0
-	for _, line := range lines {
-		if _, _, ok := optionNumberAndLabel(line); ok {
+	for i := start; i <= cancel && i < len(lines); i++ {
+		if _, _, ok := optionNumberAndLabel(lines[i]); ok {
 			count++
 		}
 	}

@@ -82,7 +82,9 @@ func markClaudeRequestAnswered(perm, id string) {
 // Notification(permission_prompt) reported a visible dialog. Title comes
 // from the notification payload when present. HintTool is an optional
 // label from a standing ask at mint time — never a request identity,
-// never a deletion target.
+// never a deletion target. Continued marks a successor minted from handleKey
+// while an AskUserQuestion notice still stands. Pane text only corroborates
+// that successor. It never creates the epoch.
 type claudeVisibleEpoch struct {
 	Epoch     string `json:"epoch"`
 	Session   string `json:"session,omitempty"`
@@ -92,8 +94,15 @@ type claudeVisibleEpoch struct {
 	Continued bool   `json:"continued,omitempty"`
 }
 
+// claudeContinuedEpochID mints the id of a continued visible-dialog epoch.
+// Tests replace it to force an id error. An id error leaves the file alone
+// so the caller falls back to clearing the epoch.
 var claudeContinuedEpochID = newClaudeDialogEpoch
 
+// standingClaudeAskFor reports whether perm still holds an unanswered notice
+// for tool in session. It uses the same filters as newestStandingAsk: a safe
+// id, not already answered, and a session that matches or is empty on either
+// side. It does not change which notice newestStandingAsk returns.
 func standingClaudeAskFor(perm, session, tool string, now time.Time) bool {
 	for _, f := range readClaudeAskedFiles(perm, now) {
 		id := strings.TrimSuffix(filepath.Base(f.path), ".json")
@@ -107,6 +116,10 @@ func standingClaudeAskFor(perm, session, tool string, now time.Time) bool {
 	return false
 }
 
+// continueClaudeVisibleEpoch writes a successor of cur and returns it. The
+// successor keeps Session, Title and HintTool, takes a fresh epoch id, sets
+// At to now in UTC, and sets Continued. On an id or write error it returns
+// false and leaves the current file alone so the caller can clear it.
 func continueClaudeVisibleEpoch(perm string, cur claudeVisibleEpoch, now time.Time) (claudeVisibleEpoch, bool) {
 	id, err := claudeContinuedEpochID()
 	if err != nil {

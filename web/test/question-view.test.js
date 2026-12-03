@@ -42,11 +42,11 @@ test("question-view: chips carry answered, current and pending, and escape the n
     { name: "Size <b>", answered: false },
     { name: "Fruit", answered: false },
   ]);
-  assert.match(html, /<button type="button" class="qc-chip" data-state="answered">Colour<\/button>/,
+  assert.match(html, /<span class="qc-chip" data-state="answered" aria-label="Colour, answered">Colour<\/span>/,
     "an answered header must be an answered chip");
-  assert.match(html, /<button type="button" class="qc-chip" data-state="current">Size &lt;b&gt;<\/button>/,
+  assert.match(html, /<span class="qc-chip" data-state="current" aria-label="Size &lt;b&gt;, current">Size &lt;b&gt;<\/span>/,
     "the first open header must be the current chip, escaped");
-  assert.match(html, /<button type="button" class="qc-chip" data-state="pending">Fruit<\/button>/,
+  assert.match(html, /<span class="qc-chip" data-state="pending" aria-label="Fruit, pending">Fruit<\/span>/,
     "a later open header must be pending");
 });
 

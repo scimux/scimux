@@ -72,7 +72,8 @@ type InteractionOption struct {
 	ID          string `json:"id"`
 	Label       string `json:"label"`
 	Description string `json:"description,omitempty"`
-	Preview     string `json:"preview,omitempty"`
+	// Preview is the option-level preview string. It is display-only.
+	Preview string `json:"preview,omitempty"`
 }
 
 // InteractionModeChoice is a plan-approval mode the server is willing to build.

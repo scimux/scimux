@@ -50,7 +50,9 @@ const claudeAskedTTL = 4 * time.Hour
 // decision. Deliberately not an audit record: a disarmed session writes one of
 // these per decision, so the raw tool_input stays out of it and only a digest
 // identifies the call. The armed path audits the full input separately, where
-// the human has consented by arming.
+// the human has consented by arming. NativeReason is the classifier's fixed
+// reason when an AskUserQuestion or ExitPlanMode ask went native. It is never
+// input text, and a structured ask omits it.
 type claudeAskedNotice struct {
 	At           string `json:"at"`
 	Session      string `json:"session"`
@@ -81,6 +83,9 @@ func newClaudeAskedNotice(ev claudePermissionEvent, now time.Time) claudeAskedNo
 	}
 }
 
+// noteClaudeAskedNativeReason records the classifier's fixed reason on an
+// asked notice that went native. It never copies input text. A missing
+// notice or an empty reason leaves the file alone.
 func noteClaudeAskedNativeReason(perm, id, reason string) {
 	if perm == "" || id == "" || reason == "" || !safePathComponent(id) {
 		return

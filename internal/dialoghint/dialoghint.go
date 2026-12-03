@@ -160,19 +160,26 @@ func numberedOptionsDialog(s string) bool {
 }
 
 func extractNumberedOptions(s string) ([]NumberedOption, bool) {
-	lines := strings.Split(s, "\n")
-	// Scan for a run starting at 1., collecting consecutive N, N+1, …
+	opts, _, _, ok := anchoredNumberedRun(strings.Split(s, "\n"))
+	return opts, ok
+}
+
+// anchoredNumberedRun is the numbered menu extractNumberedOptions accepts.
+// start is that run's "1." line and cancel is the cancel-anchor line. A
+// broken number between the run and the anchor stays inside the span so
+// callers can reject it. Lines outside the span do not belong to the dialog.
+func anchoredNumberedRun(lines []string) (opts []NumberedOption, start, cancel int, ok bool) {
 	for i := 0; i < len(lines); i++ {
-		n, label, ok := optionNumberAndLabel(lines[i])
-		if !ok || n != 1 {
+		n, label, numbered := optionNumberAndLabel(lines[i])
+		if !numbered || n != 1 {
 			continue
 		}
-		opts := []NumberedOption{{N: n, Label: label}}
+		opts = []NumberedOption{{N: n, Label: label}}
 		lastOpt := i
 		expect := 2
 		j := i + 1
 		for j < len(lines) && j-lastOpt <= optionGapLines {
-			if m, lab, ok := optionNumberAndLabel(lines[j]); ok {
+			if m, lab, isOpt := optionNumberAndLabel(lines[j]); isOpt {
 				if m != expect {
 					break
 				}
@@ -191,11 +198,11 @@ func extractNumberedOptions(s string) ([]NumberedOption, bool) {
 		// Anchor: cancel chrome within escAnchorLines of the last option.
 		for k := lastOpt + 1; k < len(lines) && k-lastOpt <= escAnchorLines; k++ {
 			if escToCancel.MatchString(lines[k]) {
-				return opts, true
+				return opts, i, k, true
 			}
 		}
 	}
-	return nil, false
+	return nil, 0, 0, false
 }
 
 // letteredOptionsDialog is the structural fallback for Claude Code confirm/

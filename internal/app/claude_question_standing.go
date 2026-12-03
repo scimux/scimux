@@ -68,11 +68,13 @@ type claudeStandingQuestionItem struct {
 	Options []claudeStandingOption `json:"options"`
 }
 
+// claudeStandingOption is one stored choice. Preview is display-only.
 type claudeStandingOption struct {
 	ID          string `json:"id"`
 	Label       string `json:"label"`
 	Description string `json:"description,omitempty"`
-	Preview     string `json:"preview,omitempty"`
+	// Preview is the option-level preview string. It is display-only.
+	Preview string `json:"preview,omitempty"`
 }
 
 func standingFromModel(rec claudeInteractionRequest, model claudeInteractionModel) claudeStandingQuestion {

@@ -353,9 +353,11 @@ does not create attention and it does not add a key. The object is
 {"headers":[{"name":"Colour","answered":true},{"name":"Size","answered":false}],"text":"Which size should the sample box use?","options":[{"key":"1","label":"Small (Recommended)","description":"Fits the narrow column."}]}
 ```
 
-`headers` are the names from the `Questions:` line; `answered` is true when
-that name carries `(answered)`. `text` is the current `> ` question, wrapped
-lines joined with one space. `options` split each numbered row on the first
+`headers` are the names from the `Questions:` line directly above that
+question; `answered` is true when that name carries `(answered)`. `text` is
+the contiguous `> ` run directly above the dialog's numbered options, wrapped
+lines joined with one space. Lines above that block are not part of the
+question. `options` split each numbered row on the first
 ` — ` into `key`, `label`, and `description`. An empty description is omitted.
 Without a Notification epoch, or when the pane is not that layout,
 `perm_question` is absent and the generic card is unchanged. `perm_options`

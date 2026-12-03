@@ -10924,12 +10924,13 @@ test("question card J3: perm_question renders the native card and is otherwise b
   assert.match(card, /data-key="2"[^>]*data-dialog-id="dlg-size"/);
 });
 
-test("question card J4: a folded peek is one line plus Show terminal", () => {
-  const peekText = "Colour swatch line\nSize swatch line";
+test("question card J4: a folded peek is the last non-empty line plus Show terminal", () => {
+  const peekText = "Colour swatch line\nSize swatch line\n";
   const today = peekBlockHTML({ peekText });
   assert.equal(peekBlockHTML({ peekText, folded: false }), today, "folded:false stays byte-equal to today's peek");
   const folded = peekBlockHTML({ peekText, folded: true });
+  assert.match(folded, /class="peekblock folded"/, "a folded question terminal marks the block");
   assert.match(folded, /Show terminal/, "a folded question terminal needs a Show terminal toggle");
-  assert.match(folded, /Colour swatch line/);
-  assert.doesNotMatch(folded, /Size swatch line/);
+  assert.match(folded, /Size swatch line/, "the folded row shows the dialog's last non-empty line");
+  assert.doesNotMatch(folded, /Colour swatch line/);
 });
