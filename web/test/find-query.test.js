@@ -539,9 +539,11 @@ test("G10F4 U-11: ne completes to new:; a bare n stays notes:", () => {
 });
 
 /* G13c S6 (U-15, U-10): the People scope keys and the comment kind. */
-test("U-15: p completes to people: and g to group: from the first letter; rooms: is no key", () => {
+test("U-15/U-16a: p completes to people: and g to groups: from the first letter; rooms: is no key", () => {
   assert.deepEqual(keyCompletion("p"), { key: "people:", ghost: "eople:" });
-  assert.deepEqual(keyCompletion("gr"), { key: "group:", ghost: "oup:" });
+  assert.deepEqual(keyCompletion("g"), { key: "groups:", ghost: "roups:" });
+  assert.deepEqual(keyCompletion("gr"), { key: "groups:", ghost: "oups:" });
+  assert.deepEqual(keyCompletion("group"), { key: "groups:", ghost: "s:" }, "the alias is never offered");
   assert.equal(keyCompletion("r"), null);
   assert.equal(keyCompletion("ro"), null);
 });

@@ -19,8 +19,11 @@ func TestPeopleAndGroupKeysSetThePeopleScope(t *testing.T) {
 		{"people: quarry", "people", "quarry", nil},
 		{"people:", "people", "", nil},
 		{"people:quarry", "people", "quarry", nil},
-		{"group: lantern", "group", "lantern", nil},
-		{"group: people: lantern", "group", "lantern", nil}, // group is the narrower scope
+		{"groups: lantern", "group", "lantern", nil},
+		{"groups: people: lantern", "group", "lantern", nil}, // groups is the narrower scope
+		{"people: groups:", "group", "", nil},
+		{"group: lantern", "group", "lantern", nil},          // the singular alias still works
+		{"GROUP: lantern", "group", "lantern", nil},          // keys are case-insensitive
 		{"people: group:", "group", "", nil},
 		{"rooms: lantern", "", "rooms: lantern", nil}, // rooms: is no key any more
 		{"type:comment quarry", "", "quarry", []Kind{KindComment}},
@@ -48,8 +51,12 @@ func TestPeopleKeyIsLiteralWhenItIsNotAKey(t *testing.T) {
 }
 
 func TestPeopleScopeRoundTripsThroughCanonical(t *testing.T) {
-	if got := Parse("group: lantern", peopleEnv).Canonical(); got != "group: lantern" {
-		t.Fatalf("Canonical() = %q, want %q", got, "group: lantern")
+	if got := Parse("groups: lantern", peopleEnv).Canonical(); got != "groups: lantern" {
+		t.Fatalf("Canonical() = %q, want %q", got, "groups: lantern")
+	}
+	// The singular alias is accepted but is written back as the canonical groups:.
+	if got := Parse("group: lantern", peopleEnv).Canonical(); got != "groups: lantern" {
+		t.Fatalf("Canonical() of the alias group: = %q, want %q", got, "groups: lantern")
 	}
 	if got := Parse("people: quarry", peopleEnv).Canonical(); got != "people: quarry" {
 		t.Fatalf("Canonical() = %q, want %q", got, "people: quarry")
