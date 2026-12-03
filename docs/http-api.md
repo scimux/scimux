@@ -445,8 +445,9 @@ listed). Its `address`
 is `{"log":"comments","seq":n}` for a comment or `{"log":"mirror","seq":n}` for a
 shared-chat turn. Kinds: `comment` (a seat's comment, its current text after an
 edit) and `file` (an attachment of a comment, `file` with `availability`
-`present` while the seat may read the copy and `missing` otherwise, `owner` the
-comment's address). The filter keys `people:` (human-written People messages,
+`present` while the seat may read the copy or the attachment's bytes are retained in
+it and verify (the attachment route serves them without the server), and `missing`
+otherwise; `owner` the comment's address). The filter keys `people:` (human-written People messages,
 comments and files) and `groups:` (group messages only; it wins over `people:`; `group:` is accepted as an alias)
 narrow the answer; `type:` and `kind:` accept `comment`. An `origin` that is a
 People chat uid is the frozen origin: its rows form "This chat" and its copy is
