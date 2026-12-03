@@ -57,6 +57,7 @@ type findRowJSON struct {
 	Time       string              `json:"time"`
 	Activity   string              `json:"activity,omitempty"`
 	Bookmarked bool                `json:"bookmarked"`
+	People     *findPeopleJSON     `json:"people,omitempty"`
 }
 
 // findChatJSON names the chat that owns a row.
