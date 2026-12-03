@@ -1574,7 +1574,7 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, readText, doc
     btn.classList.toggle("hasreturn", st.hasReturn);
   }
   /* U-17: the place the user left, read from the field and the chat at the moment of the jump. */
-  function promptText(el){ return el ? el.textContent || "" : ""; }
+  function draftTextOf(el){ return el ? el.textContent || "" : ""; }
   function promptCaret(el){
     const s = window.getSelection ? window.getSelection() : null;
     if (!el || !s || !s.rangeCount || !el.contains(s.focusNode)) return null;
@@ -1597,7 +1597,7 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, readText, doc
   function captureJumpStep(){
     const prompt = $("#prompt");
     return jumpEntry({ id: sel, title: $("#chattitle")?.textContent, scroll: $("#msgs")?.scrollTop,
-      draft: promptText(prompt), caret: promptCaret(prompt) });
+      draft: draftTextOf(prompt), caret: promptCaret(prompt) });
   }
   function jumpBack({ keyboard = false } = {}){
     const isLive = id => id.startsWith("team/") ? guestFeature.hasActivity(id) : !!nodeById(id);
@@ -1617,7 +1617,7 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, readText, doc
     if (!step || step.entry.id !== sel) return;
     jumpRestore = null;
     const prompt = $("#prompt");
-    const plan = jumpRestorePlan(step.entry, { draft: promptText(prompt) });
+    const plan = jumpRestorePlan(step.entry, { draft: draftTextOf(prompt) });
     if (plan.setDraft !== null && prompt){ prompt.textContent = plan.setDraft; prompt.dispatchEvent(new Event("input")); }
     if (plan.focusPrompt && step.focus && prompt){ prompt.focus(); placeCaret(prompt, plan.caret); }
     const msgs = $("#msgs");
