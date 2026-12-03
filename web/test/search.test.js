@@ -1171,6 +1171,7 @@ function findFlow(overrides = {}){
       onJump: overrides.onJump || (t => jumps.push(t)),
       onOwnerTurn: overrides.onOwnerTurn || (o => owners.push(o)),
       assetURL: overrides.assetURL,
+      getComputedStyle: overrides.getComputedStyle,
       focusJump: overrides.focusJump || ((plan, t) => focusJumps.push({ plan, kind: t.kind, via: t.via })),
       download: t => downloads.push(t),
       isApple: overrides.isApple,
@@ -4441,4 +4442,31 @@ test("DP-1 a selection change with no row on the page (or a row that cannot scro
   h.document.getElementById = (id) => ({ id, focus(){} });
   key(h, "ArrowUp");
   assert.equal(h.roots.searchpanel.dataset.zone, "list", "a row without scrollIntoView is left alone");
+});
+
+/* DP-2: the ghost is laid over the input and takes the input's computed typography and box,
+   so the typed text and the ghost share one baseline in every engine (WebKit centres the
+   input's text vertically; a div with fixed type does not). The pixels are checked by eye. */
+const INPUT_COMPUTED = {
+  fontFamily: "Helvetica, Arial, sans-serif", fontSize: "17px", fontWeight: "500", fontStyle: "normal",
+  fontVariant: "normal", letterSpacing: "0.3px", wordSpacing: "0px", lineHeight: "normal", boxSizing: "border-box",
+  paddingTop: "3px", paddingRight: "4px", paddingBottom: "3px", paddingLeft: "6px",
+  borderTopWidth: "0px", borderRightWidth: "0px", borderBottomWidth: "0px", borderLeftWidth: "0px",
+};
+
+test("DP-2 the ghost is placed over the input's box and carries its typography when a key is typed", () => {
+  const h = findFlow({ getComputedStyle: () => INPUT_COMPUTED });
+  h.roots.searchinput.offsetLeft = 40;
+  h.roots.searchinput.offsetTop = 9;
+  h.roots.searchinput.offsetHeight = 34;
+  typeRaw(h, "f");
+  const g = h.roots.searchghost.style;
+  assert.equal(g.fontSize, "17px");
+  assert.equal(g.fontFamily, INPUT_COMPUTED.fontFamily);
+  assert.equal(g.paddingLeft, "6px");
+  assert.equal(g.display, "flex");
+  assert.equal(g.left, "40px");
+  assert.equal(g.top, "9px");
+  assert.equal(g.height, "34px");
+  assert.equal(ghostOf(h), "iles:");
 });
