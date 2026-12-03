@@ -45,6 +45,11 @@ func (a *app) handleGenieAsk(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	if a.genieTrustNeeded(n) {
+		a.genieEndTurn(g.ID)
+		writeJSONStatus(w, http.StatusConflict, map[string]string{"reason": "trust_needed"})
+		return
+	}
 	status, body := a.genieSend(r.Context(), n, in.Text)
 	if status < 200 || status > 299 {
 		a.genieEndTurn(g.ID)

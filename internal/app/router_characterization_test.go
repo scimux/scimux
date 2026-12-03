@@ -81,6 +81,7 @@ func characterizationAPIRoutes() []characterizationAPIRoute {
 		{http.MethodGet, "/api/genies/{name}/answers", "/api/genies/ada/answers", "handleGenieAnswers", "genie_answers.go"},                                // Genie answer read (GN-12)
 		{http.MethodPost, "/api/genies/{name}/stop", "/api/genies/ada/stop", "handleGenieStop", "genie_control.go"},                                        // Genie stop (interrupt)
 		{http.MethodPost, "/api/genies/{name}/reset", "/api/genies/ada/reset", "handleGenieReset", "genie_control.go"},                                     // Genie reset (/clear)
+		{http.MethodPost, "/api/genies/{name}/trust", "/api/genies/ada/trust", "handleGenieTrust", "genies_api.go"},                                        // Genie workspace trust (GN-2)
 	}
 }
 

@@ -102,6 +102,7 @@ func newMux(a *app, web fs.FS) (*http.ServeMux, error) {
 	mux.HandleFunc("GET /api/genies/{name}/answers", a.handleGenieAnswers)
 	mux.HandleFunc("POST /api/genies/{name}/stop", a.handleGenieStop)
 	mux.HandleFunc("POST /api/genies/{name}/reset", a.handleGenieReset)
+	mux.HandleFunc("POST /api/genies/{name}/trust", a.handleGenieTrust)
 
 	return mux, nil
 }

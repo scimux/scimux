@@ -1324,9 +1324,13 @@ record is saved. Deleting a Genie removes the record and keeps its folder.
   {"id": "genie-0f3a9c21d4b7e610", "name": "Ada", "harness": "claude",
    "model": "haiku", "effort": "low", "auto_approve": false, "default": true,
    "scratch_dir": "/home/ada/.scimux/genies/genie-0f3a9c21d4b7e610/scratch",
-   "node_id": ""}
+   "node_id": "", "nodes": ["node-0c1d2e3f4a5b6c7d"], "trust_needed": false}
 ]}
 ```
+
+`trust_needed` is true while a Claude Genie's session waits for its scratch
+folder's workspace trust (GN-2); `nodes` lists every warm node the Genie has
+used, oldest first.
 
 `POST` takes `{"name","harness","model","effort","auto_approve","default"}`
 and answers `201` with the record. `PUT /api/genies/{id}` takes the same body
@@ -1363,7 +1367,17 @@ on by a later gate. The question is one user turn through the chat send path
 answering the last one is `409` and reaches no agent. A Genie with no live
 session is started with no first prompt, and nothing is sent to its agent until
 this route is called. At most two Genies are warm; a third evicts the least
-recently used one, which starts again on demand. Its log stays.
+recently used one, which starts again on demand. Its log stays. While a
+Claude Genie's workspace trust is unanswered the question is refused with `409`
+and `{"reason": "trust_needed"}` and reaches no agent.
+
+### `POST /api/genies/{name}/trust`
+
+Answers a Claude Genie's workspace-trust prompt with the dialog key `y`, through
+the same key path a chat's trust dialog uses (`POST /api/nodes/{id}/key` with
+the live `dialog_id`). scimux never writes Claude's trust file. With no trust
+prompt waiting it is `409` with `{"reason": "trust_not_needed"}`; an unknown
+Genie is `404`.
 
 ### `GET /api/genies/{name}/answers`
 

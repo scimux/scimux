@@ -16,10 +16,36 @@ func (a *app) handleGenieList(w http.ResponseWriter, r *http.Request) {
 		genieStoreError(w, err)
 		return
 	}
-	if list == nil {
-		list = []genie{}
+	views := make([]genieView, 0, len(list))
+	for _, g := range list {
+		views = append(views, genieView{genie: g, TrustNeeded: a.genieTrustNeeded(a.genieNode(g))})
 	}
-	writeJSON(w, map[string]any{"genies": list})
+	writeJSON(w, map[string]any{"genies": views})
+}
+
+// genieView is a Genie as the list shows it: the record, plus whether its
+// Claude session is waiting for the folder's workspace trust (GN-2).
+type genieView struct {
+	genie
+	TrustNeeded bool `json:"trust_needed"`
+}
+
+// handleGenieTrust answers a Claude Genie's workspace-trust prompt through the
+// existing dialog key path: the same "y" a chat's trust dialog takes.
+func (a *app) handleGenieTrust(w http.ResponseWriter, r *http.Request) {
+	g, ok := a.genieNamed(r.PathValue("name"))
+	if !ok {
+		http.Error(w, errGenieNotFound.Error(), http.StatusNotFound)
+		return
+	}
+	n := a.genieNode(g)
+	if !a.genieTrustNeeded(n) {
+		writeJSONStatus(w, http.StatusConflict, map[string]string{"reason": "trust_not_needed"})
+		return
+	}
+	dlg := a.claudeVisibleDialog(n)
+	status, body := a.genieKey(r.Context(), n, map[string]string{"key": "y", "dialog_id": dlg.DialogID})
+	writeRawResponse(w, status, body)
 }
 
 func (a *app) handleGenieCreate(w http.ResponseWriter, r *http.Request) {

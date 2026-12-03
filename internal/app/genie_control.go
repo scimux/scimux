@@ -5,7 +5,9 @@
 package app
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
 )
 
@@ -47,6 +49,30 @@ func (a *app) handleGenieReset(w http.ResponseWriter, r *http.Request) {
 		a.genieEndTurn(g.ID)
 	}
 	writeRawResponse(w, status, body)
+}
+
+// genieTrustNeeded reports whether a Claude Genie's session is waiting for its
+// folder's workspace trust. Only the owned Claude dialog identity says so; the
+// trust file is never read or written (GN-2).
+func (a *app) genieTrustNeeded(n *Node) bool {
+	if n == nil || n.Agent != "claude" {
+		return false
+	}
+	return isClaudeWorkspaceTrustRequestID(a.claudeVisibleDialog(n).DialogID)
+}
+
+// genieKey runs the existing key handler for the Genie's node with body.
+func (a *app) genieKey(ctx context.Context, n *Node, body map[string]string) (int, []byte) {
+	payload, _ := json.Marshal(body)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "/api/nodes/"+n.ID+"/key", bytes.NewReader(payload))
+	if err != nil {
+		return http.StatusInternalServerError, []byte(err.Error())
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.SetPathValue("id", n.ID)
+	out := newGenieCapture()
+	a.handleKey(out, req)
+	return out.status(), out.body.Bytes()
 }
 
 // genieInterrupt runs the existing interrupt handler for the Genie's node.
