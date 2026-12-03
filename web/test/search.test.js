@@ -4263,3 +4263,53 @@ test("S6 coverage: a People file with no address, asset, copy instance or title,
     generation: PEOPLE_IDS.generation, copy_instance: "", log: "", seq: 0 });
   assert.equal(chat.path, undefined, "a chat has no attachment path");
 });
+
+/* ---------- G13c F11: a typed query is sent in the next animation frame ---------- */
+test("F11: a typed query is sent in the next frame; the 180 ms debounce is gone", async () => {
+  assert.equal(find.SEARCH_DEBOUNCE_MS, undefined, "no typed-query debounce constant");
+  const h = findFlow();
+  h.roots.searchinput.value = "poller";
+  h.roots.searchinput.dispatch("input", { target: h.roots.searchinput });
+  h.flush(0);
+  await settle();
+  assert.equal(h.requests.length, 1, "one request after the frame, with no delay");
+  assert.match(h.requests[0], /q=poller/);
+});
+
+test("F11: keystrokes within one frame send one request, for the text as it is at the frame", async () => {
+  const h = findFlow();
+  for (const v of ["poll", "poller", "poller t"]) {
+    h.roots.searchinput.value = v;
+    h.roots.searchinput.dispatch("input", { target: h.roots.searchinput });
+  }
+  h.flush(0);
+  await settle();
+  assert.equal(h.requests.length, 1, "coalesced into one request");
+  assert.match(decodeURIComponent(h.requests[0]), /q=poller t/);
+});
+
+test("F11: a newer typed query aborts the request in flight, and only the newer answer shows", async () => {
+  const signals = [];
+  const answer = { ok: true, json: async () => ({ query: "", groups: [], partial: false, find: findAnswerFixture() }) };
+  const h = createFeature({
+    fetch: (url, opts) => {
+      signals.push(opts.signal);
+      if (signals.length > 1) return Promise.resolve(answer);
+      return new Promise((_, reject) => opts.signal.addEventListener("abort", () =>
+        reject(Object.assign(new Error("aborted"), { name: "AbortError" }))));
+    },
+    extraDeps: { origin: () => null, wide: () => true, zone: "UTC" },
+  });
+  h.feature.bind();
+  h.feature.open();
+  h.roots.searchinput.value = "poller";
+  h.roots.searchinput.dispatch("input", { target: h.roots.searchinput });
+  h.flush(0);
+  h.roots.searchinput.value = "poller t";
+  h.roots.searchinput.dispatch("input", { target: h.roots.searchinput });
+  h.flush(0);
+  await settle();
+  assert.equal(signals.length, 2, "one request per query");
+  assert.equal(signals[0].aborted, true, "the older request is aborted");
+  assert.match(h.roots.searchfeed.innerHTML, /findrow/, "the newer answer shows");
+});
