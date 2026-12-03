@@ -293,7 +293,7 @@ test("a pasted full expression becomes the same tokens as typing it", () => {
 
 test("type and kind offer the kinds, their plurals and the file subsets", () => {
   const all = chooserOptions("type", { max: 20 });
-  assert.equal(all.length, 9, "five kinds and four file subsets");
+  assert.equal(all.length, 10, "six kinds (comment among them) and four file subsets");
   const values = chooserOptions("kind", { max: 20 }).map((o) => o.value);
   assert.ok(values.includes("file") && values.includes("pdf") && values.includes("csv"));
   assert.equal(chooserOptions("type", { filter: "bo" })[0].value, "bookmark");
@@ -490,7 +490,7 @@ test("G10F3-U10 completion works after whitespace only, never inside a word or a
 
 test("G10F3-U10 no suggestion for a prefix no key has, an empty field, or a space", () => {
   assert.equal(fq.keyCompletion("x"), null);
-  assert.equal(fq.keyCompletion("p"), null);
+  assert.equal(fq.keyCompletion("q"), null);
   assert.equal(fq.keyCompletion(""), null);
   assert.equal(fq.keyCompletion("poller "), null, "after a space there is no word yet");
 });

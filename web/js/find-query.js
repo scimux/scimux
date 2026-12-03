@@ -33,7 +33,7 @@ export const MAX_INPUT = 256;
 export const MAX_TOKENS = 8;
 export const MAX_TERMS = 128;
 export const MAX_RELATIVE = 9999;
-export const MAX_SUGGESTIONS = 10; /* the full type:/kind: set is nine choices */
+export const MAX_SUGGESTIONS = 12; /* the full type:/kind: set is ten choices (U-15) */
 
 const WHITE = /\p{White_Space}/u;
 const isSpace = (c) => WHITE.test(c);
@@ -44,18 +44,21 @@ const has = (obj, k) => Object.prototype.hasOwnProperty.call(obj, k);
 /* Category keys: type:<kind>, files:... and the bare-word shortcuts. */
 const KEY_SHORTCUTS = { files: "file", chats: "chat", messages: "message", notes: "note", bookmarks: "bookmark" };
 const RECOGNISED = new Set(["type", "kind", "in", "from", "until"]);
+/* U-15: the People scope keys; rooms: wins over people:, and a value is free text. */
+const PEOPLE_KEYS = new Set(["people", "rooms"]);
 const TYPE_VALUES = {
   file: { kind: "file" }, files: { kind: "file" },
   chat: { kind: "chat" }, chats: { kind: "chat" },
   message: { kind: "message" }, messages: { kind: "message" },
   note: { kind: "note" }, notes: { kind: "note" },
   bookmark: { kind: "bookmark" }, bookmarks: { kind: "bookmark" },
+  comment: { kind: "comment" }, comments: { kind: "comment" },
   pdf: { kind: "file", format: "pdf" },
   image: { kind: "file", format: "image" }, images: { kind: "file", format: "image" },
   md: { kind: "file", format: "md" }, markdown: { kind: "file", format: "md" },
   csv: { kind: "file", format: "csv" },
 };
-const KIND_ORDER = ["chat", "message", "note", "bookmark", "file"];
+const KIND_ORDER = ["chat", "message", "note", "bookmark", "file", "comment"];
 const FORMAT_ORDER = ["pdf", "image", "md", "csv"];
 
 const RE_ISO = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -178,7 +181,7 @@ function keyAt(r, i) {
   while (j < r.length && isASCIILetter(r[j])) j++;
   if (j === i || j >= r.length || r[j] !== ":") return null;
   const key = r.slice(i, j).join("").toLowerCase();
-  if (!RECOGNISED.has(key) && !has(KEY_SHORTCUTS, key)) return null;
+  if (!RECOGNISED.has(key) && !has(KEY_SHORTCUTS, key) && !PEOPLE_KEYS.has(key)) return null;
   return { key, vs: j + 1 };
 }
 function findCloser(r, open, closer) {
@@ -258,7 +261,15 @@ function applyBound(st, isUntil, v) {
   return ["ok", ""];
 }
 
+/* applyPeople sets the People scope: rooms: wins over people:, and a value is free text. */
+function applyPeople(st, key, v) {
+  if (key === "rooms" || st.people === "") st.people = key;
+  if (v.text !== "") st.words.push(v.text);
+  return ["ok", ""];
+}
+
 function apply(st, key, v) {
+  if (PEOPLE_KEYS.has(key)) return applyPeople(st, key, v);
   if (key === "type" || key === "kind") return applyType(st, v);
   if (key === "in") return applyScope(st, v);
   if (key === "from" || key === "until") return applyBound(st, key === "until", v);
@@ -281,7 +292,7 @@ export function lexFind(input, env = {}) {
   }
   const st = {
     hasOrigin: !!env.hasOrigin, bounds: [null, null], kinds: new Set(), formats: new Set(),
-    scope: { kind: "none", title: "", quoted: false }, words: [], phrase: false,
+    scope: { kind: "none", title: "", quoted: false }, words: [], phrase: false, people: "",
   };
   const tokens = [];
   const keyToken = (start, key, vs) => {
@@ -319,6 +330,7 @@ export function lexFind(input, env = {}) {
     kinds: KIND_ORDER.filter((k) => st.kinds.has(k)),
     formats: FORMAT_ORDER.filter((f) => st.formats.has(f)),
     scope: st.scope,
+    people: st.people,
     tokens,
     corrections,
   };
@@ -402,7 +414,7 @@ export function chooserRequest(input, caret) {
 }
 
 const KIND_LABELS = {
-  file: "Files", chat: "Chats", message: "Messages", note: "Notes", bookmark: "Bookmarks",
+  file: "Files", chat: "Chats", message: "Messages", note: "Notes", bookmark: "Bookmarks", comment: "Comments",
 };
 const FORMAT_LABELS = { pdf: "PDF", image: "Images", md: "Markdown", csv: "CSV" };
 const RELATIVE_CHOICES = ["today", "yesterday", "1h", "1d", "1w"];
@@ -415,7 +427,7 @@ export function chooserOptions(key, ctx = {}) {
   let all = [];
   if (key === "type" || key === "kind") {
     all = [
-      ...["file", "chat", "message", "note", "bookmark"].map((v) => ({ value: v, label: KIND_LABELS[v], plural: `${v}s` })),
+      ...["file", "chat", "message", "note", "bookmark", "comment"].map((v) => ({ value: v, label: KIND_LABELS[v], plural: `${v}s` })),
       ...["pdf", "image", "md", "csv"].map((v) => ({ value: v, label: FORMAT_LABELS[v] })),
     ];
   } else if (key === "in") {
@@ -494,7 +506,7 @@ export function correctionText(code) {
 /* The filter keys in the order their first letters are offered (U-10): where a prefix fits
    more than one key, the earlier one is the completion (f → files:, but fr → from:). */
 export const COMPLETION_KEYS = Object.freeze(["files:", "from:", "chats:", "messages:", "notes:",
-  "new:", "bookmarks:", "type:", "kind:", "in:", "until:"]);
+  "new:", "bookmarks:", "type:", "kind:", "in:", "until:", "people:", "rooms:"]);
 
 /* newCommand reads the `new:` command (U-11): the field begins with the key, and the rest is
    the first prompt of a new activity. It is browser-only: the server never sees it as a
