@@ -214,16 +214,16 @@ func TestAPeopleHeadsAreNotAddedFromADamagedList(t *testing.T) {
 
 // Without an answer there are no names to apply.
 func TestNoAnswerHasNoNamesToApply(t *testing.T) {
-	applyPeopleNames(nil, t.TempDir())
+	applyPeopleFields(nil, t.TempDir())
 }
 
 // G13c S6: a People row names its copy's instance, the value the attachment routes
 // require (copy_instance). The answer carries it as an additive People field, read
 // from the subscription list at answer time, never stored in the index.
 func TestPeopleRowsCarryTheListedCopyInstanceForTheirAttachments(t *testing.T) {
-	original := listSubscriptionCopyInstance
-	t.Cleanup(func() { listSubscriptionCopyInstance = original })
-	listSubscriptionCopyInstance = func(dataDir string, id team.CopyID) (string, error) {
+	original := readCopyInstance
+	t.Cleanup(func() { readCopyInstance = original })
+	readCopyInstance = func(dataDir string, id team.CopyID) (string, error) {
 		return strings.Repeat("e", 32), nil
 	}
 	a := findFixture(t, false)
@@ -248,3 +248,4 @@ func TestPeopleRowsCarryTheListedCopyInstanceForTheirAttachments(t *testing.T) {
 		t.Fatalf("People.copy_instance = %v, want the listed copy's instance", got)
 	}
 }
+

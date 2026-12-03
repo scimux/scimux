@@ -259,7 +259,7 @@ func (a *app) handleSearch(w http.ResponseWriter, r *http.Request) {
 		resp.Partial = resp.Partial || capped
 	}
 	resp.Find = findWarmAnswer(res, query, vis, heads)
-	applyPeopleNames(resp.Find, filepath.Dir(a.uiPath))
+	applyPeopleFields(resp.Find, filepath.Dir(a.uiPath))
 	writeJSON(w, resp)
 }
 

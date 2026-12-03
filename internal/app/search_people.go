@@ -25,6 +25,8 @@ type findPeopleJSON struct {
 	AuthorName string `json:"author_name,omitempty"`
 	Provenance string `json:"provenance,omitempty"`
 	Agent      string `json:"agent,omitempty"`
+	// CopyInstance is the copy identity the attachment routes require (G13c S6).
+	CopyInstance string `json:"copy_instance,omitempty"`
 }
 
 // fileSig is a file's size and modification time: the cheap test of a change.
@@ -100,7 +102,7 @@ func peopleFilesOf(rec team.MirrorRecord) (findindex.PeopleComment, bool) {
 }
 
 // peopleJSONOf is the People part of a row. The copy identity comes from the
-// row's chat; the author's name is filled in at answer time (applyPeopleNames).
+// row's chat; the author's name is filled in at answer time (applyPeopleFields).
 func peopleJSONOf(r findindex.Row) *findPeopleJSON {
 	id, _ := r.Chat.PeopleCopy()
 	return &findPeopleJSON{Scope: r.People, Server: id.Server, Owner: id.Owner, Chat: id.Chat,
@@ -119,16 +121,21 @@ func addPeopleHeads(heads map[string]searchSource, dataDir string) {
 	}
 }
 
-// applyPeopleNames fills in each People row's author name from the seats' names,
-// read once per answer. Names are never stored in the index.
-func applyPeopleNames(ans *findAnswerJSON, dataDir string) {
+// readCopyInstance reads a People copy's persisted identity. Find is a read path,
+// so it never establishes one (the listing does, U-9); "" when none is stored.
+var readCopyInstance = team.ReadPeopleCopyInstance
+
+// applyPeopleFields fills in each People row's copy instance, read once per copy
+// per answer, and its author's name, read once per answer. Neither is stored in
+// the index.
+func applyPeopleFields(ans *findAnswerJSON, dataDir string) {
 	if ans == nil {
 		return
 	}
 	var rows []*findRowJSON
 	collect := func(rs []findRowJSON) {
 		for i := range rs {
-			if rs[i].People != nil && rs[i].People.Author != "" {
+			if rs[i].People != nil {
 				rows = append(rows, &rs[i])
 			}
 		}
@@ -140,12 +147,31 @@ func applyPeopleNames(ans *findAnswerJSON, dataDir string) {
 	if len(rows) == 0 {
 		return
 	}
+	instances := map[team.CopyID]string{}
+	var names map[[2]string]string
+	for _, r := range rows {
+		id := team.CopyID{Server: r.People.Server, Owner: r.People.Owner, Chat: r.People.Chat, Generation: r.People.Generation}
+		inst, ok := instances[id]
+		if !ok {
+			inst, _ = readCopyInstance(dataDir, id)
+			instances[id] = inst
+		}
+		r.People.CopyInstance = inst
+		if r.People.Author != "" {
+			if names == nil {
+				names = peopleNames(dataDir)
+			}
+			r.People.AuthorName = names[[2]string{r.People.Server, r.People.Author}]
+		}
+	}
+}
+
+// peopleNames maps each seat of the People roster to its name.
+func peopleNames(dataDir string) map[[2]string]string {
 	people, _ := team.LoadPeople(dataDir)
 	names := make(map[[2]string]string, len(people))
 	for _, p := range people {
 		names[[2]string{p.Server, p.Seat}] = p.Name
 	}
-	for _, r := range rows {
-		r.People.AuthorName = names[[2]string{r.People.Server, r.People.Author}]
-	}
+	return names
 }
