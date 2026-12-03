@@ -1203,6 +1203,8 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, readText, doc
     clearTimeout,
     requestAnimationFrame,
     fetch: fetchImpl,
+    api,
+    copyText: s => copyText(s),
     AbortController,
     createElement: tag => document.createElement(tag),
     esc,

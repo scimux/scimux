@@ -11,16 +11,16 @@ const genies = [
 
 test("Genie command recognizes a name at the start, case-insensitively", () => {
   assert.deepEqual(parseGenieCommand("aDA: summarize files", genies), {
-    name: "Ada", prompt: "summarize files", via: "name",
+    name: "Ada", question: "summarize files", via: "name",
   });
   assert.deepEqual(parseGenieCommand("Peter:", genies), {
-    name: "Peter", prompt: "", via: "name",
+    name: "Peter", question: "", via: "name",
   });
 });
 
 test("ask: resolves only to the configured default Genie", () => {
   assert.deepEqual(parseGenieCommand("ask: check this", genies), {
-    name: "Peter", prompt: "check this", via: "default",
+    name: "Peter", question: "check this", via: "default",
   });
   assert.equal(parseGenieCommand("ask: check", genies.filter((g) => !g.default)), null);
 });
@@ -43,8 +43,8 @@ import { genieBarAction, genieFeedHTML } from "../js/genie-bar.js";
 
 test("Genie bar keys only produce ask on Enter and map rows to primary actions", () => {
   const rows = [{ kind: "answer", text: "Twelve docs." }, { kind: "permission" }, { kind: "trust" }];
-  assert.equal(genieBarAction({ zone: "field", prompt: "count files", rows }, { key: "Enter" }), "ask");
-  assert.equal(genieBarAction({ zone: "field", prompt: "count files", rows, busy: true }, { key: "Enter" }), null);
+  assert.equal(genieBarAction({ zone: "field", question: "count files", rows }, { key: "Enter" }), "ask");
+  assert.equal(genieBarAction({ zone: "field", question: "count files", rows, busy: true }, { key: "Enter" }), null);
   assert.equal(genieBarAction({ zone: "list", selected: 0, rows }, { key: "Enter" }), "copy");
   assert.equal(genieBarAction({ zone: "list", selected: 1, rows }, { key: "Enter" }), "allow");
   assert.equal(genieBarAction({ zone: "list", selected: 2, rows }, { key: "Enter" }), "trust");

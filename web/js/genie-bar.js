@@ -24,10 +24,10 @@ export function parseGenieCommand(text, genies = []) {
   const prompt = match[2].trim();
   if (token.toLowerCase() === "ask") {
     const g = defaultGenie(genies);
-    return g ? { name: g.name, prompt, via: "default" } : null;
+    return g ? { name: g.name, question: prompt, via: "default" } : null;
   }
   const name = normalizedGenies(genies).find((g) => g.name.toLowerCase() === token.toLowerCase());
-  return name ? { name: name.name, prompt, via: "name" } : null;
+  return name ? { name: name.name, question: prompt, via: "name" } : null;
 }
 
 /* genieNameCompletion extends U-10 with server-owned Genie names. A built-in
@@ -71,7 +71,7 @@ export function genieBarAction(state = {}, event = {}) {
     if (selected.kind === "trust") return "trust";
     return null;
   }
-  return !state.busy && String(state.prompt || "").trim() ? "ask" : null;
+  return !state.busy && String(state.question || "").trim() ? "ask" : null;
 }
 
 function permissionOption(options, kinds) {

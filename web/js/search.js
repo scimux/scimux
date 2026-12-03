@@ -44,6 +44,7 @@ import {
   closeTokens, MAX_INPUT, keyCompletion, completionKeyAction, newCommand,
 } from "./find-query.js";
 import * as nav from "./find-nav.js";
+import { parseGenieCommand, genieNameCompletion, genieBarAction, genieFeedHTML } from "./genie-bar.js";
 import { assetInlineHTML, isImageName, isTextName, fileFormatLabel } from "./asset-preview.js";
 
 /* ---------- public constants ---------- */
@@ -869,6 +870,12 @@ export function createSearchFeature(deps){
      the field shows while ↑/↓ cycle them (U-13a), -1 for none. */
   let command = null;
   let recentAt = -1;
+  let genies = [];
+  let geniesLoaded = false;
+  let geniesSeq = 0;
+  let genieState = null;
+  let geniePollSeq = 0;
+  let geniePollTimer = null;
 
   function root(name){
     if (roots[name]) return roots[name];
@@ -927,6 +934,265 @@ export function createSearchFeature(deps){
     return !!(ov && !ov.hidden);
   }
 
+  function genieAPI(path, opts = {}){
+    if (typeof d.api === "function") return d.api(path, opts);
+    if (typeof fetchFn !== "function") return Promise.reject(new Error("API unavailable"));
+    return fetchFn(path, opts).then(async (r) => {
+      if (!r.ok) {
+        const err = new Error(await r.text());
+        err.status = r.status;
+        throw err;
+      }
+      if (r.status === 204) return null;
+      return r.json();
+    });
+  }
+
+  function fetchGenies(){
+    if (typeof d.api !== "function") return;
+    const seq = ++geniesSeq;
+    Promise.resolve(genieAPI("/api/genies", { method: "GET" })).then((data) => {
+      if (seq !== geniesSeq) return;
+      genies = Array.isArray(data?.genies) ? data.genies : [];
+      geniesLoaded = true;
+      if (genieState) genieState.genie = genies.find((item) => item.name.toLowerCase() === genieState.name.toLowerCase()) || genieState.genie;
+      if (isOpen() && !genieState) {
+        const parsed = parseGenieCommand(fieldText(), genies);
+        if (parsed) enterGenie(parsed);
+        else renderGhost();
+      }
+    }).catch(() => {
+      if (seq === geniesSeq) { genies = []; geniesLoaded = true; renderGhost(); }
+    });
+  }
+
+  function enterGenie(parsed){
+    const g = genies.find((item) => item.name.toLowerCase() === parsed.name.toLowerCase());
+    if (!g) return false;
+    const input = root("searchinput");
+    typedFrame = null;
+    searchSeq++;
+    if (searchAbort) { searchAbort.abort(); searchAbort = null; }
+    input.value = parsed.question;
+    chips = [];
+    pin = null;
+    model = null;
+    flat = [];
+    localTokens = [];
+    command = null;
+    genieState = { name: g.name, genie: g, via: parsed.via, question: parsed.question,
+      answers: [], steps: 0, step_list: [], next: 0, pending_permission: null, trust_needed: false,
+      busy: false, accepted: false, status: "", zone: nav.ZONE_FIELD, selected: 0 };
+    fnav = { ...fnav, zone: nav.ZONE_FIELD, chooser: null, rows: [], selected: 0, cursor: "", pending: 0 };
+    root("searchpanel").dataset.mode = "genie";
+    renderAll();
+    warmGenie(genieState);
+    return true;
+  }
+
+  function warmGenie(mode){
+    const seq = ++geniePollSeq;
+    mode.warmPromise = Promise.resolve(genieAPI(`/api/genies/${encodeURIComponent(mode.name)}/warm`, { method: "POST" }));
+    mode.warmPromise.then(() => {
+      if (genieState !== mode || seq !== geniePollSeq) return;
+      fetchGenies();
+      pollGenieAnswers(mode, seq);
+    }).catch(() => {
+      if (genieState !== mode || seq !== geniePollSeq) return;
+      mode.status = "Could not prepare this Genie.";
+      renderAll();
+    });
+  }
+
+  function genieRows(mode = genieState){
+    if (!mode) return [];
+    const rows = mode.answers.map((answer) => ({ kind: "answer", answer }));
+    if (mode.pending_permission) rows.push({ kind: "permission", permission: mode.pending_permission });
+    if (mode.trust_needed) rows.push({ kind: "trust" });
+    return rows;
+  }
+
+  function renderGenieFeed(){
+    const feed = root("searchfeed");
+    if (!feed || !genieState) return;
+    const rows = genieRows();
+    const priorZone = fnav.zone;
+    fnav = nav.reRows(fnav, rows.map(() => "message")).state;
+    if (!rows.length && priorZone === nav.ZONE_LIST) fnav = { ...fnav, zone: nav.ZONE_FIELD };
+    feed.innerHTML = genieFeedHTML({ ...genieState, rows, selected: fnav.selected, zone: fnav.zone }, esc);
+    if (genieState.answers.length && feed.scrollHeight !== undefined) feed.scrollTop = feed.scrollHeight;
+    root("searchpanel").dataset.zone = fnav.zone;
+  }
+
+  function scheduleGeniePoll(mode, seq, delay = 700){
+    if (geniePollTimer) clearTimeoutFn(geniePollTimer);
+    geniePollTimer = setTimeoutFn(() => {
+      geniePollTimer = null;
+      pollGenieAnswers(mode, seq);
+    }, delay);
+  }
+
+  function pollGenieAnswers(mode, seq){
+    if (genieState !== mode || seq !== geniePollSeq || !isOpen()) return;
+    const path = `/api/genies/${encodeURIComponent(mode.name)}/answers?after=${encodeURIComponent(mode.next)}&steps=1`;
+    Promise.resolve(genieAPI(path, { method: "GET" })).then((data) => {
+      if (genieState !== mode || seq !== geniePollSeq) return;
+      const existing = new Set(mode.answers.map((answer) => answer.seq));
+      for (const answer of Array.isArray(data?.answers) ? data.answers : []) {
+        if (!existing.has(answer.seq)) mode.answers.push(answer);
+      }
+      mode.next = Number.isInteger(data?.next) ? data.next : mode.next;
+      mode.steps = Number(data?.steps) || 0;
+      mode.step_list = Array.isArray(data?.step_list) ? data.step_list : [];
+      mode.pending_permission = data?.pending_permission || null;
+      mode.trust_needed = data?.trust_needed === true;
+      const wasBusy = mode.busy;
+      mode.busy = data?.busy === true;
+      if (wasBusy && !mode.busy && mode.accepted) {
+        mode.accepted = false;
+        mode.question = "";
+        root("searchinput").value = "";
+      }
+      mode.status = "";
+      renderAll();
+      scheduleGeniePoll(mode, seq, mode.busy ? 450 : 1000);
+    }).catch(() => {
+      if (genieState !== mode || seq !== geniePollSeq) return;
+      mode.status = "Answers are temporarily unavailable.";
+      renderAll();
+      scheduleGeniePoll(mode, seq, 1200);
+    });
+  }
+
+  async function sendGenieQuestion(){
+    const mode = genieState;
+    if (!mode || mode.busy || !String(mode.question || "").trim()) return;
+    mode.busy = true;
+    mode.status = "";
+    renderAll();
+    try {
+      mode.askPromise = Promise.resolve(genieAPI(`/api/genies/${encodeURIComponent(mode.name)}/ask`, {
+        method: "POST", body: JSON.stringify({ text: mode.question }),
+      }));
+      await mode.askPromise;
+      if (genieState !== mode) return;
+      mode.accepted = true;
+      pollGenieAnswers(mode, geniePollSeq);
+    } catch (err) {
+      if (genieState !== mode) return;
+      mode.busy = false;
+      const reason = parseGenieReason(err);
+      if (reason === "trust_needed") { mode.trust_needed = true; mode.status = "Claude needs workspace trust."; }
+      else if (reason === "not_ready") mode.status = "Genie is still starting.";
+      else if (err?.status === 409) mode.status = "Genie is still answering.";
+      else mode.status = "Could not ask this Genie.";
+      renderAll();
+    }
+  }
+
+  function parseGenieReason(err){
+    try { return JSON.parse(err?.message || "{}").reason || ""; } catch { return ""; }
+  }
+
+  async function endGenieSession(mode){
+    ++geniePollSeq;
+    if (geniePollTimer) { clearTimeoutFn(geniePollTimer); geniePollTimer = null; }
+    try {
+      if (mode.warmPromise) await mode.warmPromise;
+      if (mode.askPromise) await mode.askPromise.catch(() => {});
+      if (mode.busy) await genieAPI(`/api/genies/${encodeURIComponent(mode.name)}/stop`, { method: "POST" });
+      await genieAPI(`/api/genies/${encodeURIComponent(mode.name)}/reset`, { method: "POST" });
+    } catch {}
+  }
+
+  function removeGenieChip(){
+    if (!genieState) return;
+    const mode = genieState;
+    const question = mode.question || "";
+    genieState = null;
+    root("searchpanel").dataset.mode = "";
+    endGenieSession(mode);
+    const input = root("searchinput");
+    input.disabled = false;
+    input.value = question;
+    fieldEdited(question.length, true);
+  }
+
+  function copyGenieAnswer(){
+    if (!genieState || typeof d.copyText !== "function") return;
+    const rows = genieRows();
+    const selected = fnav.zone === nav.ZONE_LIST ? rows[fnav.selected] : null;
+    const answer = selected?.kind === "answer" ? selected.answer : [...genieState.answers].at(-1);
+    if (!answer) return;
+    const result = d.copyText(answer.text);
+    const confirm = () => { if (typeof d.toast === "function") d.toast("Copied."); };
+    const refuse = () => { if (typeof d.toast === "function") d.toast("Could not copy."); };
+    if (result && typeof result.then === "function") result.then(confirm, refuse);
+    else confirm();
+  }
+
+  async function decideGeniePermission(allow){
+    const mode = genieState;
+    const permission = mode?.pending_permission;
+    if (!mode || !permission || !mode.genie?.node_id) return;
+    const options = Array.isArray(permission.options) ? permission.options : [];
+    const wanted = allow ? ["allow", "allow_always"] : ["reject", "reject_always"];
+    const option = options.find((item) => wanted.includes(item.kind));
+    if (!option) { mode.status = "Permission choice unavailable."; renderAll(); return; }
+    try {
+      await genieAPI(`/api/nodes/${encodeURIComponent(mode.genie.node_id)}/key`, {
+        method: "POST", body: JSON.stringify({ key: option.key, request_id: permission.request_id }),
+      });
+      mode.pending_permission = null;
+      mode.status = "";
+      pollGenieAnswers(mode, geniePollSeq);
+    } catch {
+      mode.status = "Permission could not be answered.";
+      renderAll();
+    }
+  }
+
+  async function trustGenie(){
+    const mode = genieState;
+    if (!mode) return;
+    try {
+      await genieAPI(`/api/genies/${encodeURIComponent(mode.name)}/trust`, { method: "POST" });
+      mode.trust_needed = false;
+      mode.status = "";
+      pollGenieAnswers(mode, geniePollSeq);
+    } catch {
+      mode.status = "Trust could not be confirmed.";
+      renderAll();
+    }
+  }
+
+  function performGenieAction(action){
+    if (action === "ask") return sendGenieQuestion();
+    if (action === "copy") return copyGenieAnswer();
+    if (action === "allow") return decideGeniePermission(true);
+    if (action === "deny") return decideGeniePermission(false);
+    if (action === "trust") return trustGenie();
+    if (action === "stop-close" || action === "close") return close(true);
+  }
+
+  function genieActionState(){
+    return { zone: fnav.zone, selected: fnav.selected, rows: genieRows(), busy: !!genieState?.busy,
+      question: fieldText(), composing: fnav.composing };
+  }
+
+  function genieArrowKey(e){
+    const ev = { key: e.key, isComposing: !!e.isComposing, ctrlKey: !!e.ctrlKey, metaKey: !!e.metaKey,
+      altKey: !!e.altKey, shiftKey: !!e.shiftKey };
+    const res = nav.onKey(fnav, ev);
+    fnav = res.state;
+    e.preventDefault();
+    renderAll();
+    if (fnav.zone === nav.ZONE_LIST) {
+      const row = root("searchfeed")?.querySelector(`[data-genie-row="${fnav.selected}"]`);
+      if (row && typeof row.focus === "function") row.focus();
+    } else focusInput();
+  }
+
   function searchBlank(){
     const feed = root("searchfeed");
     if (feed) feed.innerHTML = searchBlankHTML(storage, esc);
@@ -981,6 +1247,7 @@ export function createSearchFeature(deps){
     }
     const ov = root("searchoverlay");
     if (ov) ov.hidden = false;
+    fetchGenies();
     /* The focus starts in the field. A visit that was left comes back as it was (U-7);
        any other open is a new visit with its own frozen origin. */
     const visit = fnav.returnTo;
@@ -1001,6 +1268,12 @@ export function createSearchFeature(deps){
   /* clearField empties Find for its next visit: the field, its chips and the answer on
      screen. Nothing of an ended visit is asked again (U-7). */
   function clearField(){
+    if (genieState) {
+      ++geniePollSeq;
+      if (geniePollTimer) { clearTimeoutFn(geniePollTimer); geniePollTimer = null; }
+    }
+    genieState = null;
+    geniesLoaded = false;
     pin = null;
     chips = [];
     localTokens = [];
@@ -1043,6 +1316,7 @@ export function createSearchFeature(deps){
      land in a later visit (E66). */
   function close(dismissal){
     if (!isOpen()) return;
+    if (genieState) endGenieSession(genieState);
     fnav = { ...fnav, returnTo: dismissal === true ? null : leaveVisit() };
     if (dismissal === true) clearField();
     searchSeq++;
@@ -1233,6 +1507,16 @@ export function createSearchFeature(deps){
      waits the debounce. */
   function fieldEdited(caret, immediate, opts = {}){
     const input = root("searchinput");
+    if (genieState) {
+      genieState.question = fieldText();
+      genieState.status = "";
+      renderAll();
+      return;
+    }
+    if (geniesLoaded) {
+      const parsed = parseGenieCommand(fieldText(), genies);
+      if (parsed && enterGenie(parsed)) return;
+    }
     if (input && !opts.keepOpen){
       const cut = closeTokens(input.value, caret, !!opts.closeAll);
       if (cut.closed.length){
@@ -1322,6 +1606,10 @@ export function createSearchFeature(deps){
   function renderTokens(){
     const el = root("searchtokens");
     if (!el) return;
+    if (genieState) {
+      el.innerHTML = `<button type="button" class="geniechip" data-genie-remove aria-label="Remove ${esc(genieState.name)} Genie">${esc(genieState.name)}:<span aria-hidden="true"> ×</span></button>`;
+      return;
+    }
     const q = composed();
     const current = model && model.q === q ? model.tokens : null;
     el.innerHTML = findTokensHTML(mergeFindTokens(localTokens, current).slice(0, chips.length), { zone: zoneName, esc });
@@ -1462,7 +1750,7 @@ export function createSearchFeature(deps){
     const input = root("searchinput");
     const text = fieldText();
     const comp = fnav.zone === nav.ZONE_FIELD && caretOf(input) === text.length
-      ? keyCompletion(text, { composing: fnav.composing }) : null;
+      ? (keyCompletion(text, { composing: fnav.composing }) || genieNameCompletion(text, genies)) : null;
     g.innerHTML = comp ? `<span class="findghosttyped">${esc(text)}</span><span class="findghosttail">${esc(comp.ghost)}</span>` : "";
     g.hidden = !comp;
     /* laid over the input's own text: the input's place in its field and its typography (DP-2) */
@@ -1478,7 +1766,8 @@ export function createSearchFeature(deps){
      been typed, so a bare key lists at once (U-10). */
   function acceptGhost(){
     const input = root("searchinput");
-    const comp = keyCompletion(fieldText());
+    const text = fieldText();
+    const comp = keyCompletion(text) || genieNameCompletion(text, genies);
     if (!comp) return;
     input.value = fieldText() + comp.ghost;
     setCaretEnd(input);
@@ -1518,6 +1807,16 @@ export function createSearchFeature(deps){
     renderTokens();
     renderChooser();
     renderGhost();
+    const input = root("searchinput");
+    if (genieState) {
+      if (panel) panel.dataset.mode = "genie";
+      if (input) input.disabled = !!genieState.busy;
+      renderGenieFeed();
+      renderPreview();
+      return;
+    }
+    if (panel) panel.dataset.mode = "";
+    if (input) input.disabled = false;
     const feed = root("searchfeed");
     if (feed && command) feed.innerHTML = newCommandHTML(command.text, esc);
     else if (feed && model){
@@ -1529,7 +1828,6 @@ export function createSearchFeature(deps){
         previewed, chooserOpen: !!fnav.chooser, localCorrections: lexFind(composed()).corrections });
       watchThumbs(feed);
     }
-    const input = root("searchinput");
     if (input && input.setAttribute && flat.length)
       input.setAttribute("aria-activedescendant", "find-row-" + fnav.selected);
     renderPreview();
@@ -1762,6 +2060,18 @@ export function createSearchFeature(deps){
       return;
     }
     if (!isOpen()) return;
+    if (genieState) {
+      const ev = { key: e.key, isComposing: !!e.isComposing, ctrlKey: !!e.ctrlKey, metaKey: !!e.metaKey,
+        altKey: !!e.altKey, shiftKey: !!e.shiftKey };
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") { genieArrowKey(e); return; }
+      const action = genieBarAction(genieActionState(), ev);
+      if (action) { e.preventDefault(); if (e.key === "Escape") e.stopPropagation(); performGenieAction(action); return; }
+      if (e.key === "Escape") e.stopPropagation();
+      return;
+    }
+    if (e.key === "Backspace" && fnav.zone === nav.ZONE_FIELD && genieState && fieldText() === ""){
+      e.preventDefault(); removeGenieChip(); return;
+    }
     if (e.key === "Backspace" && fnav.zone === nav.ZONE_FIELD && chips.length && fieldText() === ""){
       e.preventDefault(); restoreChip(chips.length - 1); return;
     }
@@ -1799,6 +2109,7 @@ export function createSearchFeature(deps){
   }
 
   function onTokensClick(e){
+    if (closest(e.target, "[data-genie-remove]")) { removeGenieChip(); return; }
     const x = closest(e.target, "[data-remove]");
     if (x){ removeChip(Number(x.dataset.remove)); return; }
     const c = closest(e.target, "[data-chip]");
@@ -1868,6 +2179,25 @@ export function createSearchFeature(deps){
   function onFeedClick(e){
     const t = e.target;
     if (!t) return;
+    if (genieState) {
+      const allow = closest(t, "[data-genie-allow]");
+      if (allow) { decideGeniePermission(true); return; }
+      const deny = closest(t, "[data-genie-deny]");
+      if (deny) { decideGeniePermission(false); return; }
+      const trust = closest(t, "[data-genie-trust]");
+      if (trust) { trustGenie(); return; }
+      const genieRow = closest(t, "[data-genie-row]");
+      if (genieRow) {
+        const index = Number(genieRow.dataset.genieRow);
+        fnav = { ...fnav, zone: nav.ZONE_LIST, selected: index };
+        const row = genieRows()[index];
+        if (row?.kind === "answer") performGenieAction("copy");
+        else if (row?.kind === "permission") performGenieAction("allow");
+        else if (row?.kind === "trust") performGenieAction("trust");
+        renderAll();
+      }
+      return;
+    }
     if (closest(t, "#recentsclear")){
       clearRecents(storage); searchBlank(); return;
     }
@@ -1990,6 +2320,9 @@ export function createSearchFeature(deps){
     bound = false;
     for (const c of cleanups.splice(0)) c();
     typedFrame = null;
+    ++geniesSeq;
+    ++geniePollSeq;
+    if (geniePollTimer) { clearTimeoutFn(geniePollTimer); geniePollTimer = null; }
     searchSeq++; /* invalidate a response even when an injected fetch ignores abort */
     if (searchAbort){ try { searchAbort.abort(); } catch {} searchAbort = null; }
     searchReturnFocus = null;
