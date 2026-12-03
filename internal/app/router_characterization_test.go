@@ -73,6 +73,10 @@ func characterizationAPIRoutes() []characterizationAPIRoute {
 		{http.MethodPost, "/api/remote/unenroll", "/api/remote/unenroll", "handleRemoteUnenroll", "remote_pairing.go"},                                     // F1
 		{http.MethodGet, "/api/remote/status", "/api/remote/status", "handleRemoteStatus", "remote_pairing.go"},                                            // S8
 		{http.MethodGet, "/api/remote/bootstrap", "/api/remote/bootstrap", "handleRemoteBootstrapManifest", "remote_manifest.go"},                          // S8
+		{http.MethodGet, "/api/genies", "/api/genies", "handleGenieList", "genies_api.go"},                                                                 // Genie list (GN-11)
+		{http.MethodPost, "/api/genies", "/api/genies", "handleGenieCreate", "genies_api.go"},                                                              // Genie create
+		{http.MethodPut, "/api/genies/{id}", "/api/genies/genie-1", "handleGenieUpdate", "genies_api.go"},                                                  // Genie edit
+		{http.MethodDelete, "/api/genies/{id}", "/api/genies/genie-1", "handleGenieDelete", "genies_api.go"},                                               // Genie delete
 	}
 }
 

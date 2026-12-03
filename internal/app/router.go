@@ -94,6 +94,10 @@ func newMux(a *app, web fs.FS) (*http.ServeMux, error) {
 	mux.HandleFunc("POST /api/remote/unenroll", a.handleRemoteUnenroll)
 	mux.HandleFunc("GET /api/remote/status", a.handleRemoteStatus)
 	mux.HandleFunc("GET /api/remote/bootstrap", a.handleRemoteBootstrapManifest)
+	mux.HandleFunc("GET /api/genies", a.handleGenieList)
+	mux.HandleFunc("POST /api/genies", a.handleGenieCreate)
+	mux.HandleFunc("PUT /api/genies/{id}", a.handleGenieUpdate)
+	mux.HandleFunc("DELETE /api/genies/{id}", a.handleGenieDelete)
 
 	return mux, nil
 }

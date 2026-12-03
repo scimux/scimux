@@ -199,6 +199,12 @@ func (a *app) handleSettingsPut(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "settings must be valid JSON", 400)
 		return
 	}
+	// Genie records have their own endpoints (DECISIONS GN-11); a settings write
+	// that names the key is refused before anything is saved.
+	if _, ok := patch["genies"]; ok {
+		http.Error(w, "genies are saved through /api/genies", 400)
+		return
+	}
 	s := a.settings()
 	if s.Extra == nil {
 		s.Extra = map[string]json.RawMessage{}
