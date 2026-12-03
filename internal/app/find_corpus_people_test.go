@@ -1,8 +1,14 @@
 package app
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/png"
+	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
@@ -301,4 +307,121 @@ func TestFindCorpusPeopleParity(t *testing.T) {
 		})
 	}
 	t.Logf("People parity over %d items in %s", len(items), time.Since(start).Round(time.Millisecond))
+}
+
+// G13e: one People attachment in the shared chat and one in the group. Each is a
+// comment whose manifest names its file; the bytes are retained under the
+// comment's sequence, which is what the download route serves. The names carry
+// unique tokens; the bytes are synthetic (a text file and a 4x4 PNG).
+const (
+	peopleSharedFileToken = "peopleattachword"
+	peopleGroupFileToken  = "peoplegroupattachword"
+	peopleSharedFileName  = "people-plan-peopleattachword.md"
+	peopleGroupFileName   = "people-photo-peoplegroupattachword.png"
+	peopleSharedFileID    = "eeeeeeeeeeeeeeee"
+	peopleGroupFileID     = "ffffffffffffffff"
+	peopleSharedFileMIME  = "text/markdown; charset=utf-8"
+	peopleGroupFileMIME   = "image/png"
+	peopleFileConfigHash  = "9999999999999999999999999999999999999999999999999999999999999999"
+	peopleSharedFileSeq   = 5
+	peopleGroupFileSeq    = 2
+)
+
+// peopleFixtureFiles returns the two synthetic payloads: a text file and a 4x4
+// PNG. Both are deterministic, so the generator and the test agree on the bytes.
+func peopleFixtureFiles(t *testing.T) (textBytes, pngBytes []byte) {
+	t.Helper()
+	textBytes = []byte("# Harbor plan\n\nSynthetic plan text for the People fixture.\n")
+	img := image.NewRGBA(image.Rect(0, 0, 4, 4))
+	for i := range img.Pix {
+		img.Pix[i] = 0x7f
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	return textBytes, buf.Bytes()
+}
+
+// peopleFileStage is one retained attachment: its logical id, its bytes and the
+// metadata that the manifest and the download route name.
+func peopleFileStage(t *testing.T, id, name, mime string, data []byte) team.PeopleStage {
+	t.Helper()
+	sum := sha256.Sum256(data)
+	return team.PeopleStage{ID: id, Hash: hex.EncodeToString(sum[:]), Name: name, MIME: mime, ConfigHash: peopleFileConfigHash, Data: data}
+}
+
+// peopleFileBody is the comment body that postPeopleFileComment writes for one
+// attachment: the content text, the fallback text, and a version-1 manifest.
+func peopleFileBody(t *testing.T, text string, file team.PeopleStage) json.RawMessage {
+	t.Helper()
+	raw, err := json.Marshal(struct {
+		Version            int                          `json:"v"`
+		Type               string                       `json:"t"`
+		Text               string                       `json:"text"`
+		Anchor             uint64                       `json:"anchor"`
+		ContentText        string                       `json:"content_text"`
+		AttachmentsVersion int                          `json:"people_attachments_version"`
+		Attachments        []peopleAttachmentDescriptor `json:"people_attachments"`
+	}{1, "comment", text + "\n" + peopleAttachmentNotice, 0, text, 1,
+		[]peopleAttachmentDescriptor{{ID: file.ID, SHA256: file.Hash, Size: int64(len(file.Data)), Name: file.Name, MIME: file.MIME}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+// TestPeopleCorpusAttachments: the small People profile carries one attachment in
+// the shared chat and one in the group. Each has a truth line, a Find row under
+// its own token that the oracle agrees with, and a download route that serves
+// the retained bytes under the file's own name.
+func TestPeopleCorpusAttachments(t *testing.T) {
+	root := t.TempDir()
+	findCorpusGenerate(t, root, findProfiles["small-people"])
+	items := peopleTruth(t, filepath.Join(root, "truth.jsonl"))
+	var files []findTruth
+	for _, it := range items {
+		if it.Role == "file" {
+			files = append(files, it)
+		}
+	}
+	if len(files) != 2 {
+		t.Fatalf("People attachments in truth: %d, want 2 (one shared, one group)", len(files))
+	}
+	if files[0].Text != peopleSharedFileName || files[0].Scope != "shared" || files[1].Text != peopleGroupFileName || files[1].Scope != "group" {
+		t.Fatalf("People attachment truth lines: %+v", files)
+	}
+	a := newFindCorpusApp(t, root)
+	publishFindIndex(t, a)
+	for _, q := range []struct{ query, key, kind, token string }{
+		{"people: " + peopleSharedFileToken, "people", "", peopleSharedFileToken},
+		{"type:file " + peopleSharedFileToken, "", "file", peopleSharedFileToken},
+		{"group: " + peopleGroupFileToken, "group", "", peopleGroupFileToken},
+		{"groups: " + peopleSharedFileToken, "group", "", peopleSharedFileToken},
+	} {
+		want := peopleOracle(items, q.key, q.kind, q.token)
+		if got := peopleAnswer(t, a, q.query); strings.Join(want, "\n") != strings.Join(got, "\n") {
+			t.Errorf("query %q:\n oracle %v\n handler %v", q.query, want, got)
+		}
+	}
+	dataDir := filepath.Join(root, "data")
+	textBytes, pngBytes := peopleFixtureFiles(t)
+	h := newTeamHandler(dataDir, fixedTeamClock(), nil)
+	for _, c := range []struct {
+		path, name string
+		data       []byte
+	}{
+		{"/api/team/subscriptions/" + peopleServer + "/" + peopleSharer + "/" + peopleChat + "/" + peopleGen +
+			fmt.Sprintf("/attachments/%d/%s", peopleSharedFileSeq, peopleSharedFileID), peopleSharedFileName, textBytes},
+		{"/api/team/subscriptions/" + peopleServer + "/" + peopleServer + "/" + peopleGroup + "/" + peopleGroupGen +
+			fmt.Sprintf("/attachments/%d/%s", peopleGroupFileSeq, peopleGroupFileID), peopleGroupFileName, pngBytes},
+	} {
+		rec := doTeam(h, http.MethodGet, peopleTestURL(t, dataDir, c.path), "")
+		if rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), c.data) {
+			t.Errorf("download %s: status %d, %d bytes (want %d bytes)", c.name, rec.Code, rec.Body.Len(), len(c.data))
+		}
+		if !strings.Contains(rec.Header().Get("Content-Disposition"), c.name) {
+			t.Errorf("download %s: disposition %q", c.name, rec.Header().Get("Content-Disposition"))
+		}
+	}
 }

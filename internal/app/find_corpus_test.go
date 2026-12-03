@@ -93,6 +93,8 @@ type findProfile struct {
 	toolBytes int64
 	deep48    int64
 	deepEnd   int64
+	// people adds the People copies and their attachments (G13c S7, G13e).
+	people bool
 }
 
 var findProfiles = map[string]findProfile{
@@ -100,9 +102,12 @@ var findProfiles = map[string]findProfile{
 		deepBytes: 8<<20 + 512<<10, assets: 2200, blobs: 750, notes: 14, bookmarks: 60},
 	// people: the acceptance corpus plus the People copies (G13c S7, corpus-v3)
 	"people": {name: "people", chats: 170, live: 45, legacy: 5, turns: 84,
-		deepBytes: 8<<20 + 512<<10, assets: 2200, blobs: 750, notes: 14, bookmarks: 60},
+		deepBytes: 8<<20 + 512<<10, assets: 2200, blobs: 750, notes: 14, bookmarks: 60, people: true},
 	"small": {name: "small", chats: 24, live: 8, legacy: 1, turns: 40,
 		deepBytes: 8<<20 + 256<<10, assets: 60, blobs: 6, notes: 6, bookmarks: 12},
+	// small-people: the small corpus plus the People copies, for the in-process tests (G13e).
+	"small-people": {name: "small-people", chats: 24, live: 8, legacy: 1, turns: 40,
+		deepBytes: 8<<20 + 256<<10, assets: 60, blobs: 6, notes: 6, bookmarks: 12, people: true},
 	"bulk": {name: "bulk", chats: 170, live: 45, legacy: 5, turns: 96,
 		deepBytes: 8<<20 + 512<<10, assets: 2300, blobs: 750, notes: 14, bookmarks: 60,
 		turnBytes: 420, toolBytes: 1<<20 + 64<<10, deep48: 48 << 20, deepEnd: 64<<20 + 512<<10},
@@ -710,7 +715,7 @@ func findCorpusGenerate(t *testing.T, root string, p findProfile) findCorpusStat
 	g.chats()
 	g.notes()
 	g.bookmarks()
-	if p.name == "people" {
+	if p.people {
 		g.people()
 	}
 
