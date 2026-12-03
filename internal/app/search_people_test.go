@@ -249,3 +249,46 @@ func TestPeopleRowsCarryTheListedCopyInstanceForTheirAttachments(t *testing.T) {
 	}
 }
 
+// G13c S6 coverage: each copy's instance is read once per answer, the roster is
+// read only for an authored row, a row that is not a People row is left alone,
+// and a seat the roster does not name has an empty name.
+func TestPeopleFieldsAreReadOncePerCopyAndNamesOnce(t *testing.T) {
+	original := readCopyInstance
+	t.Cleanup(func() { readCopyInstance = original })
+	other := strings.Repeat("5", 16)
+	var asked []team.CopyID
+	readCopyInstance = func(dataDir string, id team.CopyID) (string, error) {
+		asked = append(asked, id)
+		return strings.Repeat("e", 32), nil
+	}
+	dir := t.TempDir()
+	if err := team.SavePeople(dir, []team.Person{{Server: spServer, Seat: spAda, Name: "Ada"}}); err != nil {
+		t.Fatal(err)
+	}
+	ans := &findAnswerJSON{
+		Rows: []findRowJSON{
+			{Kind: "comment", People: &findPeopleJSON{Server: spServer, Owner: spSharer, Chat: spChat, Generation: spGen, Author: spAda}},
+			{Kind: "file", People: &findPeopleJSON{Server: spServer, Owner: spSharer, Chat: spChat, Generation: spGen}},
+			{Kind: "message"},
+		},
+		Sections: []findSectionJSON{{Rows: []findRowJSON{
+			{Kind: "comment", People: &findPeopleJSON{Server: spServer, Owner: spSharer, Chat: other, Generation: spGen, Author: "unknown-seat"}},
+		}}},
+	}
+	applyPeopleFields(ans, dir)
+	if len(asked) != 2 {
+		t.Fatalf("copy instances read %d times, want once per copy (2)", len(asked))
+	}
+	if got := ans.Rows[0].People; got.AuthorName != "Ada" || got.CopyInstance != strings.Repeat("e", 32) {
+		t.Fatalf("authored row People = %+v, want Ada and the copy's instance", got)
+	}
+	if got := ans.Rows[1].People; got.AuthorName != "" || got.CopyInstance != strings.Repeat("e", 32) {
+		t.Fatalf("unauthored row People = %+v, want no name and the copy's instance", got)
+	}
+	if got := ans.Sections[0].Rows[0].People; got.AuthorName != "" {
+		t.Fatalf("unknown seat named %q, want empty", got.AuthorName)
+	}
+	if ans.Rows[2].People != nil {
+		t.Fatal("a row that is not a People row gained People fields")
+	}
+}
