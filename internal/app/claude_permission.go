@@ -123,6 +123,8 @@ func (a claudePermAnswer) allows(req claudePermRequest) bool {
 // only turn boundary, which is the same guarantee the structured transports
 // have.
 type claudePermContext struct {
+	// ReadOnly restricts the answer to read and search tools (GN-6).
+	ReadOnly     bool
 	Armed        bool
 	LeaseID      string
 	SessionID    string

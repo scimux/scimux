@@ -62,6 +62,9 @@ const (
 // EnableIncarn means no trustworthy boundary is bound yet — eligibility fails
 // closed until arm rebinds a real PermissionBoundary (or enable saw one).
 type autoApproveState struct {
+	// ReadOnly restricts the lease to read and search tools (GN-6): a Genie
+	// without Auto-approve answers reads and leaves everything else to the bar.
+	ReadOnly     bool
 	Phase        autoApprovePhase
 	LeaseID      string
 	Count        int
@@ -241,6 +244,18 @@ func authoritativePermissionSnapshot(pm procManager, id string) (live, incarn st
 		incarn, maxSeq = "", 0
 	}
 	return
+}
+
+// leaseRefusesKind reports whether a lease must leave a request to the human
+// because of its tool kind. Stub for the red commit: it never refuses yet.
+func leaseRefusesKind(readOnly bool, kind string) bool {
+	return false
+}
+
+// enableAutoApproveLease primes or arms a read-only or full lease. Stub for the
+// red commit: the read-only flag is not applied yet.
+func (a *app) enableAutoApproveLease(id string, pm procManager, readOnly bool) autoApproveView {
+	return a.enableAutoApprove(id, pm)
 }
 
 // enableAutoApprove arms or primes a lease. It wins the per-node gate *before*
