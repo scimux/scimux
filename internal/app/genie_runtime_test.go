@@ -1,10 +1,32 @@
 package app
 
 import (
+	"errors"
 	"reflect"
 	"sync"
 	"testing"
 )
+
+type restartAwareGenieProc struct{ *genieCountingProc }
+
+func (p *restartAwareGenieProc) Launch(nodeID, agent, dir, model, effort string) (string, error) {
+	sid, err := p.genieCountingProc.Launch(nodeID, agent, dir, model, effort)
+	if err == nil {
+		p.setLive("quiet")
+	}
+	return sid, err
+}
+
+func (p *restartAwareGenieProc) Send(nodeID, text string) error {
+	if p.Live(nodeID) == "exited" {
+		return errNoSessionWorker
+	}
+	return p.genieCountingProc.Send(nodeID, text)
+}
+
+func (p *restartAwareGenieProc) Conflict(err error) bool {
+	return errors.Is(err, errNoSessionWorker)
+}
 
 // genieCountingProc counts launches and prompts the warm path must not send.
 // It embeds the shared stub for every other procManager method.
@@ -112,6 +134,61 @@ func TestGenieWarmStartLaunchesAndSendsNoPrompt(t *testing.T) {
 	if launches, _ := proc.counts(); launches != 1 {
 		t.Fatalf("second warm start launched again (%d launches); a live warm Genie is reused", launches)
 	}
+}
+
+func TestGenieWarmAndAskRecoverWhenBoundSessionWorkerExited(t *testing.T) {
+	t.Run("warm replaces dead bound node without prompting", func(t *testing.T) {
+		a := newTestApp(t, &fakeTmux{})
+		proc := &restartAwareGenieProc{genieCountingProc: &genieCountingProc{stubProc: &stubProc{}}}
+		a.testProc = proc
+		g, err := a.createGenie(genieInput{Name: "Ada", Harness: "codex"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		old, err := a.genieWarmStart(g)
+		if err != nil {
+			t.Fatal(err)
+		}
+		proc.setLive("exited")
+		rec := routeRequest(newTestHandler(t, a), "POST", "/api/genies/ada/warm", "", true)
+		if rec.Code != 204 {
+			t.Fatalf("warm after worker exit = %d %s, want 204", rec.Code, rec.Body)
+		}
+		updated, ok := a.genieNamed("ada")
+		if !ok || updated.NodeID == old.ID {
+			t.Fatalf("warm after worker exit kept node %q: %+v", old.ID, updated)
+		}
+		if launches, prompts := proc.counts(); launches != 2 || len(prompts) != 0 {
+			t.Fatalf("recovery launches=%d prompts=%q, want one fresh warm launch and no prompt", launches, prompts)
+		}
+	})
+
+	t.Run("ask replaces dead bound node then sends only the question", func(t *testing.T) {
+		a := newTestApp(t, &fakeTmux{})
+		proc := &restartAwareGenieProc{genieCountingProc: &genieCountingProc{stubProc: &stubProc{}}}
+		a.testProc = proc
+		g, err := a.createGenie(genieInput{Name: "Ben", Harness: "codex"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		old, err := a.genieWarmStart(g)
+		if err != nil {
+			t.Fatal(err)
+		}
+		proc.setLive("exited")
+		h := newTestHandler(t, a)
+		rec := routeRequest(h, "POST", "/api/genies/ben/ask", `{"text":"count files"}`, true)
+		if rec.Code != 200 {
+			t.Fatalf("ask after worker exit = %d %s, want 200", rec.Code, rec.Body)
+		}
+		updated, ok := a.genieNamed("ben")
+		if !ok || updated.NodeID == old.ID {
+			t.Fatalf("ask after worker exit kept node %q: %+v", old.ID, updated)
+		}
+		if launches, prompts := proc.counts(); launches != 2 || !reflect.DeepEqual(prompts, []string{"count files"}) {
+			t.Fatalf("recovery launches=%d prompts=%q, want fresh launch then exactly the entered question", launches, prompts)
+		}
+	})
 }
 
 func TestGenieWarmSetKeepsTheTwoMostRecentlyUsed(t *testing.T) {
