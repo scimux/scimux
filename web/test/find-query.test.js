@@ -14,7 +14,7 @@ import { dirname, join } from "node:path";
 import {
   CODES, MAX_INPUT, MAX_TOKENS, MAX_TERMS, MAX_RELATIVE, MAX_SUGGESTIONS,
   classifyTime, lexFind, buildToken, chooserCommit,
-  chooserRequest, chooserOptions, intervalLabel,
+  chooserRequest, chooserOptions, intervalLabel, keyCompletion,
 } from "../js/find-query.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -46,6 +46,7 @@ for (const c of cases) {
     assert.deepEqual(got.kinds, want.kinds);
     assert.deepEqual(got.formats, want.formats);
     assert.deepEqual(got.scope, want.scope);
+    assert.equal(got.people ?? "", want.people ?? "", "the People scope key");
   });
 }
 
@@ -301,8 +302,8 @@ test("type and kind offer the kinds, their plurals and the file subsets", () => 
 
 test("the suggestion count is bounded by the caller's max and the hard cap", () => {
   assert.equal(chooserOptions("type", { max: 3 }).length, 3);
-  assert.equal(chooserOptions("type").length, 9, "the full set fits the default bound");
-  assert.equal(chooserOptions("type", { max: 100 }).length, 9);
+  assert.equal(chooserOptions("type").length, 10, "the full set fits the default bound");
+  assert.equal(chooserOptions("type", { max: 100 }).length, 10);
   const many = Array.from({ length: 12 }, (_, i) => ({ title: `chat ${i}` }));
   assert.equal(chooserOptions("in", { chats: many, max: 100 }).length, MAX_SUGGESTIONS, "capped at the hard bound");
 });
@@ -535,4 +536,18 @@ test("G10F4 U-11: newCommand reads the new: key at the start of the field, case-
 test("G10F4 U-11: ne completes to new:; a bare n stays notes:", () => {
   assert.deepEqual(fq.keyCompletion("ne"), { key: "new:", ghost: "w:" });
   assert.deepEqual(fq.keyCompletion("n"), { key: "notes:", ghost: "otes:" });
+});
+
+/* G13c S6 (U-15, U-10): the People scope keys and the comment kind. */
+test("U-15: p completes to people: and r to rooms: from the first letter, as the fixed table says", () => {
+  assert.deepEqual(keyCompletion("p"), { key: "people:", ghost: "eople:" });
+  assert.deepEqual(keyCompletion("ro"), { key: "rooms:", ghost: "oms:" });
+  assert.equal(keyCompletion("r").key, "rooms:");
+});
+
+test("U-15: the chooser bound is 12, and the ten type: choices (comment among them) all fit it", () => {
+  assert.equal(MAX_SUGGESTIONS, 12);
+  const values = chooserOptions("type", { max: 100 }).map((o) => o.value);
+  assert.equal(values.length, 10);
+  assert.ok(values.includes("comment"), "comment is a kind value of type:");
 });

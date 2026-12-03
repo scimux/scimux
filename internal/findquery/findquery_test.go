@@ -39,6 +39,7 @@ type fixtureCase struct {
 			Status string `json:"status"`
 		} `json:"tokens"`
 		Corrections []string `json:"corrections"`
+		People      string   `json:"people"`
 	} `json:"expect"`
 }
 
@@ -155,6 +156,9 @@ func TestSharedFixture(t *testing.T) {
 			}
 			boundFixture(t, q.From, want.From, "From")
 			boundFixture(t, q.Until, want.Until, "Until")
+			if q.People != want.People {
+				t.Errorf("People = %q, want %q", q.People, want.People)
+			}
 			if q.Terms != want.Terms {
 				t.Errorf("Terms = %q, want %q", q.Terms, want.Terms)
 			}

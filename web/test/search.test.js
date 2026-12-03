@@ -1998,9 +1998,9 @@ test("G7-10: a chat preview shows its created time and its last activity", () =>
   assert.doesNotMatch(html, /2026-11-25T01:01:00Z/, "the activity is shown local, not raw");
 });
 
-test("G7-8: the type: chooser offers all nine choices, and its box is not clipped to seven rows", () => {
+test("G7-8: the type: chooser offers all ten choices, and its box is not clipped to seven rows", () => {
   const values = fq.chooserOptions("type", {});
-  assert.equal(values.length, 9);
+  assert.equal(values.length, 10);
   assert.deepEqual(values.map((v) => v.value).slice(-2), ["md", "csv"]);
   const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../css/layout.css"), "utf8");
   const rule = css.match(/\.findchooser \{[^}]*\}/);
