@@ -1308,6 +1308,48 @@ The response is the full stored document. Invalid JSON or incompatible field
 types are `400`, an oversized body is `413`, and a save failure is `500`.
 There is no ETag/revision precondition; writes are serialized, unrelated
 fields survive concurrent updates, and the last write to a field wins.
+A `genies` key in the `PUT` body is refused with `400` before anything is
+saved: Genies have their own endpoints below.
+
+### `GET /api/genies` / `POST /api/genies` / `PUT /api/genies/{id}` / `DELETE /api/genies/{id}`
+
+Named Genies: one word, one harness, a model, an effort, Auto-approve, and at
+most one default for `ask:`. The list is server-owned in `~/.scimux/genies.json`
+(written atomically, owner-only) and never in browser storage. Every Genie has
+a private scratch folder at `~/.scimux/genies/<id>/scratch`, created when the
+record is saved. Deleting a Genie removes the record and keeps its folder.
+
+```json
+{"genies": [
+  {"id": "genie-0f3a9c21d4b7e610", "name": "Ada", "harness": "claude",
+   "model": "haiku", "effort": "low", "auto_approve": false, "default": true,
+   "scratch_dir": "/home/ada/.scimux/genies/genie-0f3a9c21d4b7e610/scratch",
+   "node_id": ""}
+]}
+```
+
+`POST` takes `{"name","harness","model","effort","auto_approve","default"}`
+and answers `201` with the record. `PUT /api/genies/{id}` takes the same body
+and answers `200` with the record; its `id` and scratch folder never change.
+`DELETE` answers `204`. `node_id` is empty until the runtime binds the warm
+session.
+
+Rules, in this order, each refused with `400` and one reason in
+`{"reason": ..., "field": ...}`:
+
+| reason | rule |
+| --- | --- |
+| `reserved` | the name is a Find key or a planned key (`ask`, `web`, `re`, `word`, `or`, `new`), in any case |
+| `too_short` | fewer than 2 characters |
+| `not_one_word` | not ASCII letters and digits, or starting with a digit |
+| `too_long` | more than 16 characters; for `model` or `effort`, more than 64 bytes |
+| `duplicate` | another Genie has the same name, ignoring case (editing keeps its own name) |
+| `unknown_harness` | not one of the agent harnesses; `muse` is excluded for now |
+
+`model` and `effort` are the harness's own identifiers and may be empty, which
+means the harness default. A `default` of `true` clears the default on every
+other Genie. An unknown `id` is `404`; a body that is not a JSON object is `400`.
+A `genies.json` that cannot be read is `500` and is never overwritten.
 
 ## Notes
 
