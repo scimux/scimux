@@ -175,9 +175,9 @@ func TestGenieUpdateRefusesAndMissingIDs(t *testing.T) {
 	}
 }
 
-// Delete removes the record. The scratch folder stays on disk: nothing private
-// the user may have left there is destroyed by removing a configuration.
-func TestGenieDeleteRemovesTheRecordAndKeepsTheFolder(t *testing.T) {
+// Delete removes the record and the Genie's scratch folder, which scimux owns
+// (DECISIONS GN-15). The session log is not touched here.
+func TestGenieDeleteRemovesTheRecordAndTheFolder(t *testing.T) {
 	a := genieApp(t)
 	ada := mustCreate(t, a, genieInput{Name: "Ada", Harness: "claude"})
 	ben := mustCreate(t, a, genieInput{Name: "Ben", Harness: "codex"})
@@ -188,8 +188,8 @@ func TestGenieDeleteRemovesTheRecordAndKeepsTheFolder(t *testing.T) {
 	if err != nil || len(list) != 1 || list[0].ID != ben.ID {
 		t.Fatalf("after delete listGenies() = %+v, %v; want only Ben", list, err)
 	}
-	if _, err := os.Stat(ada.ScratchDir); err != nil {
-		t.Fatalf("delete removed Ada's scratch folder: %v", err)
+	if _, err := os.Stat(ada.ScratchDir); !os.IsNotExist(err) {
+		t.Fatalf("delete left Ada's scratch folder (stat err %v); GN-15 removes it", err)
 	}
 	if err := a.deleteGenie(ada.ID); !errors.Is(err, errGenieNotFound) {
 		t.Fatalf("second delete = %v, want errGenieNotFound", err)
