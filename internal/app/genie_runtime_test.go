@@ -153,7 +153,7 @@ func TestGenieSessionExitedUsesTheAvailableOwner(t *testing.T) {
 	a.testProc = nil
 	// An in-process Claude tmux node has no procManager. Its tmux session is
 	// still the owner, so a warm Genie must not replace it while it is alive.
-	tmuxNode := &Node{ID: "tmux-node", Agent: "claude", Transport: "tmux", SessionID: "cl1"}
+	tmuxNode := &Node{ID: "cl1", Agent: "claude", Transport: "tmux", SessionID: "genie-sid"}
 	aliveApp := newTestApp(t, &fakeTmux{alive: map[string]bool{"cl1": true}})
 	if aliveApp.genieSessionExited(tmuxNode) {
 		t.Fatal("an in-process Claude tmux session that is alive must be reused")

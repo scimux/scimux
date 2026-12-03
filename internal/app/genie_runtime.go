@@ -63,6 +63,15 @@ func (a *app) genieSessionExited(n *Node) bool {
 		if a.workers != nil {
 			return a.workers.Live(n.ID) == "exited"
 		}
+		if n.transport() == "tmux" {
+			if n.ID != "" && a.server != nil {
+				return !a.server.Session(n.ID).Alive()
+			}
+			a.mu.Lock()
+			exited := a.live[n.ID] == "exited"
+			a.mu.Unlock()
+			return exited
+		}
 		return true
 	}
 	return pm.Live(n.ID) == "exited"
