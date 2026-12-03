@@ -18,6 +18,9 @@ import (
 // genieFile is the on-disk document.
 type genieFile struct {
 	Genies []genie `json:"genies"`
+	// Retired lists the warm node ids of deleted Genies. Their logs stay
+	// searchable, but Activities keeps them hidden (GN-3, GN-15).
+	Retired []string `json:"retired_nodes,omitempty"`
 }
 
 // listGenies returns every saved Genie. A missing file is an empty list and is
@@ -90,14 +93,19 @@ func (a *app) updateGenie(id string, in genieInput) (genie, error) {
 // them; the muxer and Find still know them (GN-3).
 func (a *app) genieNodeIDs() map[string]bool {
 	ids := map[string]bool{}
-	list, err := a.listGenies()
+	a.genieMu.Lock()
+	f, err := a.readGenieFile()
+	a.genieMu.Unlock()
 	if err != nil {
 		return ids
 	}
-	for _, g := range list {
+	for _, g := range f.Genies {
 		if g.NodeID != "" {
 			ids[g.NodeID] = true
 		}
+	}
+	for _, node := range f.Retired {
+		ids[node] = true
 	}
 	return ids
 }
@@ -119,20 +127,28 @@ func (a *app) setGenieNodeID(id, nodeID string) error {
 	return a.writeGenies(next)
 }
 
-// deleteGenie removes the record. The scratch folder stays on disk.
+// deleteGenie removes the record and the Genie's scratch folder, which scimux
+// owns (GN-15). Its warm node id is retired, so Activities keeps hiding it.
+// The session log is not touched.
 func (a *app) deleteGenie(id string) error {
 	a.genieMu.Lock()
 	defer a.genieMu.Unlock()
-	list, err := a.readGenies()
+	f, err := a.readGenieFile()
 	if err != nil {
 		return err
 	}
-	at := indexGenie(list, id)
+	at := indexGenie(f.Genies, id)
 	if at < 0 {
 		return errGenieNotFound
 	}
-	next := append(append([]genie(nil), list[:at]...), list[at+1:]...)
-	return a.writeGenies(next)
+	if node := f.Genies[at].NodeID; node != "" {
+		f.Retired = append(f.Retired, node)
+	}
+	f.Genies = append(append([]genie(nil), f.Genies[:at]...), f.Genies[at+1:]...)
+	if err := a.writeGenieFile(f); err != nil {
+		return err
+	}
+	return os.RemoveAll(filepath.Join(a.genieDir, id))
 }
 
 // applyGenieInput checks in against the rules and, when it passes, copies the
@@ -180,21 +196,27 @@ func indexGenie(list []genie, id string) int {
 // readGenies parses genies.json. A missing file is empty; anything that cannot
 // be read as a list is errGeniesDamaged, and it is left as it is on disk.
 func (a *app) readGenies() ([]genie, error) {
+	f, err := a.readGenieFile()
+	return f.Genies, err
+}
+
+// readGenieFile parses the whole document, retired ids included.
+func (a *app) readGenieFile() (genieFile, error) {
+	var f genieFile
 	b, err := os.ReadFile(a.geniesPath)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
+		return f, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", errGeniesDamaged, err)
+		return f, fmt.Errorf("%w: %v", errGeniesDamaged, err)
 	}
 	if len(b) > genieFileMax {
-		return nil, errGeniesDamaged
+		return f, errGeniesDamaged
 	}
-	var f genieFile
 	if err := json.Unmarshal(b, &f); err != nil {
-		return nil, errGeniesDamaged
+		return genieFile{}, errGeniesDamaged
 	}
-	return f.Genies, nil
+	return f, nil
 }
 
 // marshalGenies encodes the list. A plain struct cannot fail to marshal; the seam
@@ -203,7 +225,17 @@ var marshalGenies = json.MarshalIndent
 
 // writeGenies publishes the whole list through the owner-only atomic writer.
 func (a *app) writeGenies(list []genie) error {
-	b, err := marshalGenies(genieFile{Genies: list}, "", "  ")
+	f, err := a.readGenieFile()
+	if err != nil {
+		return err
+	}
+	f.Genies = list
+	return a.writeGenieFile(f)
+}
+
+// writeGenieFile publishes the whole document through the owner-only writer.
+func (a *app) writeGenieFile(f genieFile) error {
+	b, err := marshalGenies(f, "", "  ")
 	if err != nil {
 		return err
 	}

@@ -45,13 +45,22 @@ func (a *app) forgetGenieWarm(id string) {
 // genieEvict stops a Genie's warm session and unbinds its node, so the next
 // question starts a new warm session on demand. The node's log stays.
 func (a *app) genieEvict(id string) {
+	if a.stopGenieSession(id) {
+		_ = a.setGenieNodeID(id, "")
+	}
+}
+
+// stopGenieSession stops a Genie's warm session and drops it from the warm set.
+// The record keeps its node id; it reports whether there was a node to stop.
+func (a *app) stopGenieSession(id string) bool {
+	a.forgetGenieWarm(id)
 	list, err := a.listGenies()
 	if err != nil {
-		return
+		return false
 	}
 	at := indexGenie(list, id)
 	if at < 0 || list[at].NodeID == "" {
-		return
+		return false
 	}
 	a.mu.Lock()
 	n := a.byID[list[at].NodeID]
@@ -61,7 +70,7 @@ func (a *app) genieEvict(id string) {
 			_ = pm.Kill(n.ID)
 		}
 	}
-	_ = a.setGenieNodeID(id, "")
+	return true
 }
 
 // genieNode returns the Genie's bound node while the muxer still knows it.

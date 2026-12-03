@@ -1350,6 +1350,8 @@ Rules, in this order, each refused with `400` and one reason in
 means the harness default. A `default` of `true` clears the default on every
 other Genie. An unknown `id` is `404`; a body that is not a JSON object is `400`.
 A `genies.json` that cannot be read is `500` and is never overwritten.
+`DELETE` stops the Genie's warm session, removes its record and its scratch
+folder, and keeps its session log (searchable in Find, hidden from Activities).
 
 ### `POST /api/genies/{name}/ask`
 

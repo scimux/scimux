@@ -51,7 +51,9 @@ func (a *app) handleGenieUpdate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *app) handleGenieDelete(w http.ResponseWriter, r *http.Request) {
-	if err := a.deleteGenie(r.PathValue("id")); err != nil {
+	id := r.PathValue("id")
+	a.stopGenieSession(id)
+	if err := a.deleteGenie(id); err != nil {
 		genieStoreError(w, err)
 		return
 	}

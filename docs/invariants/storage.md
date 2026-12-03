@@ -49,8 +49,10 @@ Claude lifecycle changes also require `docs/invariants/claude-hooks.md`.
   scratch folder, and the node id a warm session binds). Only the Genie store
   reads and writes it, under one lock and through the owner-only atomic writer. A damaged or
   oversized file is never overwritten. Each Genie's private folder is
-  `~/.scimux/genies/<id>/scratch`; deleting a Genie removes its record and keeps
-  the folder. No Genie name, answer or context text is stored in browser
+  `~/.scimux/genies/<id>/scratch`; deleting a Genie stops its session, removes
+  its record and its scratch folder (scimux-owned), and keeps its session log.
+  The deleted Genie's node id is kept in `retired_nodes` so Activities still
+  hides that log while Find can index it. No Genie name, answer or context text is stored in browser
   storage, and the generic settings write refuses a `genies` key.
 - **Installation identity is a public label.** The data directory holds
   `installation.json`, written once when the muxer first owns that directory.
