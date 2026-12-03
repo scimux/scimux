@@ -4765,3 +4765,30 @@ test("Enter sends exactly the field text to the selected Genie and locks while b
   assert.deepEqual(JSON.parse(asks[0][1].body), { text: "count files" });
   assert.equal(h.roots.searchinput.disabled, true);
 });
+
+test("Escape stops an active Genie before closing the bar, then resets it", async () => {
+  const calls = [];
+  let asked = false;
+  let stopSawOpen = false;
+  const h = createFeature({ extraDeps: { api: async (path, opts = {}) => {
+    calls.push([path, opts]);
+    if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+    if (path.endsWith("/ask")) { asked = true; return {}; }
+    if (path.endsWith("/answers?after=0&steps=1")) return { answers: [], steps: 0, busy: asked, next: 0 };
+    if (path.endsWith("/stop")) stopSawOpen = !h.roots.searchoverlay.hidden;
+    return {};
+  } } });
+  h.feature.bind();
+  h.feature.open();
+  await settle();
+  await inputSearch(h, "Ada: count files");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  await settle();
+  assert.equal(h.roots.searchinput.disabled, true);
+  h.roots.searchoverlay.dispatch("keydown", { key: "Escape", preventDefault(){}, stopPropagation(){} });
+  await settle();
+  assert.equal(stopSawOpen, true, "the overlay stays open until stop is sent");
+  assert.equal(h.roots.searchoverlay.hidden, true);
+  assert.equal(calls.filter(([path]) => path.endsWith("/stop")).length, 1);
+  assert.equal(calls.filter(([path]) => path.endsWith("/reset")).length, 1);
+});
