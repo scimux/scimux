@@ -6,6 +6,7 @@
 package app
 
 import (
+	"errors"
 	"strings"
 
 	"github.com/scimux/scimux/internal/findquery"
@@ -108,3 +109,38 @@ func genieFieldReason(value string) string {
 	}
 	return ""
 }
+
+// genieInput is what a create or update request carries. ID and the scratch
+// folder are the server's, never the request's.
+type genieInput struct {
+	Name        string `json:"name"`
+	Harness     string `json:"harness"`
+	Model       string `json:"model"`
+	Effort      string `json:"effort"`
+	AutoApprove bool   `json:"auto_approve"`
+	Default     bool   `json:"default"`
+}
+
+// genieRefusal is a rejected input: one reason code and the field it names.
+type genieRefusal struct {
+	Reason string `json:"reason"`
+	Field  string `json:"field,omitempty"`
+}
+
+func (r genieRefusal) Error() string { return "genie refused: " + r.Reason }
+
+var (
+	errGenieNotFound = errors.New("genie not found")
+	// errGeniesDamaged is returned for a genies.json that cannot be read. Such a
+	// file is never overwritten, so a write cannot silently lose the Genies.
+	errGeniesDamaged = errors.New("genies.json is damaged and is not overwritten")
+)
+
+// genieFileMax bounds genies.json; a larger file is damaged, not parsed.
+const genieFileMax = 1 << 18
+
+// Red stubs: the store is not implemented yet.
+func (a *app) listGenies() ([]genie, error)                        { return nil, nil }
+func (a *app) createGenie(in genieInput) (genie, error)            { return genie{}, nil }
+func (a *app) updateGenie(id string, in genieInput) (genie, error) { return genie{}, nil }
+func (a *app) deleteGenie(id string) error                         { return nil }

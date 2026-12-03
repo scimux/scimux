@@ -587,7 +587,13 @@ type app struct {
 	// distinct from the opaque per-browser blob at uiPath. Workers read this
 	// path too so external-attachment policy changes take effect without a chat
 	// restart. Empty disables settings, which reads as every default.
-	settingsPath    string
+	settingsPath string
+	// geniesPath is the server-owned Genie list (genies.json, DECISIONS GN-3).
+	// genieDir holds one private folder per Genie. genieMu serializes the
+	// read-modify-write of the list.
+	geniesPath      string
+	genieDir        string
+	genieMu         sync.Mutex
 	storageMu       sync.Mutex
 	storageSnapshot storagebudget.Status
 	storageAt       time.Time
