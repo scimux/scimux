@@ -147,7 +147,12 @@ never write into an existing corpus (they open a scratch copy).
   writes `<dir>/data`, `<dir>/home`, `<dir>/truth.jsonl` and
   `<dir>/corpus-stats.txt`.
 - `SCIMUX_FIND_CORPUS_SIZE` selects the generated profile: `acceptance` (the
-  default), `bulk` (the large profile used for timing and build cost) or `small`.
+  default), `bulk` (the large profile used for timing and build cost), `people`
+  (the acceptance corpus plus synthetic People copies: a shared chat with its
+  comments and an edit, and a room) or `small`.
+- `SCIMUX_FIND_PEOPLE_CORPUS=<dir>` names a `people` corpus for the People parity
+  test, which reads it through a scratch copy and compares the handler with an
+  independent oracle over its People truth lines.
 - `SCIMUX_FIND_INDEX_CORPUS=<dir>` names an existing corpus for the index parity
   and speed checkpoint; `SCIMUX_FIND_BUILD_CORPUS=<dir>` names one for the
   projection build-cost measurement, which only reads it.
