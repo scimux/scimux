@@ -253,6 +253,14 @@ func TestShareSheetSlotsAndConstruction(t *testing.T) {
 	if strings.Contains(html, `id="sharebtn"`) {
 		t.Error("the header has no share button: share lives on the activity card")
 	}
+	if strings.Contains(html, `id="guestremove"`) {
+		t.Error("the header has no leave button: leave lives on the activity card")
+	}
+	info := strings.Index(html, `id="infobtn"`)
+	rename := strings.Index(html, `id="roomrename"`)
+	if info < 0 || rename < info {
+		t.Error("the rename group button must follow the details button in the chat header")
+	}
 	toprow := strings.Index(html, `class="toprow"`)
 	status := strings.Index(html, `id="sharestatus"`)
 	mission := strings.Index(html, `id="chatmission"`)
@@ -303,5 +311,86 @@ func TestSharedChatUsesUnifiedPanel(t *testing.T) {
 	}
 	if !strings.Contains(app, "randomBytes: n => crypto.getRandomValues(new Uint8Array(n))") {
 		t.Error("web/js/app.js does not wire guest random bytes")
+	}
+}
+
+// TestRoomSheetMarkup pins the room sheet's order and labels (G6b, review-G6 B4):
+// Cancel leads as the secondary button, the primary button trails, and the field
+// has a visible label.
+func TestRoomSheetMarkup(t *testing.T) {
+	html := readWebFile(t, "web/index.html")
+	start := strings.Index(html, `id="roomsheet"`)
+	end := strings.Index(html, `id="sharesheet"`)
+	if start < 0 || end < start {
+		t.Fatal("the room sheet is missing from the page")
+	}
+	sheet := html[start:end]
+	cancel := strings.Index(sheet, `id="roomsheetcancel"`)
+	primary := strings.Index(sheet, `id="roomsheetprimary"`)
+	if cancel < 0 || primary < cancel {
+		t.Error("Cancel must lead, and the primary button must trail it")
+	}
+	if !strings.Contains(sheet, `class="cta secondary" id="roomsheetcancel"`) {
+		t.Error("Cancel must be the secondary button")
+	}
+	if !strings.Contains(sheet, `class="cta" id="roomsheetprimary"`) {
+		t.Error("the primary button must keep the cta class")
+	}
+	if !strings.Contains(sheet, `<label for="roomsheettitle">Group name</label>`) {
+		t.Error("the field needs a visible label")
+	}
+	if strings.Contains(sheet, `class="sr-only" for="roomsheettitle"`) {
+		t.Error("the field label must not be hidden")
+	}
+	if !strings.Contains(sheet, `placeholder="`) {
+		t.Error("the field needs a placeholder")
+	}
+}
+
+// cssRule returns the declarations of the first rule whose selector starts with
+// head (for example "#cardlist .hub-new {"), or fails the test.
+func cssRule(t *testing.T, css, head string) string {
+	t.Helper()
+	start := strings.Index(css, head)
+	if start < 0 {
+		t.Fatalf("the stylesheet has no rule %q", head)
+	}
+	body := css[start+len(head):]
+	end := strings.Index(body, "}")
+	if end < 0 {
+		t.Fatalf("the rule %q is not closed", head)
+	}
+	return body[:end]
+}
+
+// The server header's (+) is the Activities (+) look at 44 px: it takes the
+// .plus fill and hairline border and only restates its size and round shape.
+func TestHubNewUsesTheActivitiesPlusLook(t *testing.T) {
+	layout := readWebFile(t, "web/css/layout.css")
+	cards := readWebFile(t, "web/css/cards.css")
+	plus := cssRule(t, layout, ".plus {")
+	if !strings.Contains(plus, "background: var(--surface)") || !strings.Contains(plus, "border: 1px solid var(--hairline)") {
+		t.Errorf(".plus no longer has the surface fill and hairline border the server (+) takes: %q", plus)
+	}
+	hubNew := cssRule(t, cards, "#cardlist .hub-new {")
+	for _, decl := range []string{"background:", "border:", "color:"} {
+		if strings.Contains(hubNew, decl) {
+			t.Errorf("#cardlist .hub-new restates %q; it must take the look of .plus", decl)
+		}
+	}
+	for _, decl := range []string{"width: 44px", "height: 44px", "border-radius: 22px"} {
+		if !strings.Contains(hubNew, decl) {
+			t.Errorf("#cardlist .hub-new must keep %q (44×44, round)", decl)
+		}
+	}
+}
+
+// The room rename button is a 44 px header target (plan §9 row 19; G8 rooms
+// scenario). Share and leave moved to the activity card with #68.
+func TestRoomRenameIsA44PxHeaderButton(t *testing.T) {
+	chat := readWebFile(t, "web/css/chat.css")
+	rule := cssRule(t, chat, "#roomrename.headtoggle {")
+	if !strings.Contains(rule, "width: 44px") || !strings.Contains(rule, "height: 44px") {
+		t.Errorf("#roomrename must be a 44×44 header target: %q", rule)
 	}
 }

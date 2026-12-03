@@ -384,8 +384,9 @@ Use `SCIMUX_E2E_SCENARIO` for a bounded run. Set it to `people-stage-competition
 `conversation-trace`, `native-start-failure`, `recipient-boundary`,
 `received-offline`, `permission-lifecycle`, `recipient-leave`, `leave-stale`,
 `leave-empty`, `held-evidence`, `dropped-send`, `reshare-stale`, `ai-source`,
-`viewport-keyboard`, `media-contrast`, `unshared`, `held-chat-loading`, and `lanes`.
+`viewport-keyboard`, `media-contrast`, `unshared`, `held-chat-loading`, `message-edits`, and `lanes`.
 `lanes` shares one lane that holds two chats, one of them archived, from owner-a to the recipient. Desktop and phone each show one sub-group in the lane color containing only the unarchived chat. The owner then starts a chat in that lane and renames the lane, and the recipient sees the new chat and the new name. The recipient leaves the lane. The owner's membership file is rechecked a minute later, so this scenario reads the relay index and requires that index to drop the recipient.
+`rooms` runs the server rooms journey on desktop and phone with the scimux-team relay built with rooms, using two synthetic seats (owner-a and owner-b; the recipient and observer join the server but take no part). It folds and unfolds the server section, creates a group from the (+) sheet (an invalid title, a duplicate in another case, then a valid one), has the second seat join it from the unjoined entry, checks the unread dot after a post and that opening clears it, renames the group from the header, opens the direct chat and the self-chat, checks that general and direct chats show no rename button and that their cards have no Leave, cancels and then accepts a leave from the group's card, and finally has the last member leave, checking the deletion text and that the group is gone for the other seat. Its assertions are named `rooms-*`. It does not run in the default suite (the default run stops at `refusalTrace` on main). Run it alone with `SCIMUX_E2E_SCENARIO=rooms` and the same prerequisites as above, with `SCIMUX_TEAM_E2E_BINARY` set to a team build that has rooms. It uses no legacy seat, so the "needs to update" hint is not exercised by this scenario.
 The selections `stage1-scanner`, `stage1-unread`, and
 `stage1-owner-files` exercise active and stale chat selection, unread
 authorship and per-card indicators, and the owner's attachment composer.
@@ -397,7 +398,7 @@ across the shared comment page boundary with duplicate text. These scenarios
 also run as part of the complete default suite. The bounded
 `recreated-chat-isolation`, `bubble-selection`, and `draft-recovery` scenarios
 exercise reused local identities, pointer selection, and adoption of an
-older saved draft with no review panel, on desktop and phone. `header-focus` checks Mine and sharer
+older saved draft with no review panel, on desktop and phone. `message-edits` checks People message edits on desktop and phone: the author's prefilled editor with a held save, the plain "edited" label in the peer, reader and owner views, the author-only control, Escape and Cancel discards, blank and unchanged drafts that keep Save disabled, and that an edit alone does not mark the owner's card unread. It also runs in the complete default suite. `header-focus` checks Mine and sharer
 disclosure focus during unread updates. `description-save-isolation`,
 `description-recreated-choice`, and `description-choice-order` exercise held
 save responses, reused destination IDs and competing held destination choices.

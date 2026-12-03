@@ -165,12 +165,39 @@ func (a *app) captureTeamReferenceMedia(w http.ResponseWriter, source *reference
 		inputs = append(inputs, item)
 	}
 	text, _ := entry["text"].(string)
+	text, err = currentPeopleText(h.dataDir, id, records[0], text)
+	if err != nil {
+		http.Error(w, "source unavailable", http.StatusNotFound)
+		return
+	}
 	media, err := a.referenceMedia.Capture(referencemedia.Source{Team: source}, text, inputs)
 	if err != nil {
 		referenceMediaError(w, err)
 		return
 	}
 	writeJSON(w, map[string]any{"text": text, "media": media})
+}
+
+// currentPeopleText returns the text a People comment shows now: the latest
+// valid edit in the retained copy, or the original text when none exists.
+// Pages of the copy are replayed one at a time with the target, so memory is
+// bounded by one page rather than the whole log.
+func currentPeopleText(dataDir string, id team.CopyID, target team.MirrorRecord, original string) (string, error) {
+	current := original
+	after := target.Seq
+	for {
+		page, _, err := readReactionCopy(dataDir, id, team.CommentsLog, after, 256, 4<<20)
+		if err != nil {
+			return "", err
+		}
+		if len(page) == 0 {
+			return current, nil
+		}
+		if edit, ok := team.ReplayEdits(append([]team.MirrorRecord{target}, page...))[target.Seq]; ok {
+			current = edit.Text
+		}
+		after = page[len(page)-1].Seq
+	}
 }
 
 func (a *app) referenceCaptureItems(logPath, nodeID, text string) ([]referencemedia.CaptureItem, error) {

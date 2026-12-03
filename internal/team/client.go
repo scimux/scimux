@@ -20,6 +20,7 @@ type Server struct {
 	ID             string
 	Name           string
 	BlobGeneration bool
+	Rooms          bool
 }
 
 // Sentinel errors from Hello, Register, Check and Leave. None of them quote
@@ -78,7 +79,11 @@ func (c *Client) Hello(ctx context.Context, baseURL string) (Server, error) {
 	if out.Protocol != 1 || !validServer(out.Server) {
 		return Server{}, ErrProtocol
 	}
-	return Server{ID: out.Server.ID, Name: out.Server.Name, BlobGeneration: headers.Get("Scimux-Blob-Generation") == "1"}, nil
+	return Server{
+		ID: out.Server.ID, Name: out.Server.Name,
+		BlobGeneration: headers.Get("Scimux-Blob-Generation") == "1",
+		Rooms:          headers.Get("Scimux-Rooms") == "1",
+	}, nil
 }
 
 // Register is POST /v1/register.

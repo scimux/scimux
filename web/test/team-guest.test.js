@@ -9,7 +9,10 @@ import { createBubbleActionController } from '../js/menu.js';
 import { createPeopleFileStore, createIndexedDBPeopleDriver } from "../js/people-file-store.js";
 import { createGuestFeature, guestGroups, guestKey, guestStateText, guestErrorText, guestEntryHTML, guestMessageHTML, guestHexKey } from "../js/team-guest.js";
 import { createCardsFeature } from "../js/cards.js";
+import { createComposerFeature } from "../js/composer.js";
+import { refusalWatchingFetch } from "../js/team-guest.js";
 import { harnessTermsHTML } from "../js/harness.js";
+import { editorHTML, editedLabelHTML } from "../js/message-edits.js";
 
 const base = { server: "s", server_name: "Server", owner: "o", owner_name: "Owner", chat: "c", generation: "g", title: "Chat", access: "read", state: "live", mirror_last: 1, seen_mirror: 0, comments_last: 0, seen_comments: 0, unread: false, first_seen: "1" };
 const list = (subscriptions = [], servers = [], truncated = false) => ({ subscriptions: subscriptions.map(view => ({ ...view })), servers, truncated });
@@ -421,17 +424,23 @@ test("items sort live first, then case-insensitive title and first seen", () => 
 
 // Exercises the same native roots wired by app.js, with selection routed through
 // the panel callback just as an Activities card routes it in the application.
+// A class list for the fake elements (D5 reads and sets chathead classes).
+function classListOf() {
+  const names = new Set();
+  return { add(n) { names.add(n); }, remove(n) { names.delete(n); }, contains(n) { return names.has(n); },
+    toggle(n, on) { const value = on === undefined ? !names.has(n) : Boolean(on); if (value) names.add(n); else names.delete(n); return value; } };
+}
 function nativeViewFixture(api, commentsApi = async () => ({ entries: [], names: {}, next: 0, more: false }), randomBytes = n => new Uint8Array(n), extra = {}) {
   let time = 0, invalidations = 0, selected = "";
   const elements = new Map();
   const docListeners = new Map();
   const doc = { activeElement: null, querySelector: selector => elements.get(selector) || null,
-    addEventListener(type,listener) { docListeners.set(type,listener); }, removeEventListener(type) { docListeners.delete(type); } };
-  const ids = ["cardlist", "cardtabs", "chattitle", "chatmission", "gueststate", "msgs", "guestmore", "guestnote"];
+    addEventListener(type,listener) { docListeners.set(type,[...(docListeners.get(type)||[]),listener]); }, removeEventListener(type,listener) { docListeners.set(type,(docListeners.get(type)||[]).filter(fn=>fn!==listener)); } };
+  const ids = ["cardlist", "cardtabs", "chattitle", "chatmission", "gueststate", "msgs", "guestmore", "guestnote", "roomrename", "roomsheet", "roomsheet_title", "roomsheettitle", "roomsheetnote", "roomsheetprimary", "roomsheetcancel", "chatmembers", "chatdetails", "infobtn"];
   if (!extra.omitChatHead) ids.push("chathead");
   for (const id of ids) {
     const listeners = new Map();
-    const el = { id, innerHTML: "", textContent: "", value: "", disabled: false, hidden: false, dataset: {}, scrollTop: 0, scrollHeight: 1000, clientHeight: 200, listeners,
+    const el = { id, innerHTML: "", textContent: "", value: "", disabled: false, hidden: false, dataset: {}, scrollTop: 0, scrollHeight: 1000, clientHeight: 200, listeners, classList: classListOf(),
       addEventListener(type, fn) { listeners.set(type, fn); }, removeEventListener(type) { listeners.delete(type); },
       attrs: {}, title: "", setAttribute(name, value) { this.attrs[name] = String(value); }, getAttribute(name) { return Object.prototype.hasOwnProperty.call(this.attrs, name) ? this.attrs[name] : null; },
       focus() { doc.activeElement = el; }, contains(node) { return node === el; }, getBoundingClientRect() { return {left:0, top:0, right:400, bottom:600, width:400, height:600}; },
@@ -542,7 +551,7 @@ function nativeViewFixture(api, commentsApi = async () => ({ entries: [], names:
   const get = id => elements.get("#" + id);
   feature.bind();
   return { feature, doc, get, actionRoot: "msgs", setTime: n => { time = n; }, invalidations: () => invalidations, selected: () => selected,
-    dispatchDocument(type,event) { docListeners.get(type)?.(event); },
+    dispatchDocument(type,event) { for (const fn of docListeners.get(type)||[]) fn(event); },
     open(id = "team/" + guestKey(base)) { feature.tab.open(id); },
     leave(id = "team/" + guestKey(base)) { feature.tab.leave(id); },
     navigate(id = "local") { selected = id; feature.selectActivity(id); },
@@ -566,7 +575,7 @@ test("native reader teardown drops pending data and removes native listeners", a
   const held = deferred();
   const f = nativeViewFixture(async path => path === "/api/team/subscriptions" ? list([base]) : held.promise);
   f.feature.tick(); await f.feature.settled(); f.open();
-  assert.deepEqual([...f.get("msgs").listeners.keys()].sort(), ["click", "keydown", "pointerdown", "pointermove"]);
+  assert.deepEqual([...f.get("msgs").listeners.keys()].sort(), ["beforeinput", "click", "input", "keydown", "keyup", "pointerdown", "pointermove", "select"], "the editor adds the beforeinput, input, keyup and select listeners the bubbles delegate to");
   assert.equal(f.get("guestmore").listeners.size, 1);
   assert.equal(f.doc.querySelector("#guestremove"), null, "the header button is gone");
   f.feature.destroy();
@@ -3330,19 +3339,170 @@ test('readonly lookup handles empty bindings and vanished enumerated entries', a
   const x=retainedPendingLookupFixture();try{x.f.feature.tick();await x.f.feature.settled();const context=x.f.feature.localReviewContexts()[0],slot=x.storageKey('');x.values.set(slot,x.value());let result=x.f.feature.readRetainedPeoplePending(context);assert.equal(result.entries.length,1);assert.equal(result.entries[0].binding,'');assert.equal(result.unavailable,false);x.storage.keys=()=>[slot,x.storageKey('vanished')];result=x.f.feature.readRetainedPeoplePending(context);assert.equal(result.entries.length,1);assert.equal(result.unavailable,true);assert.equal(x.writes(),0);}finally{x.f.feature.destroy();}
 });
 
+// D6c (G9d, plan §2.4: the composer closes after a post or an upload answered 507): a room's
+// People file publish answered 507 is the room-full state, through the real send path (the
+// composer calls this same sendPeople with the staged file ids and its admission).
+test('D6c: a room that answers 507 to a People file publish is the room-full state; the publication is retired and a poll at 98 % keeps it full', async () => {
+  const x = await pendingFenceFixture({room:true});
+  try {
+    const {flight} = await x.start();
+    x.posts[0].reject(Object.assign(new Error('{"error":"server_full"}'), {status:507}));
+    const rejection = await flight.then(() => null, error => error);
+    assert.equal(rejection?.message, 'This group is full — ask the server operator', 'the publish says the group is full');
+    assert.equal(x.f.feature.peopleContext().writable, false, 'the room is full for the composer');
+    assert.equal(x.f.feature.pendingPeople(), null, 'the refused file message is not offered as an unconfirmed retry');
+    assert.equal((await x.state()).pending.length, 0, 'the durable file publication is retired');
+    assert.equal(x.f.get('gueststate').textContent, 'This group is full — ask the server operator', 'the header says the group is full');
+    assert.equal((await x.files()).length, 1, 'the staged file stays in the composer');
+    await x.f.feature.refresh();
+    await x.f.feature.settled();
+    assert.equal(x.f.feature.peopleContext().writable, false, 'a poll at 98 % keeps the room full');
+    assert.equal(x.f.get('gueststate').textContent, 'This group is full — ask the server operator', 'the header still says the group is full after a poll');
+  } finally {
+    x.posts.forEach(post => post.reject(Error('fixture cleanup')));
+    x.f.feature.destroy();
+  }
+});
+
+// D6c (upload): plan §2.4. A room's People file upload answered 507 is the room-full state.
+// The composer's upload is the real path: composer.addFiles stages the file and POSTs it to
+// the room's attachments route; the 507 answer must reach the guest.
+// D6c (codes): a 507 is a room refusal only when the body says the room refused (server_full: its
+// message log; relay_quota: its blob quota). storage_full is the seat's own disk budget and says
+// nothing about the room.
+test('D6c: a 507 storage_full on a People file publish is the seat\'s own disk, not the room: the room stays open', async () => {
+  const x = await pendingFenceFixture({room:true});
+  try {
+    const {flight} = await x.start();
+    x.posts[0].reject(Object.assign(new Error('{"error":"storage_full"}'), {status:507}));
+    const rejection = await flight.then(() => null, error => error);
+    assert.equal(rejection?.status, 507, 'the seat\'s own 507 comes through');
+    assert.equal(x.f.feature.peopleContext().writable, true, 'the room is not full: the disk is');
+  } finally {
+    x.posts.forEach(post => post.reject(Error('fixture cleanup')));
+    x.f.feature.destroy();
+  }
+});
+
+test('D6c: a 507 storage_full on a People file upload is the seat\'s own disk, not the room: the room stays open', async () => {
+  const x = await pendingFenceFixture({room:true});
+  const f = x.f;
+  const uploads = [];
+  const roots = {};
+  for (const id of ['recovery', 'destinationPeople', 'destinationAgent', 'destination', 'sendbtn', 'promptbar', 'prompt', 'attstage', 'attmenu', 'attimg', 'attfile', 'attadd']) roots[id] = composerElement();
+  let composer = null;
+  const fetchImpl = refusalWatchingFetch(async path => { uploads.push(String(path)); return new Response(JSON.stringify({error:'storage_full'}), {status:507}); }, f.feature);
+  try {
+    composer = createComposerFeature({
+      roots,
+      document: { execCommand: () => false, activeElement: null, body: composerElement(), documentElement: composerElement(), createElement: () => composerElement(), addEventListener() {}, removeEventListener() {} },
+      storage: { getItem: () => null, setItem() {}, removeItem() {} },
+      sel: () => 'team/' + x.key,
+      nodeById: () => null,
+      alert: () => {},
+      esc: text => String(text),
+      icons: {},
+      now: () => 1_000_000,
+      agentAllowed: () => false,
+      peopleContext: () => f.feature.peopleContext(),
+      sendPeople: (...args) => f.feature.sendPeople(...args),
+      peopleFileStore: x.store,
+      randomBytes: () => new Uint8Array([9,8,7,6,5,4,3,2]),
+      fetchImpl,
+      withCsrf: opts => opts,
+      FormData: globalThis.FormData,
+      URL: { createObjectURL: () => 'blob:synthetic', revokeObjectURL() {} },
+    });
+    composer.bind();
+    composer.onSelect();
+    await f.feature.settled();
+    await composer.addFiles([new File(['abc'], 'synthetic.txt', {type:'text/plain'})], 'team/' + x.key);
+    for (let i = 0; i < 200 && uploads.length === 0; i++) await new Promise(resolve => setTimeout(resolve, 5));
+    await new Promise(resolve => setTimeout(resolve, 50));
+    assert.equal(uploads.length, 1, 'the file was uploaded once');
+    assert.equal(f.feature.peopleContext().writable, true, 'the seat\'s own disk does not make the room full');
+  } finally {
+    composer?.destroy();
+    x.posts.forEach(post => post.reject(Error('fixture cleanup')));
+    f.feature.destroy();
+  }
+});
+
+// D6c pins (coverage of the code-check arms): a body that is not JSON is not a room refusal, and
+// a 507 for a room that is not open does not close the open room.
+test('D6c pin: a non-JSON 507 body is not a room refusal, and a refusal for another room leaves the open room open', async () => {
+  assert.equal(guestModule.isRoomRefusal('synthetic text'), false);
+  assert.equal(guestModule.isRoomRefusal('{"error":"server_full"}'), true);
+  const x = await pendingFenceFixture({room:true});
+  try {
+    const wrapped = refusalWatchingFetch(async () => new Response('{"error":"server_full"}', {status:507}), x.f.feature);
+    const response = await wrapped('/api/team/subscriptions/' + ['f'.repeat(32), 'e'.repeat(32), 'd'.repeat(16), 'c'.repeat(16)].join('/') + '/attachments?stage_id=0123456789abcdef', {method:'POST'});
+    assert.equal(response.status, 507, 'the answer passes through unchanged');
+    assert.equal(x.f.feature.peopleContext().writable, true, 'another room\'s refusal does not close the open room');
+  } finally {
+    x.posts.forEach(post => post.reject(Error('fixture cleanup')));
+    x.f.feature.destroy();
+  }
+});
+
+test('D6c: a room whose People file upload answers 507 is the room-full state, through the composer', async () => {
+  const x = await pendingFenceFixture({room:true});
+  const f = x.f;
+  const uploads = [];
+  const roots = {};
+  for (const id of ['recovery', 'destinationPeople', 'destinationAgent', 'destination', 'sendbtn', 'promptbar', 'prompt', 'attstage', 'attmenu', 'attimg', 'attfile', 'attadd']) roots[id] = composerElement();
+  let composer = null;
+  const fetchImpl = async path => { uploads.push(String(path)); return new Response(JSON.stringify({error:'server_full'}), {status:507}); };
+  try {
+    composer = createComposerFeature({
+      roots,
+      document: { execCommand: () => false, activeElement: null, body: composerElement(), documentElement: composerElement(), createElement: () => composerElement(), addEventListener() {}, removeEventListener() {} },
+      storage: { getItem: () => null, setItem() {}, removeItem() {} },
+      sel: () => 'team/' + x.key,
+      nodeById: () => null,
+      alert: () => {},
+      esc: text => String(text),
+      icons: {},
+      now: () => 1_000_000,
+      agentAllowed: () => false,
+      peopleContext: () => f.feature.peopleContext(),
+      sendPeople: (...args) => f.feature.sendPeople(...args),
+      peopleFileStore: x.store,
+      randomBytes: () => new Uint8Array([9,8,7,6,5,4,3,2]),
+      fetchImpl: refusalWatchingFetch(fetchImpl, f.feature),
+      withCsrf: opts => opts,
+      FormData: globalThis.FormData,
+      URL: { createObjectURL: () => 'blob:synthetic', revokeObjectURL() {} },
+    });
+    composer.bind();
+    composer.onSelect();
+    await f.feature.settled();
+    await composer.addFiles([new File(['abc'], 'synthetic.txt', {type:'text/plain'})], 'team/' + x.key);
+    for (let i = 0; i < 200 && (uploads.length === 0 || f.feature.peopleContext()?.writable !== false); i++) await new Promise(resolve => setTimeout(resolve, 5));
+    assert.equal(uploads.length, 1, 'the file was uploaded once');
+    assert.match(uploads[0], /\/attachments\?/);
+    assert.equal(f.feature.peopleContext().writable, false, 'an upload answered 507 makes the room full');
+    assert.equal(f.get('gueststate').textContent, 'This group is full — ask the server operator', 'the header says the group is full');
+  } finally {
+    composer?.destroy();
+    x.posts.forEach(post => post.reject(Error('fixture cleanup')));
+    f.feature.destroy();
+  }
+});
+
 test('current People pending lookup returns null for an empty current slot', async () => {
   const view={...base,access:'write',people_copy_instance:'1'.repeat(32)},storage={persistent:true,getItem:()=>null,setItem(){},removeItem(){}};
   const f=nativeViewFixture(async path=>path==='/api/team/subscriptions'?list([view]):readAnswer([],0,false,view),undefined,undefined,{storage});
   try {f.feature.tick();await f.feature.settled();f.open();await f.feature.settled();assert.equal(f.feature.pendingPeople(),null);}finally{f.feature.destroy();}
 });
 
-async function pendingFenceFixture({abortOnSignal=false}={}) {
+async function pendingFenceFixture({abortOnSignal=false, room=false}={}) {
   const server='a'.repeat(32),owner='b'.repeat(32),chat='c'.repeat(16),generation='d'.repeat(16),key=[server,owner,chat,generation].join('/'),copyInstance='1'.repeat(32),binding='binding',scope=`people\0${key}\0binding:${binding}\0copy:${copyInstance}\0`,id='0123456789abcdef',revision='e'.repeat(64),posts=[],values=new Map(),waiters=[];
   let files=[],recovery=[{key:'allocator',epoch:'a'.repeat(32),next:1}],tail=Promise.resolve(),fail=false,reads=0,random=0;
   const writePeople=fn=>{const operation=tail.then(()=>{if(fail)throw Error('synthetic transaction failure');const next=fn({files,recovery});files=next.files;recovery=next.recovery;return next.value;});tail=operation.then(()=>{},()=>{});return operation;};
   const driver={read:async()=>files,readWrite:fn=>writePeople(({files,recovery})=>{const next=fn(files);return {files:next.rows,recovery,value:next.value};}),writePeople},store=createPeopleFileStore(driver),token=await store.save(scope,id,{name:'synthetic.txt',type:'text/plain',size:2});await store.setStageRevision(scope,id,revision,token);const draft=await store.savePeopleDraft({scope,text:'synthetic'});
   const storage={persistent:true,getItem:k=>values.get(k)??null,setItem:(k,v)=>values.set(k,v),removeItem(){assert.fail('legacy storage must not be removed');}};
-  const view={...base,server,owner,chat,generation,access:'write',people_copy_instance:copyInstance};
+  const view={...base,server,owner,chat,generation,access:'write',people_copy_instance:copyInstance,...(room?{kind:'group',title:'seminar',members:[{seat:owner,access:'write'}],usage:{log_bytes:98,log_max:100,blob_bytes:0,blob_max:100,blobs:0,blobs_max:10}}:{})};
   const api=async(path,options)=>{if(path==='/api/team/subscriptions')return {...list([view],[{id:server,delivery:'ok',people_files:'supported',people_file_binding:binding}]),people_attachments:{version:1,max_file_bytes:4194304,max_files:16,max_total_bytes:16777216}};if(options?.method==='POST'&&path.split('?')[0].endsWith('/comments'))return new Promise((resolve,reject)=>{posts.push({path,options,resolve,reject});for(const waiter of waiters.splice(0))waiter();if(abortOnSignal&&options.signal)options.signal.addEventListener('abort',()=>reject(Error('aborted')),{once:true});});assert.ok(path.startsWith('/api/team/subscriptions/'),'no Agent or unrelated API calls');assert.ok(!options?.method||options.method==='GET');reads++;return readAnswer([],0,false,view);};
   const f=nativeViewFixture(api,undefined,n=>new Uint8Array(n).fill(++random),{storage,peopleFileStore:store});
   const waitPost=async count=>{while(posts.length<count)await new Promise(resolve=>waiters.push(resolve));};
@@ -3787,10 +3947,10 @@ test('People recovery loads text for missing and invalid copy identities and inv
  }
 });
 
-async function durableTextRetirementGuestFixture() {
+async function durableTextRetirementGuestFixture({room=false}={}) {
  const server='a'.repeat(32),owner='b'.repeat(32),chat='c'.repeat(16),generation='d'.repeat(16),key=[server,owner,chat,generation].join('/'),copyInstance='1'.repeat(32),binding='binding',scope=`people\0${key}\0binding:${binding}\0copy:${copyInstance}\0`;let files=[],recovery=[{key:'allocator',epoch:'a'.repeat(32),next:1}],random=0,serverBinding=binding;const posts=[],waiters=[];
  const driver={read:async()=>files,readWrite:async fn=>{const next=fn(files);files=next.rows;return next.value;},writePeople:async fn=>{const next=fn({files,recovery});files=next.files;recovery=next.recovery;return next.value;}},store=createPeopleFileStore(driver),draft=await store.savePeopleDraft({scope,text:'saved'}),capture=await store.freezePeopleDraft({scope,text:'saved',...draft}),expected={peopleKey:key,copyInstance,binding,native:'',...capture,request:{text:'saved',anchor:0,key:'2'.repeat(16)}},created=await store.beginPeopleTextPublication({scope,...expected});await store.save(scope,'3'.repeat(16),{name:'kept.txt',type:'text/plain',size:1});
- const storageValues=new Map([['synthetic-legacy','unchanged']]),storage={persistent:true,getItem:k=>storageValues.get(k)??null,setItem:(k,v)=>storageValues.set(k,v),removeItem:()=>assert.fail('legacy deletion')},view={...base,server,owner,chat,generation,access:'write',people_copy_instance:copyInstance};
+ const storageValues=new Map([['synthetic-legacy','unchanged']]),storage={persistent:true,getItem:k=>storageValues.get(k)??null,setItem:(k,v)=>storageValues.set(k,v),removeItem:()=>assert.fail('legacy deletion')},view={...base,server,owner,chat,generation,access:'write',people_copy_instance:copyInstance,...(room?{kind:'group',title:'seminar',members:[{seat:owner,access:'write'}],usage:{log_bytes:98,log_max:100,blob_bytes:0,blob_max:100,blobs:0,blobs_max:10}}:{})};
  const api=async(path,opts)=>{if(path==='/api/team/subscriptions')return list([view],[{id:server,people_file_binding:serverBinding}]);if(opts?.method==='POST'){assert.equal(path,`/api/team/subscriptions/${key}/comments`);return new Promise((resolve,reject)=>{posts.push({body:JSON.parse(opts.body),resolve,reject});for(const wake of waiters.splice(0))wake();});}assert.ok(!opts?.method||opts.method==='GET');assert.ok(path.startsWith('/api/team/subscriptions/'));return readAnswer([],0,false,view);};
  const make=async(selectedKey=key)=>{let f;f=nativeViewFixture(api,undefined,n=>new Uint8Array(n).fill(++random),{storage,peopleFileStore:store,selectedNode:()=>f?.selected()||''});f.feature.tick();await f.feature.settled();f.open('team/'+selectedKey);await f.feature.settled();assert.equal(f.selected(),'team/'+selectedKey);assert.equal(f.feature.peopleContext()?.key,selectedKey);await f.feature.refreshPeopleRecovery(scope);return f;};
  const waitPost=async count=>{while(posts.length<count)await new Promise(resolve=>waiters.push(resolve));};
@@ -3810,6 +3970,47 @@ test('stale guest retry after another graph retires its exact text request refus
  try{assert.equal(first.feature.pendingPeopleText().publication,x.publication);assert.equal(second.feature.pendingPeopleText().publication,x.publication);assert.equal(typeof x.store.retirePeopleTextPublication,'function','future text retirement API is not implemented');await x.store.retirePeopleTextPublication({scope:x.scope,publication:x.publication,expected:x.expected,current:()=>true});const before=JSON.stringify(x.recovery());
   flight=first.feature.sendPeople(x.key,'saved',undefined,'',x.admission);flight.then(()=>{settled=true;},()=>{settled=true;});for(let i=0;i<4&&!settled&&!x.posts.length;i++)await new Promise(resolve=>setImmediate(resolve));assert.equal(x.posts.length,0);assert.equal(settled,true,'retry must settle without a network request');await assert.rejects(flight,/retired|review|changed/i);assert.equal(x.posts.length,0);assert.equal(JSON.stringify(x.recovery()),before);assert.equal(x.storageValues.get('synthetic-legacy'),'unchanged');
  }finally{x.posts.forEach(post=>post.reject(Error('fixture cleanup')));if(flight)await Promise.race([flight.catch(()=>{}),new Promise(resolve=>setImmediate(resolve))]);first.feature.destroy();second.feature.destroy();}
+});
+
+// D6 (G9b, G10 dry run): a room's 507 on a People text means nothing was stored. The
+// composer's send must not leave the text in "Review unconfirmed People text"; it sets
+// the room-full state and the message says so.
+test('D6: a room answers a People text 507 with the room-full state, and no unconfirmed text is left for review', async () => {
+  const x = await durableTextRetirementGuestFixture({room:true}), f = await x.make();
+  let flight;
+  try {
+    flight = f.feature.sendPeople(x.key, 'saved', undefined, '', x.admission);
+    flight.catch(() => {});
+    await x.waitPost(1);
+    x.posts[0].reject(Object.assign(new Error('{"error":"quota"}'), { status: 507 }));
+    const rejection = await flight.then(() => null, error => error);
+    assert.equal(rejection?.message, 'This group is full — ask the server operator', 'the room says it is full');
+    assert.equal(f.feature.peopleContext().writable, false, 'the composer is off while the group is full');
+    assert.equal(f.feature.pendingPeopleText(), null, 'the refused text is not offered as an unconfirmed retry');
+    assert.deepEqual((await x.store.listPeopleRecovery(x.scope)).textPending, [], 'the durable retry is retired, not left pending');
+  } finally {
+    x.posts.forEach(post => post.reject(Error('fixture cleanup')));
+    if (flight) await flight.catch(() => {});
+    f.feature.destroy();
+  }
+});
+
+test('D6 pin: a 507 from a chat that is not a room keeps the ordinary error and its durable retry', async () => {
+  const x = await durableTextRetirementGuestFixture(), f = await x.make();
+  let flight;
+  try {
+    flight = f.feature.sendPeople(x.key, 'saved', undefined, '', x.admission);
+    flight.catch(() => {});
+    await x.waitPost(1);
+    x.posts[0].reject(Object.assign(new Error('{"error":"quota"}'), { status: 507 }));
+    const rejection = await flight.then(() => null, error => error);
+    assert.equal(rejection?.status, 507, 'the ordinary error comes through');
+    assert.equal((await x.store.listPeopleRecovery(x.scope)).textPending.length, 1, 'the ordinary path keeps its durable retry, as before');
+  } finally {
+    x.posts.forEach(post => post.reject(Error('fixture cleanup')));
+    if (flight) await flight.catch(() => {});
+    f.feature.destroy();
+  }
 });
 
 test('fresh explicit text send after retirement uses a new key and leaves the old decision',async()=>{
@@ -5527,6 +5728,1789 @@ test("cancelling a lane leave deletes nothing", async () => {
   f.feature.destroy();
 });
 
+/* G5: the shared-tab facade's hub section and its join and direct actions. */
+import { hubSections } from "../js/team-hub.js";
+const hubFixture = (api, extra = {}) => nativeViewFixture(api, undefined, undefined, { hubSections, ...extra });
+const LIST_PATH = "/api/team/subscriptions";
+const HUB_SRV = 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee';
+const HUB_ADA = '11111111111111111111111111111111';
+const HUB_BEN = '22222222222222222222222222222222';
+const hubRoom = (extra) => ({ server: HUB_SRV, owner: HUB_SRV, server_name: 'lab', owner_name: 'lab', access: 'write', state: 'live', title: 'general', kind: 'general', chat: '0000000000000000', generation: 'g0', first_seen: '2026-11-12T09:30:00Z', mirror_last: 0, comments_last: 0, seen_mirror: 0, seen_comments: 0, ...extra });
+const hubDirectory = (joined) => [{ server: HUB_SRV, self: HUB_ADA, rooms: [
+  { chat: '0000000000000000', title: 'general', kind: 'general', member_count: 2, joined: true },
+  { chat: 'journal-chat', title: 'journal-club', kind: 'group', member_count: 5, joined }], seats: [{ id: HUB_ADA, name: 'Ada' }, { id: HUB_BEN, name: 'Ben' }] }];
+const hubAnswer = (subs, joined) => ({ subscriptions: subs, servers: [{ id: HUB_SRV, delivery: 'ok' }], directory: hubDirectory(joined), truncated: false });
+
+test('G5: tab.hub shows the server section from the directory and the room subscriptions', async () => {
+  const f = hubFixture(async () => hubAnswer([hubRoom({})], false));
+  await f.feature.refresh();
+  await f.feature.settled();
+  const [section] = f.feature.tab.hub();
+  assert.equal(section.key, 'server/' + HUB_SRV);
+  assert.equal(section.rooms[0].label, 'general');
+  assert.equal(section.rooms[0].activityId, 'team/' + guestKey(hubRoom({})));
+  assert.equal(section.rooms[1].activityId, null);
+});
+
+test('G5: a listing without a directory or servers has no sections', async () => {
+  const f = hubFixture(async () => ({ subscriptions: [hubRoom({})], truncated: false }));
+  await f.feature.refresh();
+  await f.feature.settled();
+  assert.deepEqual(f.feature.tab.hub(), []);
+});
+
+test('G5: tab.groups leaves the room subscriptions out of the owner groups', async () => {
+  const f = hubFixture(async () => hubAnswer([hubRoom({})], false));
+  await f.feature.refresh();
+  await f.feature.settled();
+  assert.deepEqual(f.feature.tab.groups(), []);
+  assert.equal(f.feature.tab.activities().length, 1, 'the room stays in the activities');
+});
+
+test('G5: hubJoin joins with one PUT and opens the group once it is listed', async () => {
+  const joinedView = hubRoom({ chat: 'journal-chat', generation: 'j1', title: 'journal-club', kind: 'group', first_seen: '2026-11-20T09:30:00Z' });
+  const sent = [];
+  let joined = false;
+  const api = async (path, opts) => {
+    sent.push([opts && opts.method ? opts.method : 'GET', path]);
+    if (path === LIST_PATH) return hubAnswer(joined ? [hubRoom({}), joinedView] : [hubRoom({})], joined);
+    joined = true;
+    return joinedView;
+  };
+  const opened = [];
+  const f = hubFixture(api, { panel: { select(id) { opened.push(id); } } });
+  await f.feature.refresh();
+  await f.feature.settled();
+  await f.feature.tab.hubJoin(HUB_SRV, 'journal-chat');
+  await f.feature.settled();
+  assert.equal(sent.filter(([method]) => method === 'PUT').length, 1);
+  assert.deepEqual(opened, ['team/' + guestKey(joinedView)]);
+});
+
+test('G5: a second hubJoin while the first is pending is ignored', async () => {
+  const joinedView = hubRoom({ chat: 'journal-chat', generation: 'j1', title: 'journal-club', kind: 'group' });
+  let puts = 0;
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const api = async (path) => {
+    if (path === LIST_PATH) return hubAnswer([hubRoom({})], false);
+    puts++;
+    await gate;
+    return joinedView;
+  };
+  const f = hubFixture(api);
+  await f.feature.refresh();
+  await f.feature.settled();
+  const first = f.feature.tab.hubJoin(HUB_SRV, 'journal-chat');
+  const second = f.feature.tab.hubJoin(HUB_SRV, 'journal-chat');
+  release();
+  await Promise.all([first, second]);
+  assert.equal(puts, 1);
+});
+
+test('G5: hubDirect opens the direct chat with one PUT', async () => {
+  const direct = hubRoom({ chat: 'chat-ben', generation: 'd1', title: '', kind: 'direct', peer: { seat: HUB_BEN, name: 'Ben' } });
+  const sent = [];
+  let opened = false;
+  const api = async (path, opts) => {
+    sent.push([opts && opts.method ? opts.method : 'GET', path]);
+    if (path === LIST_PATH) return hubAnswer(opened ? [hubRoom({}), direct] : [hubRoom({})], false);
+    opened = true;
+    return direct;
+  };
+  const shown = [];
+  const f = hubFixture(api, { panel: { select(id) { shown.push(id); } } });
+  await f.feature.refresh();
+  await f.feature.settled();
+  await f.feature.tab.hubDirect(HUB_SRV, HUB_BEN);
+  await f.feature.settled();
+  assert.equal(sent.filter(([method]) => method === 'PUT').length, 1);
+  assert.deepEqual(shown, ['team/' + guestKey(direct)]);
+});
+
+test('G5: a failed join says so in the toast and opens nothing', async () => {
+  const toasts = [];
+  const api = async (path) => {
+    if (path === LIST_PATH) return hubAnswer([hubRoom({})], false);
+    throw Object.assign(new Error('{"error":"unreachable"}'), { status: 502 });
+  };
+  const opened = [];
+  const f = hubFixture(api, { toast: text => toasts.push(text), panel: { select(id) { opened.push(id); } } });
+  await f.feature.refresh();
+  await f.feature.settled();
+  await f.feature.tab.hubJoin(HUB_SRV, 'journal-chat');
+  await f.feature.settled();
+  assert.equal(toasts.length, 1);
+  assert.match(toasts[0], /server could not be reached/);
+  assert.deepEqual(opened, []);
+});
+
+test('G5: a failure with another code, or with no code, gets the general text', async () => {
+  for (const message of ['{"error":"refused"}', 'not json']) {
+    const toasts = [];
+    const api = async (path) => {
+      if (path === LIST_PATH) return hubAnswer([hubRoom({})], false);
+      throw Object.assign(new Error(message), { status: 502 });
+    };
+    const f = hubFixture(api, { toast: text => toasts.push(text) });
+    await f.feature.refresh();
+    await f.feature.settled();
+    await f.feature.tab.hubJoin(HUB_SRV, 'journal-chat');
+    await f.feature.settled();
+    assert.deepEqual(toasts, ['That did not work. Try again.'], message);
+  }
+});
+
+/* G6: the room panel, its header actions, the limit line, the composer gate,
+   the details list, the leave flow and the rename and create sheet. */
+const RS = 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee';
+const RADA = '11111111111111111111111111111111';
+const RBEN = '22222222222222222222222222222222';
+const RCHEN = '33333333333333333333333333333333';
+const roomView = (extra) => ({ server: RS, owner: RS, server_name: 'lab', owner_name: 'lab', access: 'write', state: 'live', title: 'seminar', kind: 'group', chat: 'seminar-chat', generation: 'g1', first_seen: '2026-11-12T09:30:00Z', mirror_last: 0, comments_last: 0, seen_mirror: 0, seen_comments: 0, members: [{ seat: RADA, name: 'Ada', access: 'write' }, { seat: RBEN, name: 'Ben', access: 'write' }], ...extra });
+const roomDir = (rooms) => [{ server: RS, self: RADA, rooms: rooms || [{ chat: 'seminar-chat', title: 'seminar', kind: 'group', member_count: 2, joined: true }], seats: [{ id: RADA, name: 'Ada' }, { id: RBEN, name: 'Ben' }, { id: RCHEN, name: 'Chen' }] }];
+const roomAnswer = (subs, dir) => ({ subscriptions: subs, servers: [{ id: RS, delivery: 'ok' }], directory: dir || roomDir(), truncated: false });
+function roomFixture(api, extra = {}) {
+  const sheets = [];
+  const counts = { closes: 0, confirms: [], selects: [], removed: 0 };
+  // A room's read answers its own view (the list is answered by the test's api).
+  const reading = async (path, opts) => {
+    const read = !opts || !opts.method || opts.method === 'GET';
+    if (read && path.startsWith('/api/team/subscriptions/')) {
+      const key = path.slice('/api/team/subscriptions/'.length).split('?')[0];
+      const listed = (await api('/api/team/subscriptions')).subscriptions.find(view => guestKey(view) === key);
+      return readAnswer([], 0, false, listed);
+    }
+    return api(path, opts);
+  };
+  const f = nativeViewFixture(reading, undefined, undefined, {
+    hubSections,
+    openSheet: id => sheets.push(id),
+    closeSheets: () => { counts.closes++; },
+    confirmRemove: text => { counts.confirms.push(text); return extra.confirmAnswer ?? true; },
+    panel: { select(id) { counts.selects.push(id); }, removed() { counts.removed++; } },
+    ...extra,
+  });
+  return { ...f, sheets, counts };
+}
+async function openRoom(f, view) {
+  await f.feature.refresh();
+  await f.feature.settled();
+  f.feature.selectActivity('team/' + guestKey(view));
+  await f.feature.settled();
+}
+const click = (f, id) => f.get(id).listeners.get('click')();
+
+test('G6: a group header shows its title and "Group · <server>", with no "From" line', async () => {
+  const v = roomView({});
+  const f = roomFixture(async () => roomAnswer([v]));
+  await openRoom(f, v);
+  assert.equal(f.get('chattitle').textContent, 'seminar');
+  assert.equal(f.get('chatmission').textContent, 'Group · lab');
+  assert.doesNotMatch(f.get('chatmission').textContent, /From/);
+});
+
+test('G6: a direct header shows the other person, and yourself for the chat with yourself', async () => {
+  const dm = roomView({ chat: 'chat-ben', generation: 'd1', title: '', kind: 'direct', peer: { seat: RBEN, name: 'Ben' } });
+  const f = roomFixture(async () => roomAnswer([dm]));
+  await openRoom(f, dm);
+  assert.equal(f.get('chattitle').textContent, 'Ben');
+  assert.equal(f.get('chatmission').textContent, 'Direct chat · lab');
+  const me = roomView({ chat: 'chat-me', generation: 'd2', title: '', kind: 'direct', peer: { seat: RADA, name: 'Ada' } });
+  const g = roomFixture(async () => roomAnswer([me]));
+  await openRoom(g, me);
+  assert.equal(g.get('chattitle').textContent, 'Ada (you)');
+});
+
+test('G6: a room has no sharing notice; an ordinary shared chat keeps it', async () => {
+  const v = roomView({});
+  const f = roomFixture(async () => roomAnswer([v]));
+  await openRoom(f, v);
+  assert.doesNotMatch(f.get('msgs').innerHTML, /sharing-notice/);
+});
+
+test('G6: the status line shows the limit text when the room is high, and the share state otherwise', async () => {
+  const high = roomView({ usage: { log_bytes: 96, log_max: 100, blob_bytes: 0, blob_max: 100, blobs: 0, blobs_max: 10 } });
+  const f = roomFixture(async () => roomAnswer([high]));
+  await openRoom(f, high);
+  assert.equal(f.get('gueststate').textContent, 'seminar is 96 % full (messages) — ask the server operator');
+  const plain = roomView({ usage: { log_bytes: 10, log_max: 100, blob_bytes: 0, blob_max: 100, blobs: 0, blobs_max: 10 } });
+  const g = roomFixture(async () => roomAnswer([plain]));
+  await openRoom(g, plain);
+  assert.equal(g.get('gueststate').textContent, '', 'a room below the limit shows no status line (B3)');
+});
+
+test('G6: the composer is off when the room is full, and on again when a later list shows it below full', async () => {
+  const full = roomView({ usage: { log_bytes: 100, log_max: 100, blob_bytes: 0, blob_max: 100, blobs: 0, blobs_max: 10 } });
+  let subs = [full];
+  const f = roomFixture(async () => roomAnswer(subs));
+  await openRoom(f, full);
+  assert.equal(f.feature.peopleContext().writable, false);
+  subs = [roomView({ usage: { log_bytes: 10, log_max: 100, blob_bytes: 0, blob_max: 100, blobs: 0, blobs_max: 10 } })];
+  await f.feature.refresh();
+  await f.feature.settled();
+  assert.equal(f.feature.peopleContext().writable, true);
+});
+
+test('G6: a post answered 507 closes the composer until a later list shows the room below full', async () => {
+  const v = roomView({});
+  let subs = [v];
+  const api = async (path, opts) => {
+    if (path === '/api/team/subscriptions') return roomAnswer(subs);
+    if (opts && opts.method === 'POST') throw Object.assign(new Error('{"error":"storage_full"}'), { status: 507 });
+  };
+  const f = roomFixture(api);
+  await openRoom(f, v);
+  assert.equal(f.feature.peopleContext().writable, true);
+  await f.feature.sendPeople(guestKey(v), 'hello').catch(() => {});
+  assert.equal(f.feature.peopleContext().writable, false);
+  subs = [roomView({ usage: { log_bytes: 10, log_max: 100, blob_bytes: 0, blob_max: 100, blobs: 0, blobs_max: 10 } })];
+  await f.feature.refresh();
+  await f.feature.settled();
+  assert.equal(f.feature.peopleContext().writable, true);
+});
+
+// D5 (G9b, G10 dry run): a room's ⓘ opens its details, which hold only the members
+// and the Renamed-by line. app.js used to hide ⓘ and the panel for every received chat,
+// so the decision now lives here (syncHeaderButtons) and app.js does not override it.
+test('D5: a room shows ⓘ, and ⓘ opens its members and Renamed-by line only', async () => {
+  const room = roomView({ renamed_by: RBEN, renamed_by_name: 'Ben', renamed_at: '2026-11-30T09:00:00.000Z' });
+  const f = roomFixture(async () => roomAnswer([room]));
+  await openRoom(f, room);
+  // The state app.js left before D5 for a received chat: ⓘ and the panel hidden.
+  f.get('infobtn').hidden = true;
+  f.get('chatdetails').hidden = true;
+  f.feature.syncHeaderButtons(true);
+  assert.equal(f.get('infobtn').hidden, false, 'a room shows ⓘ');
+  assert.equal(f.get('chathead').classList.contains('room-info'), true, 'the room hides its description controls');
+  assert.equal(f.get('chathead').classList.contains('details-open'), false, 'the details start closed');
+  let stopped = 0;
+  f.dispatchDocument('click', { target: f.get('infobtn'), stopPropagation() { stopped++; } });
+  assert.equal(f.get('chathead').classList.contains('details-open'), true, 'ⓘ opens the details');
+  assert.equal(f.get('chatdetails').hidden, false);
+  assert.equal(f.get('infobtn').attrs['aria-label'], 'hide details');
+  assert.match(f.get('chatmembers').innerHTML, /Renamed by Ben/);
+  assert.equal(stopped, 1, 'the click does not reach the chat\'s own details toggle');
+  f.dispatchDocument('click', { target: f.get('infobtn'), stopPropagation() { stopped++; } });
+  assert.equal(f.get('chathead').classList.contains('details-open'), false, 'a second click closes them');
+  assert.equal(f.get('infobtn').attrs['aria-label'], 'show details');
+});
+
+test('D5: a received chat without a room has no ⓘ, and an own chat keeps its own ⓘ', async () => {
+  const room = roomView({});
+  const f = roomFixture(async () => roomAnswer([room]));
+  f.get('infobtn').hidden = false;
+  f.feature.syncHeaderButtons(true);
+  assert.equal(f.get('infobtn').hidden, true, 'nothing is open, so a received chat has no ⓘ');
+  f.get('infobtn').hidden = true;
+  f.feature.syncHeaderButtons(false);
+  assert.equal(f.get('infobtn').hidden, true, 'an own chat is left to the chat\'s ⓘ');
+  f.get('infobtn').hidden = false;
+  f.feature.syncHeaderButtons(false);
+  assert.equal(f.get('infobtn').hidden, false, 'an own chat\'s ⓘ is not hidden by the guest');
+});
+
+// D6b (G9c, real binaries): the composer's send handler, the guest's publish, a list
+// poll and the composer's chrome in one fixture. A room at 98 % answers 507 to the send.
+// The list poll at 98 % must not reopen the composer: the flag holds while the room is
+// high or full, and the header says the group is full.
+function composerElement() {
+  const attrs = {}, listeners = new Map();
+  return {
+    id: '', innerHTML: '', textContent: '', get innerText() { return this.textContent; }, value: '', hidden: false, disabled: false, title: '',
+    dataset: {}, style: {}, children: [], parentNode: null, classList: classListOf(), attrs,
+    setAttribute(name, value) { attrs[name] = String(value); }, getAttribute(name) { return Object.prototype.hasOwnProperty.call(attrs, name) ? attrs[name] : null; },
+    addEventListener(type, fn) { listeners.set(type, [...(listeners.get(type) || []), fn]); }, removeEventListener() {}, listeners,
+    focus() {}, blur() {}, select() {}, contains(node) { return node === this; }, closest() { return null; },
+    querySelector() { return null; }, querySelectorAll() { return []; }, insertAdjacentHTML() {},
+    appendChild(child) { this.children.push(child); child.parentNode = this; return child; }, remove() {},
+    getBoundingClientRect() { return { left: 0, top: 0, width: 300, height: 40, right: 300, bottom: 40 }; },
+    scrollHeight: 40, offsetHeight: 40, clientHeight: 40, scrollTop: 0,
+  };
+}
+const usagePercent = pct => ({ log_bytes: pct, log_max: 100, blob_bytes: 0, blob_max: 100, blobs: 0, blobs_max: 10 });
+test('D6b: the composer send of a room at 98 % that answers 507 keeps the room full across list polls, with the draft in the composer', async () => {
+  const v = roomView({ usage: usagePercent(98) });
+  let composer = null, posts = 0;
+  const api = async (path, opts) => {
+    if (path === '/api/team/subscriptions') return roomAnswer([v]);
+    if (opts && opts.method === 'POST') { posts++; throw Object.assign(new Error('{"error":"server_full"}'), { status: 507 }); }
+  };
+  const f = roomFixture(api, { panel: { select() {}, removed() {}, changed: () => composer?.refreshDestination() } });
+  const alerts = [];
+  const roots = {};
+  for (const id of ['recovery', 'destinationPeople', 'destinationAgent', 'destination', 'sendbtn', 'promptbar', 'prompt', 'attstage', 'attmenu', 'attimg', 'attfile', 'attadd']) roots[id] = composerElement();
+  try {
+    await openRoom(f, v);
+    composer = createComposerFeature({
+      roots,
+      document: { execCommand: () => false, activeElement: null, body: composerElement(), documentElement: composerElement(), createElement: () => composerElement(), addEventListener() {}, removeEventListener() {} },
+      storage: { getItem: () => null, setItem() {}, removeItem() {} },
+      sel: () => 'team/' + guestKey(v),
+      nodeById: () => null,
+      alert: message => alerts.push(message),
+      esc: text => String(text),
+      icons: {},
+      now: () => 1_000_000,
+      agentAllowed: () => false,
+      peopleContext: () => f.feature.peopleContext(),
+      sendPeople: (...args) => f.feature.sendPeople(...args),
+    });
+    composer.bind();
+    composer.onSelect();
+    await f.feature.settled();
+    composer.setPromptText('saved text');
+    await composer.sendPrompt();
+    await f.feature.settled();
+    assert.equal(posts, 1, 'the composer posted once');
+    assert.ok(alerts.includes('This group is full — ask the server operator'), 'the send says the group is full: ' + alerts.join(' | '));
+    assert.equal(f.feature.peopleContext().writable, false, 'the room is full for the composer');
+    assert.equal(roots.prompt.attrs.contenteditable, 'false', 'the composer is off');
+    assert.equal(roots.promptbar.classList.contains('closed'), true, 'the composer bar is closed');
+    assert.equal(composer.promptText(), 'saved text', 'the draft stays in the composer');
+    assert.equal(f.get('gueststate').textContent, 'This group is full — ask the server operator', 'the header says the group is full');
+    // The list still says 98 %; a poll must keep the room full.
+    await f.feature.refresh();
+    await f.feature.settled();
+    assert.equal(f.feature.peopleContext().writable, false, 'a list at 98 % after the refusal keeps the room full');
+    assert.equal(f.get('gueststate').textContent, 'This group is full — ask the server operator', 'the header still says the group is full after a poll');
+    composer.refreshDestination();
+    assert.equal(roots.prompt.attrs.contenteditable, 'false', 'the composer stays off after a poll');
+    assert.equal(composer.promptText(), 'saved text', 'the draft is still in the composer');
+  } finally {
+    composer?.destroy();
+    f.feature.destroy();
+  }
+});
+
+test('G6: the details list the members A–Z and say who renamed the group', async () => {
+  const v = roomView({ renamed_by: RBEN, renamed_by_name: 'Ben', renamed_at: '2026-11-30T09:00:00.000Z' });
+  const f = roomFixture(async () => roomAnswer([v]));
+  await openRoom(f, v);
+  const items = f.get('chatmembers').innerHTML;
+  assert.ok(items.indexOf('Ada') >= 0 && items.indexOf('Ben') > items.indexOf('Ada'), items);
+  assert.match(items, /Renamed by Ben/);
+});
+
+test('G6: rename in the header and leave on the card follow the room kind: group both; general and a live direct none; an ended direct a local removal', async () => {
+  const group = roomView({});
+  const f = roomFixture(async () => roomAnswer([group]));
+  await openRoom(f, group);
+  assert.equal(f.feature.tab.leaveLabel('team/' + guestKey(group)), 'Leave group');
+  assert.equal(f.get('roomrename').hidden, false);
+  const general = roomView({ chat: '0000000000000000', title: 'general', kind: 'general', generation: 'g0', members: undefined });
+  const g = roomFixture(async () => roomAnswer([general], roomDir([{ chat: '0000000000000000', title: 'general', kind: 'general', member_count: 3, joined: true }])));
+  await openRoom(g, general);
+  assert.equal(g.feature.tab.leaveLabel('team/' + guestKey(general)), '');
+  assert.equal(g.get('roomrename').hidden, true);
+  const live = roomView({ chat: 'chat-ben', generation: 'd1', title: '', kind: 'direct', peer: { seat: RBEN, name: 'Ben' } });
+  const h = roomFixture(async () => roomAnswer([live]));
+  await openRoom(h, live);
+  assert.equal(h.feature.tab.leaveLabel('team/' + guestKey(live)), '');
+  const ended = roomView({ chat: 'chat-ben', generation: 'd1', title: '', kind: 'direct', state: 'ended', peer: { seat: RBEN, name: 'Ben' } });
+  const k = roomFixture(async () => roomAnswer([ended]));
+  await openRoom(k, ended);
+  assert.equal(k.feature.tab.leaveLabel('team/' + guestKey(ended)), 'Remove local copy');
+  assert.equal(k.get('roomrename').hidden, true);
+});
+
+test('G6: an ordinary shared chat keeps today\'s leave label and no rename', async () => {
+  const ordinary = { server: RS, owner: RBEN, owner_name: 'Ben', server_name: 'lab', access: 'write', state: 'live', title: 'Ben chat', chat: 'ben-chat', generation: 'x1', first_seen: '2026-11-12T09:30:00Z', mirror_last: 0, comments_last: 0, seen_mirror: 0, seen_comments: 0 };
+  const f = roomFixture(async () => ({ subscriptions: [ordinary], servers: [{ id: RS, delivery: 'ok' }], truncated: false }));
+  await openRoom(f, ordinary);
+  assert.equal(f.feature.tab.leaveLabel('team/' + guestKey(ordinary)), 'Leave shared chat and remove local copy');
+  assert.equal(f.get('roomrename').hidden, true);
+});
+
+test('G6: leave asks with the room text; cancel keeps the room open', async () => {
+  const v = roomView({});
+  const f = roomFixture(async () => roomAnswer([v]), { confirmAnswer: false });
+  await openRoom(f, v);
+  f.feature.tab.leave('team/' + guestKey(v));
+  assert.deepEqual(f.counts.confirms, ['Leave seminar?']);
+  assert.equal(f.feature.tab.selected(), 'team/' + guestKey(v));
+  assert.equal(f.counts.removed || 0, 0);
+});
+
+test('G6: the last member is told that leaving deletes the group', async () => {
+  const v = roomView({ members: [{ seat: RADA, name: 'Ada', access: 'write' }] });
+  const f = roomFixture(async () => roomAnswer([v]), { confirmAnswer: false });
+  await openRoom(f, v);
+  f.feature.tab.leave('team/' + guestKey(v));
+  assert.deepEqual(f.counts.confirms, ['You are the last member. Leaving deletes seminar and its messages for everyone.']);
+});
+
+test('G6: a leave that succeeds removes the room and moves focus to the list; a second activation is ignored', async () => {
+  const v = roomView({});
+  let deletes = 0;
+  let subs = [v];
+  const api = async (path, opts) => {
+    if (path === '/api/team/subscriptions') return roomAnswer(subs);
+    if (opts && opts.method === 'DELETE') { deletes++; subs = []; return null; }
+  };
+  const f = roomFixture(api);
+  await openRoom(f, v);
+  f.feature.tab.leave('team/' + guestKey(v));
+  f.feature.tab.leave('team/' + guestKey(v));
+  await f.feature.settled();
+  assert.equal(deletes, 1);
+  assert.equal(f.counts.removed, 1);
+  assert.equal(f.doc.activeElement, f.get('cardlist'));
+});
+
+test('G6: a failed leave shows the note and can be tried again', async () => {
+  const v = roomView({});
+  const api = async (path, opts) => {
+    if (path === '/api/team/subscriptions') return roomAnswer([v]);
+    if (opts && opts.method === 'DELETE') throw Object.assign(new Error('{"error":"unreachable"}'), { status: 502 });
+  };
+  const f = roomFixture(api);
+  await openRoom(f, v);
+  f.feature.tab.leave('team/' + guestKey(v));
+  await f.feature.settled();
+  assert.equal(f.get('guestnote').textContent, 'The server could not be reached. Try again later.');
+  f.feature.tab.leave('team/' + guestKey(v));
+  assert.equal(f.counts.confirms.length, 2, 'the failed leave can be repeated');
+});
+
+test('G6: the rename sheet is prefilled, and stays disabled with each error text until the title is valid', async () => {
+  const v = roomView({});
+  const dir = roomDir([{ chat: 'seminar-chat', title: 'seminar', kind: 'group', member_count: 2, joined: true }, { chat: 'journal-chat', title: 'Journal', kind: 'group', member_count: 1, joined: true }]);
+  const f = roomFixture(async () => roomAnswer([v], dir));
+  await openRoom(f, v);
+  click(f, 'roomrename');
+  assert.deepEqual(f.sheets, ['#roomsheet']);
+  assert.equal(f.get('roomsheettitle').value, 'seminar');
+  assert.equal(f.get('roomsheetprimary').disabled, false);
+  const cases = [['', 'Use 1–80 characters'], ['bad\u0007', 'No control characters'], [' x', 'No spaces at the start or end'], ['journal', 'A group with this name exists']];
+  for (const [title, text] of cases) {
+    f.get('roomsheettitle').value = title;
+    f.feature.roomSheetInput?.();
+    assert.equal(f.get('roomsheetprimary').disabled, true, JSON.stringify(title));
+    assert.equal(f.get('roomsheetnote').textContent, text, JSON.stringify(title));
+  }
+});
+
+test('G6: a rename answered 409 shows the taken text inline, keeps the sheet open and focuses the field', async () => {
+  const v = roomView({});
+  const api = async (path, opts) => {
+    if (path === '/api/team/subscriptions') return roomAnswer([v]);
+    if (opts && opts.method === 'PUT') throw Object.assign(new Error('{"error":"title_taken"}'), { status: 409 });
+  };
+  const f = roomFixture(api);
+  await openRoom(f, v);
+  click(f, 'roomrename');
+  f.get('roomsheettitle').value = 'Other';
+  f.feature.roomSheetInput?.();
+  click(f, 'roomsheetprimary');
+  await f.feature.settled();
+  assert.equal(f.get('roomsheetnote').textContent, 'A group with this name exists');
+  assert.equal(f.counts.closes, 0);
+  assert.equal(f.doc.activeElement, f.get('roomsheettitle'));
+});
+
+test('G6: a rename that succeeds updates the header and closes the sheet, focus back on the opener', async () => {
+  const v = roomView({});
+  let title = 'seminar';
+  const api = async (path, opts) => {
+    if (path === '/api/team/subscriptions') return roomAnswer([roomView({ title })]);
+    if (opts && opts.method === 'PUT') { title = 'Seminar II'; return roomView({ title }); }
+  };
+  const f = roomFixture(api);
+  await openRoom(f, v);
+  click(f, 'roomrename');
+  f.get('roomsheettitle').value = 'Seminar II';
+  f.feature.roomSheetInput?.();
+  click(f, 'roomsheetprimary');
+  await f.feature.settled();
+  assert.equal(f.get('chattitle').textContent, 'Seminar II');
+  assert.equal(f.counts.closes, 1);
+  assert.equal(f.doc.activeElement, f.get('roomrename'));
+});
+
+test('G6: the cancel button closes the sheet and restores focus to the opener', async () => {
+  const v = roomView({});
+  const f = roomFixture(async () => roomAnswer([v]));
+  await openRoom(f, v);
+  click(f, 'roomrename');
+  click(f, 'roomsheetcancel');
+  assert.equal(f.counts.closes, 1);
+  assert.equal(f.doc.activeElement, f.get('roomrename'));
+});
+
+test('G6: a late rename answer after the sheet closed is dropped', async () => {
+  const v = roomView({});
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  let title = 'seminar';
+  const api = async (path, opts) => {
+    if (path === '/api/team/subscriptions') return roomAnswer([roomView({ title })]);
+    if (opts && opts.method === 'PUT') { await gate; title = 'Late'; return roomView({ title: 'Late' }); }
+  };
+  const f = roomFixture(api);
+  await openRoom(f, v);
+  click(f, 'roomrename');
+  f.get('roomsheettitle').value = 'Late';
+  f.feature.roomSheetInput?.();
+  click(f, 'roomsheetprimary');
+  click(f, 'roomsheetcancel');
+  release();
+  await f.feature.settled();
+  assert.equal(f.get('chattitle').textContent, 'seminar');
+});
+
+test('G6: the create sheet from (+) opens a new group and shows it', async () => {
+  const v = roomView({});
+  const created = roomView({ chat: 'new-chat', generation: 'n1', title: 'Journal club' });
+  let makes = false;
+  const api = async (path, opts) => {
+    if (path === '/api/team/subscriptions') return roomAnswer(makes ? [v, created] : [v]);
+    if (opts && opts.method === 'POST') { makes = true; return created; }
+  };
+  const f = roomFixture(api);
+  await openRoom(f, v);
+  f.feature.tab.hubNew(RS);
+  assert.deepEqual(f.sheets, ['#roomsheet']);
+  assert.equal(f.get('roomsheetprimary').textContent, 'Create');
+  f.get('roomsheettitle').value = 'Journal club';
+  f.feature.roomSheetInput?.();
+  click(f, 'roomsheetprimary');
+  await f.feature.settled();
+  assert.deepEqual(f.counts.selects, ['team/' + guestKey(created)]);
+  assert.equal(f.counts.closes, 1);
+});
+
+test('G6: a late create answer after the sheet was cancelled opens nothing', async () => {
+  const v = roomView({});
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const late = roomView({ chat: 'late', generation: 'l1', title: 'Late' });
+  const api = async (path, opts) => {
+    if (path === '/api/team/subscriptions') return roomAnswer([v]);
+    if (opts && opts.method === 'POST') { await gate; return late; }
+  };
+  const f = roomFixture(api);
+  await openRoom(f, v);
+  f.feature.tab.hubNew(RS);
+  f.get('roomsheettitle').value = 'Late';
+  f.feature.roomSheetInput?.();
+  click(f, 'roomsheetprimary');
+  click(f, 'roomsheetcancel');
+  release();
+  await f.feature.settled();
+  assert.deepEqual(f.counts.selects, [], 'nothing new opened');
+});
+
+test('G6: a poll that removes the open room closes it and reports it removed', async () => {
+  const v = roomView({});
+  let subs = [v];
+  const f = roomFixture(async () => roomAnswer(subs));
+  await openRoom(f, v);
+  subs = [];
+  await f.feature.refresh();
+  await f.feature.settled();
+  assert.equal(f.counts.removed, 1);
+  click(f, 'roomrename');
+  assert.deepEqual(f.sheets, [], 'a closed room cannot be renamed');
+});
+
+// G6: the header's rename button follows the open view and the selection.
+test('G6: syncHeaderButtons follows the open room and whether the chat is received', async () => {
+  const group = roomView({});
+  const general = roomView({ chat: '0000000000000000', title: 'general', kind: 'general', generation: 'g0', members: undefined });
+  const ordinary = { server: RS, owner: RBEN, owner_name: 'Ben', server_name: 'lab', access: 'write', state: 'live', title: 'Ben chat', chat: 'ben-chat', generation: 'x1', first_seen: '2026-11-12T09:30:00Z', mirror_last: 0, comments_last: 0, seen_mirror: 0, seen_comments: 0 };
+  const f = roomFixture(async () => roomAnswer([group, general, ordinary], roomDir([{ chat: 'seminar-chat', title: 'seminar', kind: 'group', member_count: 2, joined: true }, { chat: '0000000000000000', title: 'general', kind: 'general', member_count: 3, joined: true }])));
+  await f.feature.refresh();
+  await f.feature.settled();
+  f.feature.syncHeaderButtons(true);
+  assert.equal(f.get('roomrename').hidden, true, 'no open room: no rename');
+  f.feature.selectActivity('team/' + guestKey(group));
+  f.feature.syncHeaderButtons(false);
+  assert.equal(f.get('roomrename').hidden, true, 'a chat that is not received has no rename');
+  f.feature.syncHeaderButtons(true);
+  assert.equal(f.get('roomrename').hidden, false);
+  f.feature.selectActivity('team/' + guestKey(general));
+  f.feature.syncHeaderButtons(true);
+  assert.equal(f.get('roomrename').hidden, true, 'general cannot be renamed');
+  f.feature.selectActivity('team/' + guestKey(ordinary));
+  f.feature.syncHeaderButtons(true);
+  assert.equal(f.get('roomrename').hidden, true);
+});
+
+test('G6: Escape closes the room sheet and restores focus to the opener', async () => {
+  const v = roomView({});
+  const f = roomFixture(async () => roomAnswer([v]));
+  await openRoom(f, v);
+  click(f, 'roomrename');
+  f.get('roomsheet').listeners.get('keydown')({ key: 'Escape' });
+  assert.equal(f.counts.closes, 1);
+  assert.equal(f.doc.activeElement, f.get('roomrename'));
+});
+
+test('G6: a rename answered after the selection moved on is dropped', async () => {
+  const v = roomView({});
+  const other = { server: RS, owner: RBEN, owner_name: 'Ben', server_name: 'lab', access: 'write', state: 'live', title: 'Ben chat', chat: 'ben-chat', generation: 'x1', first_seen: '2026-11-12T09:30:00Z', mirror_last: 0, comments_last: 0, seen_mirror: 0, seen_comments: 0 };
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  let title = 'seminar';
+  const api = async (path, opts) => {
+    if (path === '/api/team/subscriptions') return roomAnswer([roomView({ title }), other]);
+    if (opts && opts.method === 'PUT') { await gate; title = 'Moved on'; return roomView({ title }); }
+  };
+  const f = roomFixture(api);
+  await openRoom(f, v);
+  click(f, 'roomrename');
+  f.get('roomsheettitle').value = 'Moved on';
+  f.feature.roomSheetInput();
+  click(f, 'roomsheetprimary');
+  f.feature.selectActivity('team/' + guestKey(other));
+  release();
+  await f.feature.settled();
+  assert.equal(f.counts.closes, 0, 'the sheet is not closed for a chat that is no longer open');
+  assert.notEqual(f.get('chattitle').textContent, 'Moved on');
+});
+
+// G6: a rename or create that fails without a readable code, or with the server unreachable.
+test('G6: a sheet answer with no readable code, or an unreachable server, says so inline', async () => {
+  const v = roomView({});
+  let mode = 'plain';
+  const api = async (path, opts) => {
+    if (path === '/api/team/subscriptions') return roomAnswer([v]);
+    if (opts && opts.method === 'PUT' && mode === 'plain') throw Object.assign(new Error('not json'), { status: 500 });
+    if (opts && opts.method === 'PUT') throw Object.assign(new Error('{"error":"unreachable"}'), { status: 502 });
+  };
+  const f = roomFixture(api);
+  await openRoom(f, v);
+  click(f, 'roomrename');
+  f.get('roomsheettitle').value = 'Other';
+  f.feature.roomSheetInput();
+  click(f, 'roomsheetprimary');
+  await f.feature.settled();
+  assert.equal(f.get('roomsheetnote').textContent, 'That did not work. Try again.');
+  mode = 'unreachable';
+  click(f, 'roomsheetprimary');
+  await f.feature.settled();
+  assert.equal(f.get('roomsheetnote').textContent, 'The server could not be reached. Try again later.');
+  assert.equal(f.counts.closes, 0);
+});
+
+// G6: a sheet answer that fails after the sheet was cancelled is dropped.
+test('G6: a sheet error that arrives after the sheet was cancelled is dropped', async () => {
+  const v = roomView({});
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const api = async (path, opts) => {
+    if (path === '/api/team/subscriptions') return roomAnswer([v]);
+    if (opts && opts.method === 'PUT') { await gate; throw Object.assign(new Error('{"error":"title_taken"}'), { status: 409 }); }
+  };
+  const f = roomFixture(api);
+  await openRoom(f, v);
+  click(f, 'roomrename');
+  f.get('roomsheettitle').value = 'Other';
+  f.feature.roomSheetInput();
+  click(f, 'roomsheetprimary');
+  click(f, 'roomsheetcancel');
+  release();
+  await f.feature.settled();
+  assert.equal(f.get('roomsheetnote').textContent, '');
+  assert.equal(f.counts.closes, 1, 'only the cancel closed the sheet');
+});
+
+// G6: the primary button sends nothing while no sheet is open or the title is invalid.
+test('G6: the sheet sends nothing with no sheet open or an invalid title', async () => {
+  const v = roomView({});
+  let writes = 0;
+  const api = async (path, opts) => {
+    if (path === '/api/team/subscriptions') return roomAnswer([v]);
+    if (opts && opts.method) writes++;
+  };
+  const f = roomFixture(api);
+  await openRoom(f, v);
+  click(f, 'roomsheetprimary');
+  await f.feature.settled();
+  click(f, 'roomsheetcancel');
+  assert.equal(f.counts.closes, 0, 'cancel with no sheet open closes nothing');
+  click(f, 'roomrename');
+  f.get('roomsheettitle').value = '';
+  f.feature.roomSheetInput();
+  click(f, 'roomsheetprimary');
+  await f.feature.settled();
+  assert.equal(writes, 0);
+});
+
+// G6: the room panel's edge cases: a direct chat whose server is not in the
+// directory, a direct chat with no peer, an unnamed group at the limit, a rename
+// with no date, and a sheet opened or checked with no directory entry.
+test('G6: room panel edge cases cover unnamed rooms, missing peers, undated renames and sheets without a directory', async () => {
+  const dm = roomView({ chat: 'chat-x', generation: 'x1', title: '', kind: 'direct', peer: { seat: RBEN, name: 'Ben' } });
+  const a = roomFixture(async () => roomAnswer([dm], []));
+  await openRoom(a, dm);
+  assert.equal(a.get('chattitle').textContent, 'Ben');
+
+  const nopeer = roomView({ chat: 'chat-np', generation: 'x2', title: '', kind: 'direct' });
+  const b = roomFixture(async () => roomAnswer([nopeer]));
+  await openRoom(b, nopeer);
+  assert.equal(b.get('chattitle').textContent, 'Someone');
+
+  const unnamed = roomView({ title: '', usage: { log_bytes: 96, log_max: 100, blob_bytes: 0, blob_max: 100, blobs: 0, blobs_max: 10 }, renamed_by: RBEN, renamed_by_name: 'Ben' });
+  const c = roomFixture(async () => roomAnswer([unnamed]));
+  await openRoom(c, unnamed);
+  assert.equal(c.get('chattitle').textContent, 'Untitled chat');
+  assert.equal(c.get('gueststate').textContent, 'Untitled chat is 96 % full (messages) — ask the server operator');
+  assert.match(c.get('chatmembers').innerHTML, /Renamed by Ben<\/li>/);
+  click(c, 'roomrename');
+  assert.equal(c.get('roomsheettitle').value, '');
+  c.feature.tab.hubNew('dddddddddddddddddddddddddddddddd');
+  assert.equal(c.sheets.at(-1), '#roomsheet');
+  c.feature.roomSheetInput();
+  assert.equal(c.get('roomsheetprimary').disabled, true);
+  click(c, 'roomsheetcancel');
+  c.feature.roomSheetInput();
+  assert.equal(c.get('roomsheetprimary').disabled, true, 'no sheet, nothing to create');
+});
+
+// G6b (review-G6 B3, B4, B6): the room panel shows no sharing disclosure, its
+// status line is the limit line only, a limit line at high or full is a warning,
+// and the sheet shows no error until the user types and submits on Enter.
+test('G6b B3: a room has no sharing disclosure in the header', async () => {
+  const v = roomView({});
+  const f = roomFixture(async () => roomAnswer([v]));
+  await openRoom(f, v);
+  assert.equal(f.get('chathead').children.length, 0, 'no sharing disclosure is added to the chat header');
+});
+
+test('G6b B6: the limit line is a warning at high and full only', async () => {
+  for (const [used, warn] of [[10, false], [85, false], [96, true], [100, true]]) {
+    const v = roomView({ usage: { log_bytes: used, log_max: 100, blob_bytes: 0, blob_max: 100, blobs: 0, blobs_max: 10 } });
+    const f = roomFixture(async () => roomAnswer([v]));
+    await openRoom(f, v);
+    assert.equal(((f.get('gueststate').className) || '').includes('warn'), warn, 'usage ' + used);
+  }
+});
+
+test('G6b B4: the sheet shows no error before the user types, and Enter submits a valid title', async () => {
+  const v = roomView({});
+  let makes = 0;
+  const api = async (path, opts) => {
+    if (path === '/api/team/subscriptions') return roomAnswer([v]);
+    if (opts && opts.method === 'POST') { makes++; return roomView({ chat: 'n', generation: 'n1', title: 'Journal' }); }
+  };
+  const f = roomFixture(api);
+  await openRoom(f, v);
+  f.feature.tab.hubNew(RS);
+  assert.equal(f.get('roomsheetnote').textContent, '', 'no error on an untouched field');
+  assert.equal(f.get('roomsheetprimary').disabled, true);
+  f.get('roomsheettitle').value = '';
+  f.get('roomsheettitle').listeners.get('input')();
+  assert.equal(f.get('roomsheetnote').textContent, 'Use 1–80 characters', 'the error shows after typing');
+  f.get('roomsheettitle').value = 'Journal';
+  f.get('roomsheettitle').listeners.get('input')();
+  assert.equal(f.get('roomsheetnote').textContent, '');
+  f.get('roomsheettitle').listeners.get('keydown')({ key: 'Enter' });
+  await f.feature.settled();
+  assert.equal(makes, 1, 'Enter submits a valid title');
+});
+
+test('G6b B4: Enter does nothing while the title is invalid', async () => {
+  const v = roomView({});
+  let makes = 0;
+  const api = async (path, opts) => {
+    if (path === '/api/team/subscriptions') return roomAnswer([v]);
+    if (opts && opts.method === 'POST') makes++;
+  };
+  const f = roomFixture(api);
+  await openRoom(f, v);
+  f.feature.tab.hubNew(RS);
+  f.get('roomsheettitle').value = '';
+  f.get('roomsheettitle').listeners.get('keydown')({ key: 'Enter' });
+  await f.feature.settled();
+  assert.equal(makes, 0);
+});
+
+// G7 pins (else-less if arms the branch gate cannot see).
+// Each list resets roomFullByPost (G9a D4: an unconditional reset). A list that still
+// shows the room full keeps the composer closed through the level, and a later list
+// below full reopens it.
+test('G7 pin: a list that still shows the room full keeps the composer closed, and one below full reopens it', async () => {
+  const v = roomView({});
+  const full = { log_bytes: 100, log_max: 100, blob_bytes: 0, blob_max: 100, blobs: 0, blobs_max: 10 };
+  const ok = { log_bytes: 10, log_max: 100, blob_bytes: 0, blob_max: 100, blobs: 0, blobs_max: 10 };
+  let subs = [v];
+  const api = async (path, opts) => {
+    if (path === '/api/team/subscriptions') return roomAnswer(subs);
+    if (opts && opts.method === 'POST') throw Object.assign(new Error('{"error":"storage_full"}'), { status: 507 });
+  };
+  const f = roomFixture(api);
+  await openRoom(f, v);
+  await f.feature.sendPeople(guestKey(v), 'hello').catch(() => {});
+  assert.equal(f.feature.peopleContext().writable, false);
+  subs = [roomView({ usage: full })];
+  await f.feature.refresh();
+  await f.feature.settled();
+  assert.equal(f.feature.peopleContext().writable, false, 'still full: closed');
+  assert.match(f.get('gueststate').textContent, /This group is full/, 'the header is refreshed after the full list');
+  subs = [roomView({ usage: ok })];
+  await f.feature.refresh();
+  await f.feature.settled();
+  assert.equal(f.feature.peopleContext().writable, true, 'below full: reopened');
+});
+
+// The false arm of hubFailed's toast guard: with no toast callback a failed join
+// opens nothing and does not throw.
+test('G7 pin: a failed join with no toast callback opens nothing and does not throw', async () => {
+  const opened = [];
+  const api = async (path) => {
+    if (path === LIST_PATH) return hubAnswer([hubRoom({})], false);
+    throw Object.assign(new Error('{"error":"unreachable"}'), { status: 502 });
+  };
+  const f = hubFixture(api, { panel: { select(id) { opened.push(id); } } });
+  await f.feature.refresh();
+  await f.feature.settled();
+  await f.feature.tab.hubJoin(HUB_SRV, 'journal-chat');
+  await f.feature.settled();
+  assert.deepEqual(opened, []);
+});
+
+/* G4: People edits — rendering, in-place updates, owner copies, classification and D7 captures.
+   Synthetic fixtures only (Ada, Ben, Chen). The fake DOM is string-based, so in-place updates are
+   checked on a turn stub that records every write the sync makes to a rendered bubble. */
+const editRecord = (seq, target, text, author = "ben", at = "t" + seq) => ({v:1, t:"edit", seq, key:"e/" + String(seq).padStart(16, "0"), target, text, at, author, mine:false});
+const editsAnswer = (entries, next, edits = [], more = false) => ({...commentsAnswer(entries, next, more), edits});
+function editTurnStub(cseq, gkey, extra = {}, bodyDataset = {}) {
+  const writes = {body:[], label:[], structure:[]};
+  const body = {dataset:bodyDataset, set innerHTML(value) { writes.body.push(value); }, get innerHTML() { return ""; }};
+  const label = {set innerHTML(value) { writes.label.push(value); }, get innerHTML() { return writes.label.at(-1) ?? ""; }};
+  const bubble = {insertAdjacentHTML() { writes.structure.push("bubble-insert"); }, remove() { writes.structure.push("bubble-remove"); }};
+  const control = {dataset:{}, remove() { writes.structure.push("control-remove"); }};
+  const parts = {"[data-edit-body]":body, "[data-edit-label]":label, "[data-reaction-chips]":{innerHTML:""}, "[data-reaction-entry]":control, ".bubble":bubble};
+  return {writes, body, dataset:{cseq:String(cseq), gkey, ...extra}, querySelector: selector => parts[selector] ?? null,
+    insertAdjacentHTML() { writes.structure.push("turn-insert"); }, remove() { writes.structure.push("turn-remove"); }};
+}
+
+test("a People edit in the same page renders the current text, and a later page updates the rendered bubble in place", async () => {
+  const view = {...base, access:"write", comments_last:3, people_copy_instance:undefined};
+  const key = guestKey(view), stub = editTurnStub(1, key);
+  let polls = 0;
+  const f = nativeViewFixture(async path => path === "/api/team/subscriptions" ? list([view], [{id:"s", delivery:"ok"}]) : readAnswer([], 0, false, view),
+    async path => {
+      const after = new URL(path, "http://scimux").searchParams.get("after");
+      polls++;
+      if (after === "0") return editsAnswer([{seq:1, anchor:0, author:"ben", mine:false, text:"draft v1", at:"t1"}], 1);
+      return editsAnswer([], 3, [editRecord(2, 1, "draft v2"), editRecord(3, 1, "draft v3")]);
+    }, undefined, {reactionTurns:[stub]});
+  f.feature.tick(); await f.feature.settled(); f.open(); await f.feature.settled();
+  assert.equal(polls, 1);
+  assert.match(f.get("msgs").innerHTML, /<div class="gtext" data-edit-body><p>draft v1<\/p><\/div>/);
+  assert.deepEqual(stub.writes.body, []);
+  f.setTime(5000); f.feature.tick(); await f.feature.settled();
+  assert.equal(polls, 2);
+  assert.deepEqual(stub.writes.body, ["<p>draft v3</p>"], "the latest valid edit replaces the text in the rendered node");
+  assert.equal(stub.writes.label.at(-1), '<span class="edited-label" title="Edited t3">edited</span>');
+  assert.deepEqual(stub.writes.structure, [], "the turn, its bubble, its controls and its chips keep their nodes");
+  f.feature.destroy();
+});
+
+test("a People edit in the same page renders edited at once, and an edit by anyone but the target author is ignored", async () => {
+  const view = {...base, access:"write", comments_last:3, people_copy_instance:undefined};
+  const f = nativeViewFixture(async path => path === "/api/team/subscriptions" ? list([view], [{id:"s", delivery:"ok"}]) : readAnswer([], 0, false, view),
+    async () => editsAnswer([{seq:1, anchor:0, author:"ben", mine:false, text:"draft v1", at:"t1"}], 3,
+      [editRecord(2, 1, "draft v2"), editRecord(3, 1, "forged", "chen")]));
+  f.feature.tick(); await f.feature.settled(); f.open(); await f.feature.settled();
+  const html = f.get("msgs").innerHTML;
+  assert.match(html, /<div class="gtext" data-edit-body data-edit-shown="draft v2"><p>draft v2<\/p><\/div><span data-edit-label><span class="edited-label" title="Edited t2">edited<\/span><\/span>/);
+  assert.doesNotMatch(html, /draft v1|forged/);
+  f.feature.destroy();
+});
+
+test("a turn whose editor is open is not touched by an incoming edit", async () => {
+  const view = {...base, access:"write", comments_last:4, people_copy_instance:undefined};
+  const key = guestKey(view), editing = editTurnStub(1, key, {editing:""}), idle = editTurnStub(2, key);
+  const f = nativeViewFixture(async path => path === "/api/team/subscriptions" ? list([view], [{id:"s", delivery:"ok"}]) : readAnswer([], 0, false, view),
+    async path => new URL(path, "http://scimux").searchParams.get("after") === "0"
+      ? editsAnswer([{seq:1, anchor:0, author:"ben", mine:false, text:"draft v1", at:"t1"}, {seq:2, anchor:0, author:"ben", mine:false, text:"draft v1b", at:"t1b"}], 2)
+      : editsAnswer([], 4, [editRecord(3, 1, "draft v2"), editRecord(4, 2, "draft v2b")]), undefined, {reactionTurns:[editing, idle]});
+  f.feature.tick(); await f.feature.settled(); f.open(); await f.feature.settled();
+  f.setTime(5000); f.feature.tick(); await f.feature.settled();
+  assert.deepEqual(idle.writes.body, ["<p>draft v2b</p>"], "an idle turn takes the edit");
+  assert.deepEqual(editing.writes, {body:[], label:[], structure:[]}, "an open editor's turn is left exactly as it was");
+  f.feature.destroy();
+});
+
+test("file comments show an edit in place of their caption and keep their files, and an empty edit leaves files only", () => {
+  const key = guestKey(base), copy = "c".repeat(32);
+  const files = [{id:"a".repeat(16), sha256:"b".repeat(64), size:10, name:"notes.txt", mime:"text/plain"}];
+  const captioned = {seq:1, anchor:0, author:"ben", mine:false, text:"caption v1", at:"t1", attachments:files};
+  const replaced = guestMessageHTML({...captioned, edit:{text:"draft v2", at:"t2", edited:true}}, {}, "", {}, key, "", "", undefined, copy, [], true);
+  assert.match(replaced, /data-edit-shown="draft v2"><p>draft v2<\/p><\/div>/);
+  assert.doesNotMatch(replaced, /caption v1/);
+  assert.match(replaced, /class="attrow"/);
+  assert.match(replaced, /notes\.txt/);
+  const emptied = guestMessageHTML({...captioned, edit:{text:"", at:"t2", edited:true}}, {}, "", {}, key, "", "", undefined, copy, [], true);
+  assert.match(emptied, /<div class="gtext" data-edit-body data-edit-shown=""><\/div>/);
+  assert.doesNotMatch(emptied, /caption v1/);
+  assert.match(emptied, /notes\.txt/);
+});
+
+test("guest bubbles without an edit carry an empty label slot, and an edit escapes its attribute value", () => {
+  const plain = guestMessageHTML({seq:1, anchor:0, author:"ben", mine:false, text:"draft v1", at:"t1"}, {}, "", {}, "", "", "", undefined, "", [], true);
+  assert.match(plain, /<div class="gtext" data-edit-body>[\s\S]*draft v1[\s\S]*<\/div><span data-edit-label><\/span>/);
+  assert.doesNotMatch(plain, /edited/);
+  const quoted = guestMessageHTML({seq:1, anchor:0, author:"ben", mine:false, text:"draft v1", at:"t1", edit:{text:'say "v2"', at:"t2", edited:true}}, {}, "", {}, "", "", "", undefined, "", [], true);
+  assert.match(quoted, /data-edit-shown="say &quot;v2&quot;"/);
+  assert.match(quoted, /title="Edited t2"/);
+});
+
+test("the edited label and the edit body are styled, with the label in the bubble's own colour on owner bubbles", () => {
+  const css = readFileSync(new URL("../css/chat.css", import.meta.url), "utf8");
+  assert.match(css, /\.gtext\s*\{[^}]*display:\s*contents/);
+  assert.match(css, /\.edited-label\s*\{[^}]*color:\s*var\(--dim\)/);
+  assert.match(css, /\.turn\.user \.edited-label\s*\{[^}]*color:\s*inherit/);
+});
+
+test("an edit that no longer applies restores the original text of a rendered bubble", async () => {
+  const view = {...base, access:"write", comments_last:1, people_copy_instance:undefined};
+  const key = guestKey(view), stub = editTurnStub(1, key, {}, {editShown:"draft v2"});
+  const f = nativeViewFixture(async path => path === "/api/team/subscriptions" ? list([view], [{id:"s", delivery:"ok"}]) : readAnswer([], 0, false, view),
+    async () => editsAnswer([{seq:1, anchor:0, author:"ben", mine:false, text:"draft v1", at:"t1"}], 1), undefined, {reactionTurns:[stub]});
+  f.feature.tick(); await f.feature.settled(); f.open(); await f.feature.settled();
+  assert.deepEqual(stub.writes.body, ["<p>draft v1</p>"]);
+  assert.equal(stub.body.dataset.editShown, undefined, "the rendered edit marker is removed with the edit");
+  assert.deepEqual(stub.writes.structure, []);
+  f.feature.destroy();
+});
+
+test("an owner copy collects People edits, exposes their display state and changes its render when an edit arrives", async () => {
+  const copy = "d".repeat(32), view = {...base, access:"owner", state:"live", people_copy_instance:copy, local_order:0};
+  let published = false, ownerChanges = 0;
+  const f = nativeViewFixture(async path => path === "/api/team/subscriptions" ? list([view], [{id:"s", delivery:"ok"}]) : readAnswer([], 1, false, view),
+    async path => new URL(path, "http://scimux").searchParams.get("after") === "0"
+      ? editsAnswer([{seq:1, anchor:0, author:"ben", mine:false, text:"draft v1", at:"t1"}], 1)
+      : editsAnswer([], 2, published ? [editRecord(2, 1, "draft v2")] : []),
+    n => new Uint8Array(n), {selectedNode:() => "n1", selectedUID:() => "c", panel:{ownerChanged() { ownerChanges++; }}});
+  f.feature.tick(); await f.feature.settled();
+  f.feature.setOwnerShare("n1", {node:"n1", uid:"c", server:"s", generation:"g", state:"active"}); await f.feature.settled();
+  const before = f.feature.ownerSnapshots()[0];
+  assert.equal(before.editState.size, 0);
+  assert.deepEqual(before.editEvents, []);
+  assert.equal(guestModule.ownerDiscussionSignature([{...before}]), guestModule.ownerDiscussionSignature([{...before, editState:new Map()}]), "the derived display state is never part of the signature");
+  const changesBefore = ownerChanges;
+  published = true; f.setTime(6000); f.feature.tick(); await f.feature.settled();
+  assert.ok(ownerChanges > changesBefore, "an arriving edit changes the owner render");
+  const after = f.feature.ownerSnapshots()[0];
+  assert.equal(after.editState.get(1).text, "draft v2");
+  assert.equal(after.editState.get(1).edited, true);
+  assert.equal(after.editEvents.length, 1);
+  assert.notEqual(guestModule.ownerDiscussionSignature([after]), guestModule.ownerDiscussionSignature([before]));
+  f.feature.destroy();
+});
+
+async function classifyPage(page) {
+  const view = {...base, access:"owner", local_node:"local", unread:true, comments_last:2, seen_comments:0};
+  const f = nativeViewFixture(async path => path === "/api/team/subscriptions" ? list([view]) : readAnswer(), async () => page);
+  f.feature.tick(); await f.feature.settled();
+  const status = f.feature.tab.ownerUnreadStatus("local");
+  f.feature.destroy();
+  return status;
+}
+test("classification counts a valid edit as neutral: alone it is read, beside another person's comment it is unread", async () => {
+  const mine = {seq:1, anchor:0, author:"ada", mine:true, text:"own", at:"t1"};
+  assert.equal(await classifyPage(editsAnswer([mine], 2, [editRecord(2, 1, "draft v2", "ada")])), "read");
+  const incoming = {seq:1, anchor:0, author:"ben", mine:false, text:"incoming", at:"t1"};
+  assert.equal(await classifyPage(editsAnswer([incoming], 2, [editRecord(2, 1, "draft v2")])), "unread");
+});
+test("classification keeps an unexplained or malformed edit as a gap that reads unknown", async () => {
+  const mine = {seq:1, anchor:0, author:"ada", mine:true, text:"own", at:"t1"};
+  assert.equal(await classifyPage(editsAnswer([mine], 2)), "unknown");
+  assert.equal(await classifyPage(editsAnswer([mine], 2, [{...editRecord(2, 1, "x", ""), author:""}])), "unknown");
+  assert.equal(await classifyPage(editsAnswer([mine], 2, [{...editRecord(2, 1, "x"), t:"reaction"}])), "unknown");
+  assert.equal(await classifyPage(editsAnswer([mine], 2, [{...editRecord(2, 1, "x"), mine:"yes"}])), "unknown");
+});
+
+function sharedCommentBubble(seq) {
+  const selected = new Set();
+  const turn = { dataset: { cseq: String(seq) }, nextElementSibling: null, classList: {
+    add(value) { selected.add(value); }, remove(value) { selected.delete(value); }, contains(value) { return selected.has(value); },
+  } };
+  const bubble = { closest(sel) { return sel === ".bubble" ? bubble : sel === "[data-seq], [data-cseq]" ? turn : null; } };
+  turn.insertAdjacentHTML = (_where, html) => { turn.rowHTML = html; turn.nextElementSibling = { dataset: { gactions: "" }, remove() { turn.nextElementSibling = null; } }; };
+  return { turn, bubble };
+}
+test("copy, fork, send to and bookmark receive the current edited text, never the original", async () => {
+  const calls = [], bookmarkOps = [], entry = {seq:1, anchor:0, author:"ben", mine:false, text:"draft v1", at:"t1"};
+  const f = nativeViewFixture(async path => path === "/api/team/subscriptions" ? list([base]) : readAnswer([], 0, false, base),
+    async () => editsAnswer([entry], 2, [editRecord(2, 1, "draft v2")]), undefined,
+    {bookmarks:() => [], uiMutate:op => bookmarkOps.push(op), openSendTo:opts => calls.push(["sendto", opts]),
+     panel:{fork:c => calls.push(["fork", c]), copy:t => calls.push(["copy", t])}});
+  f.feature.tick(); await f.feature.settled(); f.open(); await f.feature.settled();
+  f.click("msgs", sharedCommentBubble(1).bubble);
+  for (const name of ["copy", "fork", "sendto", "bookmark"]) {
+    f.click("msgs", {dataset:{gact:name}, closest: s => s === "[data-gact]" ? {dataset:{gact:name}} : null});
+  }
+  assert.deepEqual(calls.map(c => c[0]), ["copy", "fork", "sendto"]);
+  for (const [, value] of calls) assert.match(JSON.stringify(value), /draft v2/);
+  assert.equal(bookmarkOps.length, 1);
+  assert.equal(bookmarkOps[0].bookmark.text, "draft v2");
+  assert.doesNotMatch(JSON.stringify([calls, bookmarkOps]), /draft v1/);
+  f.feature.destroy();
+});
+
+/* G5: the edit interaction (plan §7 G5). Each turn is a stub the editor writes into. Its body, label, field, Save
+   button and bubble persist across lookups, so a test types, presses keys and clicks through the same listeners the
+   page uses. Every case runs against the open view and against an owner copy. */
+const EDIT_COPY = "d".repeat(32);
+const EDIT_FILE = {id:"a".repeat(16), sha256:"b".repeat(64), size:10, name:"notes.txt", mime:"text/plain"};
+const editOwn = (seq, extra = {}) => ({seq, anchor:0, author:"me", mine:true, text:"draft v1", at:"t" + seq, ...extra});
+const editRejected = (status, code) => Object.assign(new Error(JSON.stringify({error:code})), {status});
+const editDropped = () => new Error("network unreachable");
+const editModes = [["open view", false], ["owner copy", true]];
+function editTest(name, run) { for (const [mode, owner] of editModes) test(`${name} (${mode})`, () => run(owner)); }
+
+function editStub(entry, gkey) {
+  const writes = {body:[], label:[], rows:[]};
+  const initial = `<p>${entry.text}</p>`;
+  let html = initial, labelHTML = "";
+  const bubble = { focused:0, focus() { this.focused++; }, insertAdjacentHTML() {},
+    closest: sel => sel === ".bubble" ? bubble : (sel === "[data-cseq]" || sel === "[data-seq], [data-cseq]") ? turn : null };
+  /* A textarea-like field. No caret is reported until a test sets one (the rebuild test relies on that), setSelectionRange
+     really moves it, and setRangeText replaces a span. */
+  const field = { value:entry.text, focused:0, focus() { this.focused++; },
+    setSelectionRange(start, end) { this.selectionStart = start; this.selectionEnd = end; },
+    setRangeText(text, start, end, mode) {
+      this.value = this.value.slice(0, start) + text + this.value.slice(end);
+      if (mode === "end") this.selectionStart = this.selectionEnd = start + text.length;
+    },
+    closest: sel => sel === ".message-editor" ? field : null };
+  const save = { disabled:false, dataset:{editAct:"save"} };
+  const body = { dataset:{}, get innerHTML() { return html; }, set innerHTML(value) { html = value; writes.body.push(value); } };
+  const label = { get innerHTML() { return labelHTML; }, set innerHTML(value) { labelHTML = value; writes.label.push(value); } };
+  const parts = {"[data-edit-body]":body, "[data-edit-label]":label, "[data-edit-field]":field, '[data-edit-act="save"]':save,
+    ".bubble":bubble, "[data-reaction-chips]":{innerHTML:""}};
+  const turn = { dataset:{cseq:String(entry.seq), gkey}, classList:{add() {}, remove() {}}, nextElementSibling:null,
+    querySelector: sel => parts[sel] ?? null,
+    insertAdjacentHTML(_where, value) { writes.rows.push(value); turn.nextElementSibling = {remove() { turn.nextElementSibling = null; }}; } };
+  return { turn, bubble, field, save, writes, initial, html: () => html };
+}
+
+/* The relay model: appended records get the next sequence number. `hold` keeps a POST's record out of the reads
+   until `release`, which is how a 200 that is not yet visible to a read is modelled. */
+function editHarness({ owner = false, entries = [editOwn(1)], over = {}, extra = {}, noExec = false } = {}) {
+  const model = { entries:[...entries], edits:[], reactions:[], held:[], hold:false, posts:[], failures:[],
+    last:Math.max(...entries.map(entry => entry.seq)) };
+  model.visible = model.last;
+  const v = {...base, access:"write", state:"live", people_copy_instance:EDIT_COPY, comments_last:model.last, seen_comments:model.last,
+    ...(owner ? {access:"owner", local_order:0} : {}), ...over};
+  const server = {id:"s", delivery:"ok"};
+  let node = "n1", counter = 0;
+  const advance = () => { model.last++; model.visible = model.last; return model.last; };
+  const publish = record => { model.edits.push({...record, seq:advance()}); };
+  const postEdit = (path, opts) => {
+    const body = JSON.parse(opts.body);
+    model.posts.push({path, body:opts.body});
+    const failure = model.failures.shift();
+    if (!failure || failure.stored) {
+      const record = {v:1, t:"edit", key:"e/" + body.key, target:body.target, text:body.text, at:"t" + (model.last + 1), author:"me", mine:true};
+      if (model.hold) model.held.push(record); else publish(record);
+    }
+    return failure ? Promise.reject(failure.error) : Promise.resolve({seq:model.last + 1});
+  };
+  const api = (path, opts) => {
+    if (path === "/api/team/subscriptions") return Promise.resolve(list([v], [server]));
+    if (opts?.method === "POST") return postEdit(path, opts);
+    return Promise.resolve(readAnswer([], 0, false, v));
+  };
+  const cursor = path => Number(new URL(path, "http://scimux").searchParams.get("after"));
+  const commentsApi = path => Promise.resolve({entries:model.entries.filter(e => e.seq > cursor(path) && e.seq <= model.visible), names:{}, last:model.visible, next:model.visible, more:false,
+    edits:model.edits.filter(e => e.seq > cursor(path) && e.seq <= model.visible)});
+  const reactionsApi = path => Promise.resolve({copy_instance:v.people_copy_instance, events:model.reactions.filter(e => e.seq > cursor(path) && e.seq <= model.visible), last:model.visible, next:model.visible, more:false});
+  const stubs = entries.map(entry => editStub(entry, guestKey(v)));
+  /* The turns #msgs holds now. A rebuild replaces them with freshly rendered turns for the same entries. */
+  const turns = {list:stubs.map(stub => stub.turn)};
+  const f = nativeViewFixture(api, commentsApi, n => Uint8Array.from({length:n}, (_, i) => (++counter + i) & 255), {
+    get reactionTurns() { return turns.list; }, reactionsApi, selectedNode:() => node, selectedUID:() => "c",
+    panel:{penIcon:"<i>pen</i>"}, bookmarks:() => [], uiMutate() {}, openSendTo() {}, ...extra });
+  /* The browser's undoable insert: it replaces the selection of the field that holds focus (the open editor). */
+  if (!noExec) f.doc.execCommand = (name, _ui, text) => {
+    const field = stubs.map(stub => stub.field).find(candidate => candidate.focused > 0);
+    if (name !== "insertText" || !field) return false;
+    field.value = field.value.slice(0, field.selectionStart) + text + field.value.slice(field.selectionEnd);
+    field.selectionStart = field.selectionEnd = field.selectionStart + text.length;
+    return true;
+  };
+  return { f, model, stubs, v, server, owner,
+    rebuild: (next = entries) => {
+      /* #msgs is rewritten wholesale: the chip markup of the old timeline goes with it. */
+      f.get("msgs").innerHTML = "";
+      const fresh = next.map(entry => editStub(entry, guestKey(v)));
+      stubs.splice(0, stubs.length, ...fresh);
+      turns.list = fresh.map(stub => stub.turn);
+      return fresh;
+    },
+    setNode: n => { node = n; },
+    hold: on => { model.hold = on; },
+    release: () => { model.hold = false; for (const record of model.held.splice(0)) publish(record); },
+    publishEdit: (target, text, key, author = "me") => publish({v:1, t:"edit", key:"e/" + key, target, text, at:"t" + (model.last + 1), author, mine:author === "me"}),
+    publishComment: entry => { model.entries.push({...entry, seq:advance()}); },
+    publishReaction: (target, author) => { const seq = advance(); model.reactions.push({v:1, t:"reaction", seq, key:"r/" + String(seq).padStart(16, "0"), target, target_author:"me", emoji:"thumbs_up", active:true, author, mine:author === "me"}); } };
+}
+async function editStart(h) {
+  h.f.feature.tick(); await h.f.feature.settled();
+  if (!h.owner) { h.f.open(); await h.f.feature.settled(); }
+}
+const editRow = (h, i = 0) => h.f.click("msgs", h.stubs[i].bubble);
+const editAction = (h, name) => h.f.click("msgs", {dataset:{gact:name}, closest: sel => sel === "[data-gact]" ? {dataset:{gact:name}} : null});
+function editType(h, i, value) {
+  h.stubs[i].field.value = value;
+  h.f.get("msgs").listeners.get("input")({target:h.stubs[i].field});
+}
+function editKeyEvent(target, key, mods = {}) {
+  const event = {target, key, shiftKey:false, altKey:false, metaKey:false, ctrlKey:false, ...mods, prevented:false, stopped:false,
+    preventDefault() { event.prevented = true; }, stopPropagation() { event.stopped = true; }};
+  return event;
+}
+const editKeydown = (h, event) => h.f.get("msgs").listeners.get("keydown")(event);
+function editActTarget(stub, name, inEditor = true) {
+  const el = {dataset:{editAct:name}, closest: sel => sel === "[data-edit-act]" ? el : sel === ".message-editor" && inEditor ? stub.field
+    : sel === "[data-cseq]" || sel === "[data-seq], [data-cseq]" ? stub.turn : null};
+  return el;
+}
+const editActClick = (h, i, name, inEditor) => h.f.get("msgs").listeners.get("click")({target:editActTarget(h.stubs[i], name, inEditor)});
+const editOpen = async (h, i = 0) => { editRow(h, i); editAction(h, "edit"); await h.f.feature.settled(); };
+const editNote = h => h.f.get("guestnote").textContent;
+
+editTest("an own, editable People message offers edit in its action row, and the glyph is passed through", async owner => {
+  const h = editHarness({owner});
+  await editStart(h);
+  editRow(h);
+  assert.match(h.stubs[0].writes.rows.at(-1), /data-gact="edit" aria-label="Edit your message"><span><i>pen<\/i><\/span>edit<\/button>/);
+  h.f.feature.destroy();
+});
+
+editTest("the edit action is withheld from another person's message, an ended share, an offline server and a copy without its instance", async owner => {
+  const cases = [
+    {entries:[editOwn(1, {author:"ben", mine:false})]},
+    {over:{state:"ended"}},
+    {offline:true},
+    {over:{people_copy_instance:""}},
+  ];
+  /* The control is the same message while eligible, so a negative below cannot pass merely because the button never exists. */
+  const control = editHarness({owner});
+  await editStart(control);
+  editRow(control);
+  assert.match(control.stubs[0].writes.rows.at(-1), /data-gact="edit"/, "control: the eligible message offers edit");
+  control.f.feature.destroy();
+  for (const c of cases) {
+    const h = editHarness({owner, entries:c.entries ?? [editOwn(1)], over:c.over ?? {}});
+    if (c.offline) h.server.delivery = "offline";
+    await editStart(h);
+    editRow(h);
+    assert.doesNotMatch(h.stubs[0].writes.rows.at(-1), /data-gact="edit"/, JSON.stringify(c));
+    h.f.feature.destroy();
+  }
+});
+
+test("the edit action is withheld from a read-only share (open view)", async () => {
+  const control = editHarness();
+  await editStart(control);
+  editRow(control);
+  assert.match(control.stubs[0].writes.rows.at(-1), /data-gact="edit"/, "control: the writable share offers edit");
+  control.f.feature.destroy();
+  const h = editHarness({over:{access:"read"}});
+  await editStart(h);
+  editRow(h);
+  assert.doesNotMatch(h.stubs[0].writes.rows.at(-1), /data-gact="edit"/);
+  h.f.feature.destroy();
+});
+
+editTest("opening the editor shows the displayed text, focuses it, labels it and keeps Save disabled, and the row closes", async owner => {
+  const h = editHarness({owner});
+  h.publishEdit(1, "draft v2", "aaaaaaaaaaaaaaaa");
+  await editStart(h);
+  const s = h.stubs[0];
+  await editOpen(h);
+  assert.equal(s.turn.dataset.editing, "");
+  assert.equal(s.writes.body.at(-1), editorHTML({text:"draft v2", disabled:true}), "the editor is prefilled with the displayed text");
+  assert.equal(s.field.focused, 1);
+  assert.equal(s.turn.nextElementSibling, null, "the action row is closed");
+  h.f.feature.destroy();
+});
+
+editTest("opening a second editor cancels the first, so only one editor is ever open", async owner => {
+  const h = editHarness({owner, entries:[editOwn(1), editOwn(2, {text:"draft b"})]});
+  await editStart(h);
+  const [a, b] = h.stubs;
+  await editOpen(h, 0);
+  editType(h, 0, "changed");
+  await editOpen(h, 1);
+  assert.equal(a.turn.dataset.editing, undefined);
+  assert.equal(a.writes.body.at(-1), a.initial, "the first bubble shows its text again");
+  assert.equal(b.turn.dataset.editing, "");
+  h.f.feature.destroy();
+});
+
+editTest("the field decides Save: unchanged or blank text stays disabled, a blank file caption is allowed, a change enables it", async owner => {
+  const h = editHarness({owner, entries:[editOwn(1), editOwn(2, {text:"caption v1", attachments:[EDIT_FILE]})]});
+  await editStart(h);
+  const [text, file] = h.stubs;
+  await editOpen(h, 0);
+  editType(h, 0, "draft v1");
+  assert.equal(text.save.disabled, true, "unchanged");
+  editType(h, 0, "  \n ");
+  assert.equal(text.save.disabled, true, "blank");
+  editType(h, 0, "draft v2");
+  assert.equal(text.save.disabled, false, "changed");
+  await editOpen(h, 1);
+  editType(h, 1, "caption v1");
+  assert.equal(file.save.disabled, true, "an unchanged caption");
+  editType(h, 1, "");
+  assert.equal(file.save.disabled, false, "an emptied caption on a file comment keeps its files");
+  h.f.feature.destroy();
+});
+
+editTest("Escape and Cancel discard the change; Escape stops the key before the chat sees it and returns focus to the bubble", async owner => {
+  const h = editHarness({owner});
+  await editStart(h);
+  const s = h.stubs[0];
+  await editOpen(h);
+  editType(h, 0, "draft v2");
+  const escape = editKeyEvent(s.field, "Escape");
+  editKeydown(h, escape);
+  assert.equal(escape.prevented, true);
+  assert.equal(escape.stopped, true, "the chat does not close");
+  assert.equal(s.writes.body.at(-1), s.initial);
+  assert.equal(s.turn.dataset.editing, undefined);
+  assert.equal(s.bubble.focused, 1, "focus returns to the bubble");
+  await editOpen(h);
+  editType(h, 0, "draft v3");
+  editActClick(h, 0, "cancel");
+  assert.equal(s.writes.body.at(-1), s.initial);
+  assert.equal(s.turn.dataset.editing, undefined);
+  assert.equal(s.bubble.focused, 2, "the Cancel button returns focus the same way");
+  assert.equal(h.model.posts.length, 0, "neither path sends anything");
+  h.f.feature.destroy();
+});
+
+editTest("desktop Enter saves, and Shift+Enter adds a newline", async owner => {
+  const h = editHarness({owner});
+  await editStart(h);
+  const s = h.stubs[0];
+  await editOpen(h);
+  editType(h, 0, "draft v2");
+  const shifted = editKeyEvent(s.field, "Enter", {shiftKey:true});
+  editKeydown(h, shifted);
+  assert.equal(shifted.prevented, false, "the newline is left to the field");
+  assert.equal(h.model.posts.length, 0);
+  assert.equal(s.turn.dataset.editing, "", "the editor stays open");
+  const enter = editKeyEvent(s.field, "Enter");
+  editKeydown(h, enter);
+  assert.equal(enter.prevented, true);
+  assert.equal(h.model.posts.length, 1, "Enter sends the edit");
+  h.f.feature.destroy();
+});
+
+editTest("on a phone Enter adds a newline and never saves", async owner => {
+  const h = editHarness({owner, extra:{isPhoneTouch:() => true}});
+  await editStart(h);
+  const s = h.stubs[0];
+  await editOpen(h);
+  editType(h, 0, "draft v2");
+  const enter = editKeyEvent(s.field, "Enter");
+  editKeydown(h, enter);
+  assert.equal(enter.prevented, false);
+  assert.equal(h.model.posts.length, 0);
+  assert.equal(s.turn.dataset.editing, "");
+  h.f.feature.destroy();
+});
+
+editTest("Save sends one request to the copy's edits route, shows Saving…, and is confirmed only by a read-back of its own key", async owner => {
+  const h = editHarness({owner});
+  await editStart(h);
+  const s = h.stubs[0];
+  await editOpen(h);
+  editType(h, 0, "draft v2");
+  h.hold(true);
+  editActClick(h, 0, "save");
+  assert.equal(h.model.posts.length, 1);
+  assert.equal(h.model.posts[0].path, `/api/team/subscriptions/s/o/c/g/edits?copy_instance=${EDIT_COPY}`);
+  const sent = JSON.parse(h.model.posts[0].body);
+  assert.deepEqual(Object.keys(sent).sort(), ["key", "target", "text"]);
+  assert.equal(sent.target, 1);
+  assert.equal(sent.text, "draft v2");
+  assert.match(sent.key, /^[0-9a-f]{16}$/);
+  assert.equal(s.turn.dataset.editing, undefined, "the editor closes at once");
+  await h.f.feature.settled();
+  assert.match(s.writes.label.at(-1), /edited-saving/);
+  assert.match(s.writes.body.at(-1), /draft v2/);
+  assert.equal(editNote(h), "", "a 200 alone announces nothing");
+  h.release();
+  h.f.setTime(10000);
+  h.f.feature.tick();
+  await h.f.feature.settled();
+  assert.match(s.writes.label.at(-1), /^<span class="edited-label" title="Edited t\d+">edited<\/span>$/);
+  assert.equal(editNote(h), "Message edited.");
+  h.f.feature.destroy();
+});
+
+editTest("a read-back of another key does not confirm the save", async owner => {
+  const h = editHarness({owner});
+  await editStart(h);
+  const s = h.stubs[0];
+  await editOpen(h);
+  editType(h, 0, "draft v2");
+  h.hold(true);
+  editActClick(h, 0, "save");
+  await h.f.feature.settled();
+  h.publishEdit(1, "from another device", "ffffffffffffffff");
+  h.f.setTime(10000);
+  h.f.feature.tick();
+  await h.f.feature.settled();
+  assert.match(s.writes.label.at(-1), /edited-saving/, "the save is still waiting");
+  assert.equal(editNote(h), "");
+  h.release();
+  h.f.setTime(20000);
+  h.f.feature.tick();
+  await h.f.feature.settled();
+  assert.equal(editNote(h), "Message edited.");
+  h.f.feature.destroy();
+});
+
+editTest("a double Save sends one request", async owner => {
+  const h = editHarness({owner});
+  await editStart(h);
+  await editOpen(h);
+  editType(h, 0, "draft v2");
+  editActClick(h, 0, "save");
+  editActClick(h, 0, "save");
+  assert.equal(h.model.posts.length, 1);
+  h.f.feature.destroy();
+});
+
+editTest("a definite refusal removes the edit, restores the confirmed text and says why", async owner => {
+  const refusals = [
+    [400, "bad_request", "the edit was refused"],
+    [403, "not_author", "only the author can edit this message"],
+    [403, "read_only", "this chat is read-only for you"],
+    [404, "not_found", "this message is no longer available"],
+    [409, "not_active", "this chat has ended"],
+    [409, "copy_changed", "the chat changed; reopen it"],
+    [409, "copy_instance_required", "the chat changed; reopen it"],
+    [413, "too_large", "the text is too long"],
+    [507, "server_full", "the server is full"],
+    [400, "unexpected", "the server refused the edit"],
+  ];
+  for (const [status, code, reason] of refusals) {
+    const h = editHarness({owner});
+    h.model.failures.push({error:editRejected(status, code)});
+    await editStart(h);
+    const s = h.stubs[0];
+    await editOpen(h);
+    editType(h, 0, "draft v2");
+    editActClick(h, 0, "save");
+    await h.f.feature.settled();
+    assert.equal(s.writes.label.at(-1), "", `${code}: no edit label remains`);
+    assert.equal(s.writes.body.at(-1), s.initial, `${code}: the confirmed text returns`);
+    assert.equal(editNote(h), `Edit not saved: ${reason}`, code);
+    h.f.feature.destroy();
+  }
+});
+
+editTest("an uncertain save (dropped, 502 or 500) shows Not saved with Retry and Discard", async owner => {
+  for (const error of [editDropped(), editRejected(502, "refused"), editRejected(500, "internal_error")]) {
+    const h = editHarness({owner});
+    h.model.failures.push({error});
+    await editStart(h);
+    const s = h.stubs[0];
+    await editOpen(h);
+    editType(h, 0, "draft v2");
+    editActClick(h, 0, "save");
+    await h.f.feature.settled();
+    assert.equal(s.writes.label.at(-1), editedLabelHTML({uncertain:true}), String(error.status ?? error.message));
+    h.f.feature.destroy();
+  }
+});
+
+editTest("Retry resends the exact same key and body, and Discard drops the edit without sending again", async owner => {
+  const retry = editHarness({owner});
+  retry.model.failures.push({error:editDropped()});
+  await editStart(retry);
+  await editOpen(retry);
+  editType(retry, 0, "draft v2");
+  editActClick(retry, 0, "save");
+  await retry.f.feature.settled();
+  editActClick(retry, 0, "retry", false);
+  await instantFlush();
+  await retry.f.feature.settled();
+  assert.equal(retry.model.posts.length, 2);
+  assert.equal(retry.model.posts[1].path, retry.model.posts[0].path);
+  assert.equal(retry.model.posts[1].body, retry.model.posts[0].body, "the same key and body");
+  assert.equal(editNote(retry), "Message edited.");
+  retry.f.feature.destroy();
+
+  const discard = editHarness({owner});
+  discard.model.failures.push({error:editDropped()});
+  await editStart(discard);
+  const s = discard.stubs[0];
+  await editOpen(discard);
+  editType(discard, 0, "draft v2");
+  editActClick(discard, 0, "save");
+  await discard.f.feature.settled();
+  editActClick(discard, 0, "discard", false);
+  await discard.f.feature.settled();
+  assert.equal(discard.model.posts.length, 1, "Discard sends nothing");
+  assert.equal(s.writes.label.at(-1), "");
+  assert.equal(s.writes.body.at(-1), s.initial);
+  discard.f.feature.destroy();
+});
+
+editTest("an uncertain save that the relay did store is confirmed by the next read, without a retry", async owner => {
+  const h = editHarness({owner});
+  h.model.failures.push({error:editDropped(), stored:true});
+  await editStart(h);
+  const s = h.stubs[0];
+  await editOpen(h);
+  editType(h, 0, "draft v2");
+  editActClick(h, 0, "save");
+  await h.f.feature.settled();
+  assert.equal(s.writes.label.at(-1), editedLabelHTML({uncertain:true}));
+  h.f.setTime(10000);
+  h.f.feature.tick();
+  await h.f.feature.settled();
+  assert.match(s.writes.label.at(-1), /class="edited-label"/);
+  assert.equal(editNote(h), "Message edited.");
+  h.f.feature.destroy();
+});
+
+editTest("a poll, a new message, a reaction or another device's edit leaves an open editor and its draft as they were", async owner => {
+  const h = editHarness({owner});
+  await editStart(h);
+  const s = h.stubs[0];
+  await editOpen(h);
+  editType(h, 0, "draft v2 unsaved");
+  const before = {body:s.writes.body.length, label:s.writes.label.length, rows:s.writes.rows.length, html:s.html()};
+  h.publishComment({anchor:0, author:"ben", mine:false, text:"hello", at:"t9"});
+  h.publishReaction(1, "ben");
+  h.publishEdit(1, "draft v9 from another device", "bbbbbbbbbbbbbbbb");
+  h.f.setTime(10000);
+  h.f.feature.tick();
+  await h.f.feature.settled();
+  assert.equal(s.writes.body.length, before.body, "the bubble body is not rewritten");
+  assert.equal(s.writes.label.length, before.label);
+  assert.equal(s.writes.rows.length, before.rows);
+  assert.equal(s.html(), before.html);
+  assert.equal(s.field.value, "draft v2 unsaved", "the draft is kept");
+  assert.equal(s.turn.dataset.editing, "");
+  if (!owner) assert.match(h.f.get("msgs").innerHTML, /hello/, "the new message still arrives");
+  h.f.feature.destroy();
+});
+
+editTest("losing the chance to edit disables Save with its reason and keeps the draft", async owner => {
+  const h = editHarness({owner});
+  await editStart(h);
+  const s = h.stubs[0];
+  await editOpen(h);
+  editType(h, 0, "draft v2");
+  Object.assign(h.v, {state:"ended"});
+  h.f.setTime(10000);
+  h.f.feature.tick();
+  await h.f.feature.settled();
+  assert.equal(s.writes.body.at(-1), editorHTML({text:"draft v2", reason:"This chat can no longer be edited.", disabled:true}));
+  editActClick(h, 0, "save");
+  assert.equal(h.model.posts.length, 0, "Save does nothing while the reason stands");
+  Object.assign(h.v, {state:"live"});
+  h.f.setTime(20000);
+  h.f.feature.tick();
+  await h.f.feature.settled();
+  assert.equal(s.writes.body.at(-1), editorHTML({text:"draft v2", disabled:false}), "the draft is still there and Save returns");
+  h.f.feature.destroy();
+});
+
+editTest("switching chats discards the editor and its draft without a write, and a stale Save sends nothing", async owner => {
+  const h = editHarness({owner});
+  await editStart(h);
+  const s = h.stubs[0];
+  await editOpen(h);
+  editType(h, 0, "draft v2");
+  const writes = s.writes.body.length;
+  if (owner) { h.setNode("n2"); h.f.setTime(20000); }
+  else h.f.navigate("local");
+  h.f.feature.tick();
+  await h.f.feature.settled();
+  editActClick(h, 0, "save");
+  editKeydown(h, editKeyEvent(s.field, "Enter"));
+  assert.equal(h.model.posts.length, 0);
+  assert.equal(s.writes.body.length, writes, "no write after the switch");
+  h.f.feature.destroy();
+});
+
+/* A timeline rebuild replaces #msgs with freshly rendered turns. The editor is put back on the turn that shows the
+   same comment, with its draft, reason, caret and focus. */
+editTest("an open editor is re-mounted on the rebuilt turn with its draft, caret and focus", async owner => {
+  const h = editHarness({owner});
+  await editStart(h);
+  await editOpen(h);
+  editType(h, 0, "draft v2");
+  const old = h.stubs[0];
+  old.field.selectionStart = 3;
+  old.field.selectionEnd = 5;
+  h.f.get("msgs").listeners.get("keyup")({target:old.field});
+  const next = h.rebuild()[0];
+  const placed = [];
+  next.field.setSelectionRange = (start, end) => placed.push([start, end]);
+  h.f.doc.activeElement = null;
+  h.f.feature.restoreEditor();
+  assert.equal(next.turn.dataset.editing, "", "the rebuilt turn is in edit mode");
+  const markup = next.writes.body.at(-1);
+  assert.match(markup, /<textarea data-edit-field[^>]*>draft v2<\/textarea>/, "the draft is carried over");
+  assert.match(markup, /data-edit-act="save"(?! disabled)/, "Save stays enabled for a changed draft");
+  assert.equal(next.field.focused, 1, "focus returns to the field, which had fallen to nothing");
+  assert.deepEqual(placed, [[3, 5]], "the caret is restored");
+  /* The restored editor is the live one: its Save sends the draft. The stub does not parse the markup the browser
+     would, so the field takes the draft that markup carries. */
+  next.field.value = "draft v2";
+  editActClick(h, 0, "save");
+  await h.f.feature.settled();
+  assert.equal(h.model.posts.length, 1);
+  assert.equal(JSON.parse(h.model.posts[0].body).text, "draft v2");
+  h.f.feature.destroy();
+});
+
+editTest("a rebuild does not take focus from wherever the reader has put it", async owner => {
+  const h = editHarness({owner});
+  await editStart(h);
+  await editOpen(h);
+  editType(h, 0, "draft v2");
+  const elsewhere = {focused:0, focus() { this.focused++; }};
+  h.f.doc.activeElement = elsewhere;
+  const next = h.rebuild()[0];
+  h.f.feature.restoreEditor();
+  assert.match(next.writes.body.at(-1), /draft v2/, "the draft is still re-mounted");
+  assert.equal(next.field.focused, 0);
+  assert.equal(h.f.doc.activeElement, elsewhere);
+  h.f.feature.destroy();
+});
+
+editTest("a rebuild with no caret reported restores focus only", async owner => {
+  const h = editHarness({owner});
+  await editStart(h);
+  await editOpen(h);
+  /* Opening the editor places the caret through focusAtEnd; this case reports none, as an editor without one would. */
+  Object.assign(h.stubs[0].field, {selectionStart:undefined, selectionEnd:undefined});
+  editType(h, 0, "draft v2");
+  const placed = [];
+  const next = h.rebuild()[0];
+  next.field.setSelectionRange = (start, end) => placed.push([start, end]);
+  h.f.doc.activeElement = null;
+  h.f.feature.restoreEditor();
+  assert.equal(next.field.focused, 1);
+  assert.deepEqual(placed, [], "no selection is written when none was reported");
+  h.f.feature.destroy();
+});
+
+editTest("a rebuild keeps the reason an editor shows when its chat can no longer be edited", async owner => {
+  const h = editHarness({owner});
+  await editStart(h);
+  await editOpen(h);
+  editType(h, 0, "draft v2");
+  h.v.state = "ended";
+  h.f.setTime(10000);
+  h.f.feature.tick();
+  await h.f.feature.settled();
+  const next = h.rebuild()[0];
+  h.f.doc.activeElement = null;
+  h.f.feature.restoreEditor();
+  const markup = next.writes.body.at(-1);
+  assert.match(markup, /This chat can no longer be edited\./);
+  assert.match(markup, /data-edit-act="save" disabled/, "Save is disabled while the reason stands");
+  assert.match(markup, /<textarea data-edit-field[^>]*>draft v2<\/textarea>/, "the draft stays");
+  h.f.feature.destroy();
+});
+
+editTest("a rebuild that no longer shows the message ends the editor without a word", async owner => {
+  const h = editHarness({owner});
+  await editStart(h);
+  await editOpen(h);
+  editType(h, 0, "draft v2");
+  const old = h.stubs[0];
+  const writes = old.writes.body.length;
+  h.rebuild([]);
+  assert.doesNotThrow(() => h.f.feature.restoreEditor());
+  /* With the editor gone, Save on the old field has nothing to send. */
+  h.f.get("msgs").listeners.get("click")({target:editActTarget(old, "save")});
+  await h.f.feature.settled();
+  assert.equal(h.model.posts.length, 0);
+  assert.equal(old.writes.body.length, writes);
+  h.f.feature.destroy();
+});
+
+editTest("restoreEditor leaves an editor whose turn is still shown alone, and does nothing without an editor", async owner => {
+  const h = editHarness({owner});
+  await editStart(h);
+  assert.doesNotThrow(() => h.f.feature.restoreEditor(), "no editor is open");
+  await editOpen(h);
+  editType(h, 0, "draft v2");
+  const shown = h.stubs[0];
+  const writes = shown.writes.body.length, focused = shown.field.focused;
+  h.f.doc.activeElement = null;
+  h.f.feature.restoreEditor();
+  assert.equal(shown.writes.body.length, writes, "the turn is not rewritten");
+  assert.equal(shown.field.focused, focused, "focus is not moved");
+  h.f.feature.destroy();
+});
+
+/* Enter is the editor's send key, but while an input method is composing it finishes the composition. */
+editTest("an Enter that an input method composition owns neither saves nor is prevented", async owner => {
+  const h = editHarness({owner});
+  await editStart(h);
+  await editOpen(h);
+  editType(h, 0, "draft v2");
+  const field = h.stubs[0].field;
+  for (const mods of [{isComposing:true}, {keyCode:229}]) {
+    const event = editKeyEvent(field, "Enter", mods);
+    editKeydown(h, event);
+    assert.equal(event.prevented, false, JSON.stringify(mods));
+    assert.equal(event.stopped, false, JSON.stringify(mods));
+  }
+  await h.f.feature.settled();
+  assert.equal(h.model.posts.length, 0, "the composing Enter does not save");
+  const send = editKeyEvent(field, "Enter");
+  editKeydown(h, send);
+  assert.equal(send.prevented, true, "a plain Enter still saves (control)");
+  await h.f.feature.settled();
+  assert.equal(h.model.posts.length, 1);
+  h.f.feature.destroy();
+});
+
+test("the edited label is sized relative to its bubble text, not in fixed pixels", () => {
+  const css = readFileSync(new URL("../css/chat.css", import.meta.url), "utf8");
+  assert.match(css, /\.edited-label\s*\{[^}]*font-size:\s*[\d.]+em/);
+  assert.doesNotMatch(css, /\.edited-label\s*\{[^}]*font-size:\s*\d+px/);
+});
+
+test("the editor is sized for the bubble, its controls keep 44 px targets, and nothing animates", () => {
+  const css = readFileSync(new URL("../css/chat.css", import.meta.url), "utf8");
+  assert.match(css, /\.message-editor textarea\s*\{[^}]*width:\s*100%/);
+  assert.match(css, /\.message-editor textarea\s*\{[^}]*font:\s*inherit/);
+  assert.match(css, /\.message-editor textarea\s*\{[^}]*min-height:\s*[\d.]+(em|rem)/);
+  assert.match(css, /\.message-editor \.edit-act\s*\{[^}]*min-width:\s*44px/);
+  assert.match(css, /\.message-editor \.edit-act\s*\{[^}]*min-height:\s*44px/);
+  assert.match(css, /\.message-editor \.edit-primary\s*\{[^}]*(background|color)/);
+  const rules = css.split("}").filter(rule => /message-edit|edit-act|edit-primary|edited-label/.test(rule));
+  assert.ok(rules.length >= 4);
+  for (const rule of rules) assert.doesNotMatch(rule, /transition|animation/);
+  /* The label keeps its established 12 px style from the rendering gate; the editor and its controls must scale with Dynamic Type. */
+  for (const rule of rules.filter(rule => !/edited-label/.test(rule))) assert.doesNotMatch(rule, /font-size:\s*\d+px/, "text sizes scale with Dynamic Type");
+});
+
+test("the editor stays legible on the viewer's own teal bubble in both themes", () => {
+  const css = readFileSync(new URL("../css/chat.css", import.meta.url), "utf8");
+  /* The editor only opens on the viewer's own bubble (--work with white text). Text must not inherit white onto the light surface,
+     the hint inherits the bubble text instead of --dim, Save inverts to a surface button, and the row controls get a visible outline. */
+  assert.match(css, /\.message-editor textarea\s*\{[^}]*(?<![\w-])color:\s*var\(--ink\)/);
+  assert.match(css, /\.message-editor textarea\s*\{[^}]*(?<![\w-])background:\s*var\(--surface\)/);
+  assert.doesNotMatch(css, /\.message-editor textarea\s*\{[^}]*(?<![\w-])color:\s*inherit/);
+  assert.match(css, /\.turn\.user \.message-edit-hint,\s*\.turn\.user \.message-edit-reason\s*\{[^}]*(?<![\w-])color:\s*inherit/);
+  assert.match(css, /\.turn\.user \.message-editor \.edit-primary\s*\{[^}]*(?<![\w-])background:\s*var\(--surface\)/);
+  assert.match(css, /\.turn\.user \.message-editor \.edit-primary\s*\{[^}]*(?<![\w-])color:\s*var\(--work\)/);
+  assert.match(css, /\.turn\.user \.edit-act\s*\{[^}]*(?<![\w-])border-color:\s*currentColor/);
+});
+
+editTest("a file-only message with an empty caption opens an editor that can add text", async owner => {
+  const h = editHarness({owner, entries:[editOwn(1, {text:"", attachments:[EDIT_FILE]})]});
+  await editStart(h);
+  const s = h.stubs[0];
+  await editOpen(h);
+  assert.equal(s.turn.dataset.editing, "");
+  editType(h, 0, "a caption");
+  assert.equal(s.save.disabled, false);
+  h.f.feature.destroy();
+});
+
+editTest("an Edit button that was offered before the chance ended opens nothing once it has ended", async owner => {
+  const h = editHarness({owner});
+  await editStart(h);
+  const s = h.stubs[0];
+  editRow(h);
+  assert.match(s.writes.rows.at(-1), /data-gact="edit"/, "the row offered edit while the share was live");
+  Object.assign(h.v, {state:"ended"});
+  h.f.setTime(10000);
+  h.f.feature.tick();
+  await h.f.feature.settled();
+  const bodies = s.writes.body.length;
+  editAction(h, "edit");
+  assert.equal(s.turn.dataset.editing, undefined, "no editor opens");
+  assert.equal(s.writes.body.length, bodies);
+  h.f.feature.destroy();
+});
+
+editTest("a save that fails after the view is torn down announces nothing", async owner => {
+  const h = editHarness({owner});
+  h.model.failures.push({error:editRejected(403, "read_only")});
+  await editStart(h);
+  await editOpen(h);
+  editType(h, 0, "draft v2");
+  editActClick(h, 0, "save");
+  h.f.feature.destroy();
+  await h.f.feature.settled();
+  assert.equal(editNote(h), "", "the refusal belongs to a view that is gone");
+});
+
+editTest("a second Discard of the same uncertain edit does nothing", async owner => {
+  const h = editHarness({owner});
+  h.model.failures.push({error:editDropped()});
+  await editStart(h);
+  await editOpen(h);
+  editType(h, 0, "draft v2");
+  editActClick(h, 0, "save");
+  await h.f.feature.settled();
+  editActClick(h, 0, "discard", false);
+  editActClick(h, 0, "discard", false);
+  assert.equal(h.model.posts.length, 1);
+  h.f.feature.destroy();
+});
+
+editTest("input outside the open editor, or from another field, leaves Save alone", async owner => {
+  const h = editHarness({owner, entries:[editOwn(1), editOwn(2, {text:"other"})]});
+  await editStart(h);
+  const s = h.stubs[0];
+  const other = {value:"typed in another field"};
+  h.f.get("msgs").listeners.get("input")({target:other});
+  await editOpen(h);
+  editType(h, 0, "draft v1");
+  assert.equal(s.save.disabled, true);
+  other.value = "changed elsewhere";
+  h.f.get("msgs").listeners.get("input")({target:other});
+  assert.equal(s.save.disabled, true, "only the editor's own field decides Save");
+  h.f.feature.destroy();
+});
+
+editTest("losing the chance while the draft has focus keeps the focus in the redrawn draft", async owner => {
+  const h = editHarness({owner});
+  await editStart(h);
+  const s = h.stubs[0];
+  await editOpen(h);
+  editType(h, 0, "draft v2");
+  h.f.doc.activeElement = s.field;
+  Object.assign(h.v, {state:"ended"});
+  h.f.setTime(10000);
+  h.f.feature.tick();
+  await h.f.feature.settled();
+  assert.match(s.writes.body.at(-1), /message-edit-reason/);
+  assert.equal(s.field.focused, 2, "the redrawn field is focused again");
+  h.f.feature.destroy();
+});
+
+editTest("a click in the field edits the text and never opens the bubble's action row", async owner => {
+  const h = editHarness({owner});
+  await editStart(h);
+  const s = h.stubs[0];
+  await editOpen(h);
+  const rows = s.writes.rows.length;
+  h.f.click("msgs", {closest: sel => sel === ".message-editor" ? s.field : sel === "[data-cseq]" || sel === "[data-seq], [data-cseq]" ? s.turn : sel === ".bubble" ? s.bubble : null});
+  assert.equal(s.writes.rows.length, rows, "no action row is written");
+  assert.equal(s.turn.nextElementSibling, null);
+  assert.equal(s.turn.dataset.editing, "", "the editor stays open");
+  h.f.feature.destroy();
+});
+
 test("leaveLabel names the lane for a lane chat and the single chat otherwise", async () => {
   const single = "Leave shared chat and remove local copy";
   const { views, loose } = leaveLaneList();
@@ -5568,4 +7552,174 @@ test("a tick after destroy starts no read", async () => {
   f.feature.destroy();
   f.feature.tick(); await f.feature.settled();
   assert.equal(reads, 0);
+});
+
+/* Emoji conversion in the open editor (plan §6 G3). The beforeinput and keydown events are dispatched to the chat's
+   listeners as the browser would, and every case runs against the open view and the owner copy. */
+function editBeforeInputEvent(target, data, mods = {}) {
+  const event = {target, inputType:"insertText", data, isComposing:false, ...mods, prevented:false,
+    preventDefault() { event.prevented = true; }};
+  return event;
+}
+function editBeforeInput(h, event) {
+  const listen = h.f.get("msgs").listeners.get("beforeinput");
+  assert.equal(typeof listen, "function", "the editor listens for beforeinput on the chat");
+  listen(event);
+}
+/* The state the field is in just before the typed key: the value and caret the user has produced, through the input listener. */
+function editSetField(h, value, { start = value.length, end = start } = {}) {
+  const field = h.stubs[0].field;
+  Object.assign(field, { value, selectionStart:start, selectionEnd:end });
+  h.f.get("msgs").listeners.get("input")({target:field});
+}
+const editPostedText = h => JSON.parse(h.model.posts.at(-1).body).text;
+
+editTest("a closing colon after a shortcode converts it in the open editor, and Save follows the converted text", async owner => {
+  const h = editHarness({owner});
+  await editStart(h); await editOpen(h);
+  editSetField(h, "draft v1 :smile");
+  const field = h.stubs[0].field;
+  const event = editBeforeInputEvent(field, ":");
+  editBeforeInput(h, event);
+  assert.equal(field.value, "draft v1 😄");
+  assert.equal(event.prevented, true);
+  assert.equal(h.stubs[0].save.disabled, false);
+  editActClick(h, 0, "save");
+  await h.f.feature.settled();
+  assert.equal(editPostedText(h), "draft v1 😄", "the saved draft is the converted text");
+  h.f.feature.destroy();
+});
+
+editTest("a space after an emoticon converts it and keeps the space", async owner => {
+  const h = editHarness({owner});
+  await editStart(h); await editOpen(h);
+  editSetField(h, "draft v1 :)");
+  const event = editBeforeInputEvent(h.stubs[0].field, " ", {data:" "});
+  editBeforeInput(h, event);
+  assert.equal(h.stubs[0].field.value, "draft v1 😄 ");
+  assert.equal(event.prevented, true);
+  h.f.feature.destroy();
+});
+
+editTest("desktop Enter after a heart emoticon converts it first, so the save sends the converted text", async owner => {
+  const h = editHarness({owner});
+  await editStart(h); await editOpen(h);
+  editSetField(h, "draft v1 <3");
+  const field = h.stubs[0].field;
+  editKeydown(h, editKeyEvent(field, "Enter"));
+  await h.f.feature.settled();
+  assert.equal(h.model.posts.length, 1);
+  assert.equal(editPostedText(h), "draft v1 ❤️");
+  assert.equal(field.value, "draft v1 ❤️");
+  h.f.feature.destroy();
+});
+
+editTest("Shift+Enter after a smile emoticon converts it and does not save", async owner => {
+  const h = editHarness({owner});
+  await editStart(h); await editOpen(h);
+  editSetField(h, "draft v1 :D");
+  const event = editKeyEvent(h.stubs[0].field, "Enter", {shiftKey:true});
+  editKeydown(h, event);
+  await h.f.feature.settled();
+  assert.equal(h.stubs[0].field.value, "draft v1 😁");
+  assert.equal(h.model.posts.length, 0);
+  assert.equal(event.prevented, false, "the newline is left to the browser");
+  h.f.feature.destroy();
+});
+
+editTest("text being composed by an input method is left alone, both beforeinput and a keydown with keyCode 229", async owner => {
+  const h = editHarness({owner});
+  await editStart(h); await editOpen(h);
+  editSetField(h, "draft v1 :smile");
+  const composing = editBeforeInputEvent(h.stubs[0].field, ":", {isComposing:true});
+  editBeforeInput(h, composing);
+  assert.equal(h.stubs[0].field.value, "draft v1 :smile");
+  assert.equal(composing.prevented, false);
+  editSetField(h, "draft v1 <3");
+  const keyEvent = editKeyEvent(h.stubs[0].field, "Enter", {keyCode:229});
+  editKeydown(h, keyEvent);
+  await h.f.feature.settled();
+  assert.equal(h.stubs[0].field.value, "draft v1 <3");
+  assert.equal(keyEvent.prevented, false);
+  assert.equal(h.model.posts.length, 0);
+  h.f.feature.destroy();
+});
+
+editTest("a selected range is not converted, and the default is not prevented", async owner => {
+  const h = editHarness({owner});
+  await editStart(h); await editOpen(h);
+  editSetField(h, "draft v1 :smile", {start:9, end:15});
+  const event = editBeforeInputEvent(h.stubs[0].field, ":");
+  editBeforeInput(h, event);
+  assert.equal(h.stubs[0].field.value, "draft v1 :smile");
+  assert.equal(event.prevented, false);
+  h.f.feature.destroy();
+});
+
+editTest("paste and text that is not a trigger are not converted", async owner => {
+  const h = editHarness({owner});
+  await editStart(h); await editOpen(h);
+  editSetField(h, "draft v1 :smile");
+  for (const mods of [{inputType:"insertFromPaste"}, {inputType:"insertText", data:"a"}]) {
+    const event = editBeforeInputEvent(h.stubs[0].field, mods.data ?? ":", mods);
+    editBeforeInput(h, event);
+    assert.equal(h.stubs[0].field.value, "draft v1 :smile", JSON.stringify(mods));
+    assert.equal(event.prevented, false, JSON.stringify(mods));
+  }
+  h.f.feature.destroy();
+});
+
+editTest("a beforeinput on another field, or with no editor open, is ignored", async owner => {
+  const h = editHarness({owner});
+  await editStart(h); await editOpen(h);
+  const rename = h.f.get("roomrename");
+  rename.value = "draft v1 :smile";
+  const other = editBeforeInputEvent(rename, ":");
+  editBeforeInput(h, other);
+  assert.equal(rename.value, "draft v1 :smile");
+  assert.equal(other.prevented, false);
+  h.f.feature.destroy();
+
+  const closed = editHarness({owner});
+  await editStart(closed);
+  closed.stubs[0].field.value = "draft v1 :smile";
+  const idle = editBeforeInputEvent(closed.stubs[0].field, ":");
+  editBeforeInput(closed, idle);
+  assert.equal(closed.stubs[0].field.value, "draft v1 :smile");
+  assert.equal(idle.prevented, false);
+  closed.f.feature.destroy();
+});
+
+editTest("a literal shortcode saved before the editor opens stays literal, and Save stays disabled", async owner => {
+  const h = editHarness({owner, entries:[editOwn(1, {text:":smile:"})]});
+  await editStart(h); await editOpen(h);
+  assert.equal(h.stubs[0].field.value, ":smile:");
+  assert.equal(h.stubs[0].writes.body.at(-1), editorHTML({text:":smile:", disabled:true}), "Save is rendered disabled");
+  assert.equal(h.model.posts.length, 0);
+  h.f.feature.destroy();
+});
+
+editTest("teardown removes the beforeinput listener together with input", async owner => {
+  const h = editHarness({owner});
+  await editStart(h);
+  assert.equal(typeof h.f.get("msgs").listeners.get("beforeinput"), "function", "the editor listens for beforeinput on the chat");
+  h.f.feature.destroy();
+  assert.equal(h.f.get("msgs").listeners.has("beforeinput"), false);
+  assert.equal(h.f.get("msgs").listeners.has("input"), false);
+  assert.equal(h.f.get("msgs").listeners.size, 0);
+});
+
+editTest("without execCommand, the conversion writes the field directly and the draft and Save still follow", async owner => {
+  const h = editHarness({owner, noExec:true});
+  await editStart(h); await editOpen(h);
+  editSetField(h, "draft v1 :smile");
+  const event = editBeforeInputEvent(h.stubs[0].field, ":");
+  editBeforeInput(h, event);
+  assert.equal(h.stubs[0].field.value, "draft v1 😄");
+  assert.equal(event.prevented, true);
+  assert.equal(h.stubs[0].save.disabled, false);
+  editActClick(h, 0, "save");
+  await h.f.feature.settled();
+  assert.equal(editPostedText(h), "draft v1 😄");
+  h.f.feature.destroy();
 });

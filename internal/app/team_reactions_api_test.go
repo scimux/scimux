@@ -738,3 +738,37 @@ func (rt reactionFailAppendRoundTripper) RoundTrip(r *http.Request) (*http.Respo
 	}
 	return rt.base.RoundTrip(r)
 }
+
+func TestTeamReactionPostMapsQuotaAndOversizeRelayResults(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		status     int
+		wantStatus int
+		wantCode   string
+	}{
+		{name: "quota", status: http.StatusInsufficientStorage, wantStatus: http.StatusInsufficientStorage, wantCode: "server_full"},
+		{name: "too large", status: http.StatusRequestEntityTooLarge, wantStatus: http.StatusRequestEntityTooLarge, wantCode: "too_large"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/v1/hello" {
+					_, _ = io.WriteString(w, helloJSON(teamServerID, "Synthetic"))
+					return
+				}
+				w.WriteHeader(tc.status)
+			}))
+			defer srv.Close()
+			h, dir := testTeamSurface(t, clientFor(srv))
+			joinLab(t, dir, teamServerID, srv.URL)
+			seedSub(t, dir, writableReactionSub())
+			id := team.CopyID{Server: teamServerID, Owner: subOwner, Chat: subChat, Generation: subGen}
+			seedReactionTarget(t, dir, id, subOwner)
+			instance, err := team.ReadPeopleCopyInstance(dir, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rec := doTeam(h, http.MethodPost, subReadPath()+"/reactions?copy_instance="+instance, `{"target":1,"emoji":"thumbs_up","active":true,"key":"0123456789abcdef"}`)
+			assertAPIError(t, rec, tc.wantStatus, tc.wantCode)
+		})
+	}
+}

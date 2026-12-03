@@ -94,9 +94,9 @@ The local routes are scoped by server, owner, chat, and generation:
   validated retained event is read back. A retry after an uncertain response
   must repeat the exact body and key. Pending writes are never replayed
   automatically. `400 bad_request`, `403 read_only`, `404 not_found`,
-  `409 not_active|copy_changed|copy_instance_required`, `413` for an oversized
-  body, `500` for local storage/identity failure, and `502 refused|offline|changed`
-  are possible. Writes require current live write access, an online joined
+  `409 not_active|copy_changed|copy_instance_required`, `413 too_large` when the
+  relay refuses the record as too large, `500` for local storage/identity
+  failure, `502 refused|offline|changed`, and `507 server_full` are possible. Writes require current live write access, an online joined
   server, and an unchanged generation, copy identity, membership and server
   configuration. These are local UI routes; no relay upgrade is needed.
 
@@ -107,6 +107,65 @@ remain unread, and unknown gaps remain unknown. Classification does not
 advance `/seen`. Older clients skip the opaque reaction body and preserve the
 conversation, but their existing unknown-unread fallback may trigger when
 skipped sequence numbers make the comments projection discontinuous.
+
+### People edit records
+
+A person can correct the text of a People comment they wrote. An edit is an
+ordinary append to the same authenticated comments log; the relay treats the
+body as opaque and needs no upgrade. scimux application records use this shape:
+
+```json
+{"v":1,"t":"edit","target":42,"text":"corrected text"}
+```
+
+A valid edit has these properties:
+
+* `target` is an earlier valid People comment (text, or file-only with files).
+  An edit cannot target a reaction, another edit, or a missing or later record.
+* The authenticated relay envelope author of the edit equals the target's
+  author. Only the author edits; other members cannot.
+* The body has exactly `v` (1), `t`, `target`, and `text`. `text` is valid
+  UTF-8, at most 16384 bytes, and not blank. Blank text is allowed only when the
+  target carries files, so its caption may be cleared; the files never change.
+* The key is `e/` followed by 16 lowercase hexadecimal digits, scoped by the
+  route's generation like reaction keys.
+
+The current text of a comment is the text of its latest valid edit by sequence
+number. Every earlier version stays in the log and in every copy; no history
+view is built, and an edit never rewrites or removes a record.
+
+The local route is scoped by server, owner, chat, and generation. It accepts
+`POST` only; any other method is `404 not_found`, as for reactions:
+
+* `POST /api/team/subscriptions/{server}/{owner}/{chat}/{generation}/edits?copy_instance=HEX`
+  requires `copy_instance` (the only query parameter) and the ordinary
+  `X-Scimux-CSRF` header. JSON is exactly
+  `{ "target": 42, "text": "corrected text", "key": "0123456789abcdef" }`.
+  The body is limited to 64 KiB, and unknown fields are rejected. `200` returns
+  `{ "seq": N }`, which does not by itself confirm the edit: clients confirm
+  only when a matching validated edit is read back. A retry after an uncertain
+  response repeats the exact body and key; the relay then answers the same
+  sequence. Errors: `400 bad_request` (malformed or oversized body, missing or
+  zero target, a target that is not a People comment, blank text on a text-only
+  comment, or text over 16384 bytes), `403 not_author` (the target was written by
+  someone else), `403 read_only`, `404 not_found`,
+  `409 not_active|copy_changed|copy_instance_required`, `413 too_large`,
+  `500` for local storage or identity failure, `502 refused|offline|changed`,
+  and `507 server_full`. Writes require the same live, joined, unchanged state as
+  reaction writes, and a relay outcome never ends the subscription.
+
+The comments read response (`GET .../comments`) gains an `edits` array, always
+present and possibly empty. Each element is a validated edit: `v`, `t`, `seq`,
+`key`, `target`, `text`, `at`, `author`, and viewer-relative `mine`. Invalid
+records are omitted. Edits never appear in `entries`, and the array is served
+from the retained local copy, so it is available offline. Edit records are
+neutral for unread classification, like reactions. Older clients skip the
+unknown body and keep showing the original text, which is the documented
+fallback for any unrecognised People record.
+
+Reference-media captures of a People comment with files capture its current
+text, the latest valid edit, so a bookmark taken after an edit carries the
+edited text. Bookmarks created earlier keep their snapshot.
 
 ### `GET /api/state`
 
@@ -1952,6 +2011,77 @@ server, so it does not answer 502.
 | 507 | `server_full` | The team server is at its quota |
 | 507 | `too_many` | This seat already has 64 lane shares |
 
+### Rooms
+
+A room is the `general` room, a group, or a direct chat on a team server
+(protocol §10). A server shows rooms to a seat only when its hello carries
+`Scimux-Rooms: 1`. Without that header the seat asks for no rooms, the room
+routes answer `404` `not_found`, and the subscription list has no `directory`.
+
+A room appears in the subscription list like a channel. Its owner is the server,
+and its `owner_name` is the server name. Only a room's view carries these
+fields; an ordinary view has none of them: `kind` (`general`, `group` or
+`direct`), `peer` (a direct chat only: `{"seat","name"}`, the other seat, or
+yourself for the chat with yourself; it is derived from the chat ID and the
+seat's roster, the people file and yourself, so an ended chat keeps it; no
+match omits it), `members` (`[{"seat","name","access"}]`, with names from the server's
+roster), `usage` (`log_bytes`, `log_max`, `blob_bytes`, `blob_max`, `blobs`,
+`blobs_max`), and, when a rename was stamped, `renamed_by`, `renamed_by_name`
+and `renamed_at`. The room fields are held in memory from the last listing. They
+are not written to `team-subs.json`, which keeps its format.
+
+The list answer adds `directory`, one entry per joined server whose last hello
+had rooms: `{"server","self","rooms":[{"chat","title","kind","member_count","joined"}],"seats":[{"id","name"}]}`.
+A room in `rooms` carries `usage` when the seat has joined it. `self` is this seat's
+ID. `seats` are in the order the server sent them. `capable_seats` lists the seats
+that asked for rooms since the server started. It is `[]` when the server answered
+with no capable seats, and absent until the server has answered (or from an old
+server); the page shows "needs to update" only when the list is present. `stale`
+is `true` when the last `GET /v1/rooms` failed; the channel answer is still applied
+and `servers[].delivery` is unchanged. A server that is offline or refused keeps its
+last entry with no extra field. The directory is built on the existing 10-second
+tick per server. Its roster is read at most once every 60 seconds, on its own clock.
+
+The write routes take the same CSRF and same-origin protection as the other team
+writes. Each checks the request in this order, and sends the token only after hello
+names the stored server and advertises rooms:
+
+- `POST /api/team/servers/{id}/rooms` with `{"title"}` creates a group. Success is `201`.
+- `PUT /api/team/servers/{id}/rooms/{chat}` with `{"title"}` renames a group. Success is `200`.
+- `PUT /api/team/servers/{id}/rooms/{chat}/membership` joins a group. It has no body. Success is `200`.
+- `PUT /api/team/servers/{id}/direct/{seat}` opens a direct chat. It has no body. Success is `201` when the chat was created and `200` when it existed.
+
+The body is at most 4 KiB with no unknown fields. A title is 1 to 80 bytes of
+UTF-8, without control characters and without leading or trailing space. A chat
+ID is 16 lower-case hex digits and a seat ID is 32. Each is checked before any
+request is sent. A success answers the room's view, the same shape as in the list,
+after an immediate listing of that one server. The ten-second gate applies to the
+other servers only.
+
+| Status | Code | When |
+| --- | --- | --- |
+| 400 | `bad_request` | The body, title, chat ID or seat ID is not usable, or the team server answered `bad_request` |
+| 403 | `forbidden` | The team server refused the change, such as a rename of `general` or of a direct chat |
+| 404 | `not_found` | The server is not joined, it has no rooms, or the room is not visible to this seat |
+| 409 | `title_taken` | Another room of the server has the title, ignoring case |
+| 422 | `unknown_member` | A direct chat names a seat the server does not know |
+| 507 | `room_full` | A server quota is reached: rooms, members, or a room's usage limit |
+| 502 | `unreachable` | The team server could not be contacted |
+| 502 | `refused` | The team server refused this seat's token |
+| 502 | `bad_server` | Hello named another server, or the server answered in a way the protocol does not allow |
+| 500 | `store_unavailable` | The local server or subscription file cannot be read or written |
+
+When the write succeeded but the immediate listing failed, the answer is the
+listing's error: `unreachable` (`502`), `refused` (`502`) or `bad_server` (`502`).
+A listing that succeeded but did not carry the room answers `500` `store_unavailable`.
+In both cases the room exists on the server and appears in the next list.
+
+Leaving uses the existing `DELETE /api/team/subscriptions/{server}/{owner}/{chat}/{generation}`.
+A live `general` or direct chat answers `409` `cannot_leave` before any request is
+sent, and nothing changes. A live group is left with the existing leave, which
+removes the local copy; the last member's leave deletes the group. An ended direct
+chat, whose other person has left, is removed locally with no request.
+
 ### Subscriptions
 
 `GET /api/team/subscriptions` lists chats shared with this seat. It answers
@@ -2204,7 +2334,7 @@ when supplied, must match the current local copy before the operation proceeds;
 legacy clients may omit it. An already admitted operation is retired when its
 copy is removed. For a live subscription on a joined
 server, it first confirms that server's identity and leaves the channel;
-ended or unjoined subscriptions need no server request. Success is `204`.
+ended or unjoined subscriptions need no server request. Success is `204`. A live `general` or direct room answers `409` `cannot_leave` before any request, and nothing changes.
 Errors are `404` `not_found` for an invalid identity or unknown subscription,
 `409` `own_share` for a live owner subscription, `502` `unreachable` for an unreachable server, `502` `bad_server` for another
 server failure, and `500` `store_unavailable` for a local storage failure.

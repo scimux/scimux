@@ -6330,3 +6330,134 @@ test("People emoji conversion skips an unmapped caret and a document that cannot
   assert.equal(prevented, false);
   blocked.feature.destroy();
 });
+
+/* applyFieldEmoji fakes: a textarea-like field with a selection and both write paths, and a
+   document whose execCommand("insertText") replaces the field's selection and records the call. */
+function emojiField(value, { start = value.length, end = start } = {}) {
+  const field = {
+    value, selectionStart: start, selectionEnd: end, selections: [], ranges: [],
+    setSelectionRange(s, e) { this.selectionStart = s; this.selectionEnd = e; this.selections.push([s, e]); },
+    setRangeText(text, s, e, mode) {
+      this.ranges.push([text, s, e, mode]);
+      this.value = this.value.slice(0, s) + text + this.value.slice(e);
+      this.selectionStart = this.selectionEnd = s + text.length;
+    },
+  };
+  return field;
+}
+function emojiDoc(field, { result = true } = {}) {
+  const calls = [];
+  return {
+    calls,
+    execCommand(name, ui, text) {
+      calls.push({ name, ui, text, selection: [field.selectionStart, field.selectionEnd] });
+      if (!result) return false;
+      field.value = field.value.slice(0, field.selectionStart) + text + field.value.slice(field.selectionEnd);
+      field.selectionStart = field.selectionEnd = field.selectionStart + text.length;
+      return true;
+    },
+  };
+}
+
+test("applyFieldEmoji converts a shortcode before the caret through execCommand", () => {
+  const field = emojiField("draft v1 :smile");
+  const doc = emojiDoc(field);
+  assert.equal(composer.applyFieldEmoji(field, ":", doc), true);
+  assert.equal(field.value, "draft v1 😄");
+  assert.equal(field.selectionStart, field.value.length);
+  assert.equal(field.selectionStart, field.selectionEnd);
+  assert.deepEqual(doc.calls.map(c => [c.name, c.ui, c.text]), [["insertText", false, "😄"]]);
+  assert.deepEqual(doc.calls[0].selection, [9, 15]);
+  assert.deepEqual(field.ranges, []);
+});
+
+test("applyFieldEmoji keeps the trailing space of an emoticon converted by the space trigger", () => {
+  const field = emojiField(":)");
+  const doc = emojiDoc(field);
+  assert.equal(composer.applyFieldEmoji(field, " ", doc), true);
+  assert.equal(field.value, "😄 ");
+  assert.equal(field.selectionStart, 3);
+  assert.deepEqual(doc.calls.map(c => [c.name, c.ui, c.text]), [["insertText", false, "😄 "]]);
+  assert.deepEqual(field.ranges, []);
+});
+
+test("applyFieldEmoji converts an emoticon on Enter without adding a newline", () => {
+  const field = emojiField("<3");
+  const doc = emojiDoc(field);
+  assert.equal(composer.applyFieldEmoji(field, "Enter", doc), true);
+  assert.equal(field.value, "❤️");
+  assert.equal(field.selectionStart, 2);
+  assert.deepEqual(doc.calls.map(c => [c.name, c.ui, c.text]), [["insertText", false, "❤️"]]);
+});
+
+test("applyFieldEmoji converts only the token before a caret placed mid-text", () => {
+  const field = emojiField("a :smile tail", { start: 8 });
+  const doc = emojiDoc(field);
+  assert.equal(composer.applyFieldEmoji(field, ":", doc), true);
+  assert.equal(field.value, "a 😄 tail");
+  assert.equal(field.selectionStart, 4);
+  assert.deepEqual(doc.calls[0].selection, [2, 8]);
+});
+
+test("applyFieldEmoji falls back to setRangeText when execCommand is missing or refuses", () => {
+  const missing = emojiField("draft :smile");
+  assert.equal(composer.applyFieldEmoji(missing, ":", {}), true);
+  assert.equal(missing.value, "draft 😄");
+  assert.deepEqual(missing.ranges, [["😄", 6, 12, "end"]]);
+  assert.equal(missing.selectionStart, 8);
+
+  const refused = emojiField("draft :smile");
+  const doc = emojiDoc(refused, { result: false });
+  assert.equal(composer.applyFieldEmoji(refused, ":", doc), true);
+  assert.equal(doc.calls.length, 1);
+  assert.equal(refused.value, "draft 😄");
+  assert.deepEqual(refused.ranges, [["😄", 6, 12, "end"]]);
+});
+
+test("applyFieldEmoji does nothing for a non-collapsed selection", () => {
+  const field = emojiField("draft :smile", { start: 6, end: 9 });
+  const doc = emojiDoc(field);
+  assert.equal(composer.applyFieldEmoji(field, ":", doc), false);
+  assert.equal(doc.calls.length, 0);
+  assert.deepEqual(field.ranges, []);
+  assert.deepEqual(field.selections, []);
+  assert.equal(field.value, "draft :smile");
+});
+
+test("applyFieldEmoji returns false when no token matches or the token is glued to a word", () => {
+  for (const [value, trigger] of [["abc", ":"], ["x:smile", ":"], ["draft ", " "]]) {
+    const field = emojiField(value);
+    const doc = emojiDoc(field);
+    assert.equal(composer.applyFieldEmoji(field, trigger, doc), false, `${value} + ${trigger}`);
+    assert.equal(doc.calls.length, 0);
+    assert.equal(field.value, value);
+    assert.deepEqual(field.ranges, []);
+  }
+});
+
+test("applyFieldEmoji leaves a token inside a code span or a fence literal", () => {
+  for (const [value, caret] of [["`:smile`", 7], ["```\n:smile", 10]]) {
+    const field = emojiField(value, { start: caret });
+    const doc = emojiDoc(field);
+    assert.equal(composer.applyFieldEmoji(field, ":", doc), false, JSON.stringify(value));
+    assert.equal(doc.calls.length, 0);
+    assert.equal(field.value, value);
+  }
+});
+
+test("applyFieldEmoji returns false for a missing field without touching a document", () => {
+  const field = emojiField(":smile");
+  const doc = emojiDoc(field);
+  assert.equal(composer.applyFieldEmoji(null, ":", doc), false);
+  assert.equal(doc.calls.length, 0);
+  assert.equal(field.value, ":smile");
+});
+
+test("applyFieldEmoji does not convert its own output again", () => {
+  const field = emojiField("draft 😄");
+  const doc = emojiDoc(field);
+  assert.equal(composer.applyFieldEmoji(field, "😄", doc), false);
+  assert.equal(doc.calls.length, 0);
+  assert.deepEqual(field.ranges, []);
+  assert.equal(field.value, "draft 😄");
+});

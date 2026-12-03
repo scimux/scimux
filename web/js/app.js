@@ -128,7 +128,8 @@ import { createSheetsFeature } from "./sheets.js";
 import { createPairingFeature, createDeviceList, createUnlinkControl, createPairControl, createHomeScreenControl, homeScreenInstallable } from "./pairing-ui.js";
 import { createSharingSection } from "./team-ui.js";
 import { createShareFeature, SHARE_ICON } from "./team-share.js";
-import { createGuestFeature } from "./team-guest.js";
+import { createGuestFeature, refusalWatchingFetch } from "./team-guest.js";
+import { hubSections } from "./team-hub.js";
 import { createBubbleActionController } from "./menu.js";
 import { createPollingFeature } from "./polling.js";
 import { installInsetRefresh } from "./insets.js";
@@ -333,6 +334,7 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, document, win
      fill="currentColor" over the project's usual stroke icons. */
   /* Font Awesome Free 6.7.2 classic solid users, CC BY 4.0; see legal/font-awesome.LICENSE. */
   const ICON_USERS = `<svg viewBox="0 0 640 512" fill="currentColor" data-icon="users" aria-hidden="true"><path d="M144 0a80 80 0 1 1 0 160A80 80 0 1 1 144 0zM512 0a80 80 0 1 1 0 160A80 80 0 1 1 512 0zM0 298.7C0 239.8 47.8 192 106.7 192l42.7 0c15.9 0 31 3.5 44.6 9.7c-1.3 7.2-1.9 14.7-1.9 22.3c0 38.2 16.8 72.5 43.3 96c-.2 0-.4 0-.7 0L21.3 320C9.6 320 0 310.4 0 298.7zM405.3 320c-.2 0-.4 0-.7 0c26.6-23.5 43.3-57.8 43.3-96c0-7.6-.7-15-1.9-22.3c13.6-6.3 28.7-9.7 44.6-9.7l42.7 0C592.2 192 640 239.8 640 298.7c0 11.8-9.6 21.3-21.3 21.3l-213.3 0zM224 224a96 96 0 1 1 192 0 96 96 0 1 1 -192 0zM128 485.3C128 411.7 187.7 352 261.3 352l117.3 0C452.3 352 512 411.7 512 485.3c0 14.7-11.9 26.7-26.7 26.7l-330.7 0c-14.7 0-26.7-11.9-26.7-26.7z"/></svg>`;
+  const ICON_PERSON = `<svg viewBox="0 0 448 512" fill="currentColor" data-icon="person" aria-hidden="true"><path d="M224 256A128 128 0 1 0 224 0a128 128 0 1 0 0 256zm-45.7 48C79.8 304 0 383.8 0 482.3C0 498.7 13.3 512 29.7 512H418.3c16.4 0 29.7-13.3 29.7-29.7C448 383.8 368.2 304 269.7 304H178.3z"/></svg>`;
   const ICON_PIN = `<svg width="13" height="13" viewBox="0 0 640 640" fill="currentColor" aria-hidden="true">
     <path d="M160 96C160 78.3 174.3 64 192 64L448 64C465.7 64 480 78.3 480 96C480 113.7 465.7 128 448 128L418.5 128L428.8 262.1C465.9 283.3 494.6 318.5 507 361.8L510.8 375.2C513.6 384.9 511.6 395.2 505.6 403.3C499.6 411.4 490 416 480 416L160 416C150 416 140.5 411.3 134.5 403.3C128.5 395.3 126.5 384.9 129.3 375.2L133 361.8C145.4 318.5 174 283.3 211.2 262.1L221.5 128L192 128C174.3 128 160 113.7 160 96zM288 464L352 464L352 576C352 593.7 337.7 608 320 608C302.3 608 288 593.7 288 576L288 464z"/></svg>`;
   const ICON_UNPIN = `<svg width="13" height="13" viewBox="0 0 640 640" fill="currentColor" aria-hidden="true">
@@ -345,6 +347,7 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, document, win
   const ICON_PENCIL = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none"
     stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
     <path d="M4 20h4L18.5 9.5a2.1 2.1 0 0 0-3-3L5 17v3Z"/><path d="M13.5 6.5l3 3"/></svg>`;
+  $("#roomrename").innerHTML = ICON_PENCIL;
   /* a broken chain link: revoking a paired device severs the link between
      it and this computer, which is what happened — nothing is deleted, and
      the same device can pair again tomorrow. Drawn here in the house 24×24
@@ -617,7 +620,8 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, document, win
 
   const bubbleController = createBubbleActionController();
   const peopleFileStore = own(createBrowserPeopleFileStore(globalThis.indexedDB));
-  const guestFeature = own(createGuestFeature({ bubbleController, peopleFileStore, api, assetURL, retainPeople: (key, entries, signal, copyInstance) => retainPeopleEntries({key, entries, copyInstance, fetchImpl, signal}), toast, doc: document, now: () => Date.now(), invalidateCards: () => { cardsFeature.invalidate(); cardsFeature.render(); }, randomBytes: n => crypto.getRandomValues(new Uint8Array(n)), uiMutate: op => uiMutate(op), bookmarks: () => getUI().bookmarks, openSendTo: opts => bookmarksFeature.openSendTo(opts), people: () => getUI().people, localNodes: () => orderedNodes(), storage: store, selectedNode: () => sel, selectedUID: () => localLogIdentity.node === sel ? localLogIdentity.uid : "", localAgentAvailable: () => { const node = nodeById(sel); return !!node && !node.ended_at; }, confirmRemove: confirm, panel: { captureBookmark: bookmarkCapture.capture, sharedMarkers: source => sharedBubbleMarkersHTML(source, {bookmarks:getUI().bookmarks, links:getUI().forward_links, iconBookmark:ICON_BUBBLE_BOOKMARK, iconInto:ICON_INTO}), openMarker: (source, kind) => chatFeature.openSharedMarker(source, kind), ownerUnavailable: source => { if (pendingJump?.team === source) { pendingJump = null; toast("This shared message is unavailable — the saved bookmark remains."); } }, ownerJump: (node, source) => { pendingJump = {node, team:source, visit:selGen, ts:Date.now()}; chatFeature.invalidate(); refreshChat(); return true; }, bubbleActions: bubbleActionsHTML, branchIcon: ICON_BRANCH, copyIcon: ICON_COPY, moreIcon: ICON_MENU_DOTS, promptIcon: ICON_INTO, choosePersonAction: opts => bookmarksFeature.openChoiceList(opts), fork: capture => sheetsFeature.openNewActivity({prompt:discloseQuoted(capture.text, capture), focusTitle:true, forwardSources:[capture.team], explicitSend:true}), copy: text => copyText(text), chooseDescription: opts => bookmarksFeature.openChoiceList(opts), editDescription: (id, capture) => { select(id); chatFeature.useTurnAsDescription(discloseQuoted(capture.text, capture)); }, preparePrompt: (capture, source, actionCurrent) => { const preparedSource = {...source, role:capture.role, who:capture.who, prov:capture.prov}; const text = discloseQuoted(capture.text, capture); return composerFeature.prepareCapturePrompt(text, preparedSource, capture.attachments, actionCurrent); }, select: (id, how) => { select(id, how); if (!isDesktop()) setLevel(1); }, loaded: () => { if (sel.startsWith("team/") && guestFeature.hasActivity(sel) && guestFeature.tab.selected() !== sel) select(sel); }, changed: () => { if (composerFeature) composerFeature.refreshDestination(); }, ownerChanged: () => { ownerPending = ownerExpected && !guestFeature.peopleContext()?.owner; if (composerFeature) composerFeature.contextChanged(); if (chatFeature) { chatFeature.invalidate(); refreshChat(); } }, removed: () => { const first = orderedNodes()[0]; if (first) { select(first.id); $("#chattitle").focus(); } else { select(""); setLevel(2); $("#plusbtn").focus(); } } } }));
+  const sheetHooks = { openSheet: id => sheetsFeature.openSheet(id), closeSheets: () => sheetsFeature.closeSheets() };
+  const guestFeature = own(createGuestFeature({ hubSections, ...sheetHooks, bubbleController, peopleFileStore, api, assetURL, retainPeople: (key, entries, signal, copyInstance) => retainPeopleEntries({key, entries, copyInstance, fetchImpl, signal}), toast, doc: document, now: () => Date.now(), invalidateCards: () => { cardsFeature.invalidate(); cardsFeature.render(); }, randomBytes: n => crypto.getRandomValues(new Uint8Array(n)), uiMutate: op => uiMutate(op), bookmarks: () => getUI().bookmarks, openSendTo: opts => bookmarksFeature.openSendTo(opts), people: () => getUI().people, localNodes: () => orderedNodes(), storage: store, selectedNode: () => sel, selectedUID: () => localLogIdentity.node === sel ? localLogIdentity.uid : "", localAgentAvailable: () => { const node = nodeById(sel); return !!node && !node.ended_at; }, confirmRemove: confirm, isPhoneTouch, panel: { captureBookmark: bookmarkCapture.capture, sharedMarkers: source => sharedBubbleMarkersHTML(source, {bookmarks:getUI().bookmarks, links:getUI().forward_links, iconBookmark:ICON_BUBBLE_BOOKMARK, iconInto:ICON_INTO}), openMarker: (source, kind) => chatFeature.openSharedMarker(source, kind), ownerUnavailable: source => { if (pendingJump?.team === source) { pendingJump = null; toast("This shared message is unavailable — the saved bookmark remains."); } }, ownerJump: (node, source) => { pendingJump = {node, team:source, visit:selGen, ts:Date.now()}; chatFeature.invalidate(); refreshChat(); return true; }, bubbleActions: bubbleActionsHTML, branchIcon: ICON_BRANCH, copyIcon: ICON_COPY, penIcon: ICON_PENCIL, moreIcon: ICON_MENU_DOTS, promptIcon: ICON_INTO, choosePersonAction: opts => bookmarksFeature.openChoiceList(opts), fork: capture => sheetsFeature.openNewActivity({prompt:discloseQuoted(capture.text, capture), focusTitle:true, forwardSources:[capture.team], explicitSend:true}), copy: text => copyText(text), chooseDescription: opts => bookmarksFeature.openChoiceList(opts), editDescription: (id, capture) => { select(id); chatFeature.useTurnAsDescription(discloseQuoted(capture.text, capture)); }, preparePrompt: (capture, source, actionCurrent) => { const preparedSource = {...source, role:capture.role, who:capture.who, prov:capture.prov}; const text = discloseQuoted(capture.text, capture); return composerFeature.prepareCapturePrompt(text, preparedSource, capture.attachments, actionCurrent); }, select: (id, how) => { select(id, how); if (!isDesktop()) setLevel(1); }, loaded: () => { if (sel.startsWith("team/") && guestFeature.hasActivity(sel) && guestFeature.tab.selected() !== sel) select(sel); }, changed: () => { if (composerFeature) composerFeature.refreshDestination(); }, ownerChanged: () => { ownerPending = ownerExpected && !guestFeature.peopleContext()?.owner; if (composerFeature) composerFeature.contextChanged(); if (chatFeature) { chatFeature.invalidate(); refreshChat(); } }, removed: () => { const first = orderedNodes()[0]; if (first) { select(first.id); $("#chattitle").focus(); } else { select(""); setLevel(2); $("#plusbtn").focus(); } } } }));
   /* Activities card feature factory — owns #cardtabs/#cardlist only. */
   const cardsFeature = own(createCardsFeature({
     requireChatIdentity: true,
@@ -661,7 +665,7 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, document, win
     laneName,
     laneList,
     icons: {
-      ICON_CHECK, ICON_PIN, ICON_UNPIN, ICON_END, ICON_USERS,
+      ICON_CHECK, ICON_PIN, ICON_UNPIN, ICON_END, ICON_USERS, ICON_PERSON, ICON_PLUS,
       ICON_ARCHIVE, ICON_RESTORE, ICON_TRASH, ICON_MENU_DOTS, ICON_FOLD, SHARE_ICON,
     },
     api,
@@ -815,8 +819,7 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, document, win
     forkFromStation: id => sheetsFeature.forkFromStation(id),
     addStationBookmark: (id, stop) => addStationBookmark(id, stop),
     exitThread: id => exitThread(id),
-    openSheet: id => sheetsFeature.openSheet(id),
-    closeSheets: () => sheetsFeature.closeSheets(),
+    ...sheetHooks,
     renderCards: () => renderCards(),
     invalidateCardsSig: () => { cardsSig = ""; },
     longpress: (container, selector, fn) => longpress(container, selector, fn),
@@ -896,6 +899,7 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, document, win
     nodes: () => nodes,
     sel: () => sel,
     ownerDiscussion: guestFeature.ownerSnapshots,
+    discussionRendered: () => guestFeature.restoreEditor(),
     canPreparePrompt: guestFeature.canPreparePrompt,
     preparePrompt: (capture, source) => composerFeature.preparePrompt(discloseQuoted(capture.text, capture), {...source, role:capture.role, prov:capture.prov}),
     onLogIdentity: (id, uid) => { if (sel !== id || (localLogIdentity.node === id && localLogIdentity.uid === uid)) return; localLogIdentity = {node:id,uid}; if (ownerShareUID && uid && ownerShareUID !== uid) { ownerExpected = false; ownerPending = false; } guestFeature.localIdentityChanged(); composerFeature.contextChanged(); },
@@ -1007,7 +1011,7 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, document, win
     icons: { ICON_PLUS, ICON_IMAGE, ICON_FILE, ICON_SEND, ICON_STOP },
     api,
     withCsrf,
-    fetchImpl,
+    fetchImpl: refusalWatchingFetch(fetchImpl, guestFeature),
     FormData,
     URL,
     setInterval,
@@ -1576,12 +1580,11 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, document, win
     if (changed) guestFeature.setOwnerShare(id, null);
     composerFeature.onSelect({preferAgent: how === "agent-forward"}); composerRestored = true; /* draft + stage restore */
     $("#gueststate").hidden = !received;
+    guestFeature.syncHeaderButtons(received);
     if (!received) { $("#guestmore").hidden = true; $("#guestnote").textContent = ""; }
     if (received) {
       composerFeature.setComposerClosed(false);
-      $("#chatdetails").hidden = true;
       $("#chatdot").className = "dot";
-      $("#infobtn").hidden = true;
       $("#sharestatus").hidden = true;
     } else composerFeature.setComposerClosed(false);
     cardsSig = "";

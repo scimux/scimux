@@ -355,7 +355,9 @@ the existing visible-dialog epoch is authoritative again.
 
 The reply shapes were qualified on Claude Code 2.1.304. They are not a claim
 about every later CLI build. Multi-select labels are joined with `", "` in
-option order on that version only.
+option order on that version only. A comma in an option label sends the ask to
+the native path only when that question is multi-select. A single-select label
+is returned verbatim as that question's answer.
 
 ## Strict terminal policy
 
