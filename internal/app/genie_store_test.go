@@ -280,3 +280,67 @@ func TestGenieUnreadableListIsDamaged(t *testing.T) {
 		t.Fatalf("listGenies() on an unreadable list = %v, want errGeniesDamaged", err)
 	}
 }
+
+// Update and delete read the same list as create, so a damaged list refuses
+// them too, and nothing is written.
+func TestGenieUpdateAndDeleteRefuseADamagedList(t *testing.T) {
+	a := genieApp(t)
+	if err := os.MkdirAll(filepath.Dir(a.geniesPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(a.geniesPath, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.updateGenie("genie-x", genieInput{Name: "Ada", Harness: "claude"}); !errors.Is(err, errGeniesDamaged) {
+		t.Fatalf("updateGenie() on damage = %v, want errGeniesDamaged", err)
+	}
+	if err := a.deleteGenie("genie-x"); !errors.Is(err, errGeniesDamaged) {
+		t.Fatalf("deleteGenie() on damage = %v, want errGeniesDamaged", err)
+	}
+}
+
+// An edit that makes the Genie the default clears the other default in the same
+// write, and a failed write leaves the record it would have changed as it was.
+func TestGenieUpdateSetsTheDefaultAndKeepsItOnAFailedWrite(t *testing.T) {
+	a := genieApp(t)
+	ada := mustCreate(t, a, genieInput{Name: "Ada", Harness: "claude", Default: true})
+	ben := mustCreate(t, a, genieInput{Name: "Ben", Harness: "codex"})
+	moved, err := a.updateGenie(ben.ID, genieInput{Name: "Ben", Harness: "codex", Default: true})
+	if err != nil || !moved.Default {
+		t.Fatalf("updateGenie(make default) = %+v, %v", moved, err)
+	}
+	list, _ := a.listGenies()
+	for _, g := range list {
+		if g.Default != (g.ID == ben.ID) {
+			t.Fatalf("%s default = %v after Ben took it", g.Name, g.Default)
+		}
+	}
+	withTempSeam(t, func(dir, pattern string) (*os.File, error) {
+		return nil, errors.New("disk full")
+	})
+	if _, err := a.updateGenie(ada.ID, genieInput{Name: "Cleo", Harness: "claude", Default: true}); err == nil {
+		t.Fatal("update succeeded through a failed write")
+	}
+	after, _ := a.listGenies()
+	for _, g := range after {
+		if g.ID == ada.ID && (g.Name != "Ada" || g.Default) {
+			t.Fatalf("a failed write changed Ada to %+v", g)
+		}
+	}
+}
+
+// An edit cannot save over a scratch folder that is not a folder: the record
+// keeps its settings and the refusal is reported.
+func TestGenieUpdateRefusesAScratchFolderThatIsNotADirectory(t *testing.T) {
+	a := genieApp(t)
+	ada := mustCreate(t, a, genieInput{Name: "Ada", Harness: "claude"})
+	if err := os.RemoveAll(ada.ScratchDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(ada.ScratchDir, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.updateGenie(ada.ID, genieInput{Name: "Cleo", Harness: "claude"}); err == nil {
+		t.Fatal("update saved over a scratch path that is a file")
+	}
+}

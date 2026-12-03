@@ -31,6 +31,9 @@ func writeOwnerFileAtomic(path, pattern string, b []byte) error {
 		f.Close()
 		return err
 	}
+	// coverage-exempt: close(2) on a file this call has just written reports an
+	// error only when the filesystem fails at close (a network mount, a full
+	// quota); no test can provoke that without a fake filesystem.
 	if err := f.Close(); err != nil {
 		return err
 	}

@@ -150,3 +150,13 @@ func TestSettingsPutRefusesTheGeniesKey(t *testing.T) {
 		t.Fatalf("ordinary settings PUT = %d, want 200", rec.Code)
 	}
 }
+
+// A PUT with a body that is not a JSON object is 400, as a POST is.
+func TestGenieUpdateRejectsAMalformedBody(t *testing.T) {
+	h, _ := genieHandler(t)
+	ada := routeRequest(h, http.MethodPost, "/api/genies", `{"name":"Ada","harness":"claude"}`, true)
+	id := decodeGenie(t, ada.Body.Bytes()).ID
+	if rec := routeRequest(h, http.MethodPut, "/api/genies/"+id, `{not json`, true); rec.Code != http.StatusBadRequest {
+		t.Fatalf("PUT with a malformed body = %d, want 400", rec.Code)
+	}
+}
