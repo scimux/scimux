@@ -37,6 +37,13 @@ func TestGenieTrustPromptSurfacesAndAnswersThroughTheKeyPath(t *testing.T) {
 	if got := genieTrustFlags(t, h); len(got) != 1 || !got[0] {
 		t.Fatalf("trust_needed = %v, want the Genie flagged while Claude awaits trust", got)
 	}
+	answerRec := routeRequest(h, http.MethodGet, "/api/genies/ada/answers?after=0", "", false)
+	var answerBody struct {
+		TrustNeeded bool `json:"trust_needed"`
+	}
+	if err := json.Unmarshal(answerRec.Body.Bytes(), &answerBody); err != nil || !answerBody.TrustNeeded {
+		t.Fatalf("answers trust_needed = %v, err=%v body=%s; want true", answerBody.TrustNeeded, err, answerRec.Body)
+	}
 	rec := routeRequest(h, http.MethodPost, "/api/genies/ada/ask", `{"text":"how many docs?"}`, true)
 	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "trust_needed") {
 		t.Fatalf("ask before trust = %d %s, want 409 reason trust_needed", rec.Code, rec.Body)
