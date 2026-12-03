@@ -22,6 +22,13 @@ import {
   chatBackState,
   returnPillState,
   returnAfterSelection,
+  JUMP_HISTORY_MAX,
+  JUMP_SKIPPED_TOAST,
+  jumpEntry,
+  pushJumpEntry,
+  popJumpEntry,
+  jumpKeyDecision,
+  jumpRestorePlan,
 } from "../js/returnto.js";
 
 /* ---------- makeReturnContext ---------- */
@@ -218,4 +225,173 @@ test("G10F3-U8 the return to Search names ⌘K on Apple platforms and Ctrl+K els
   assert.equal(chatBackState(makeReturnContext(RETURN_SEARCH)).title, "Return to Search (Ctrl+K)");
   assert.equal(chatBackState(makeReturnContext(RETURN_MAP), { mac: true }).title, "", "no tooltip for the other returns");
   assert.equal(chatBackState(null).title, "");
+});
+
+/* ---------- U-17 back to where I was: the in-memory jump history ----------
+   Pure decisions only. The shell owns the DOM, the caret, the scroll and the
+   toast; nothing here touches history.pushState or any browser storage (R-cache). */
+
+test("U-17 jumpEntry needs a chat id; missing fields take their empty defaults", () => {
+  assert.equal(jumpEntry({ title: "Poller timeout" }), null);
+  assert.equal(jumpEntry(), null);
+  assert.deepEqual(jumpEntry({ id: "aaaa-1", title: " Poller timeout " }), {
+    id: "aaaa-1", title: "Poller timeout", scroll: 0, draft: "", caret: null,
+  });
+  assert.deepEqual(jumpEntry({ id: "team/ben", title: "Ben", scroll: 412, draft: "hi", caret: 2 }), {
+    id: "team/ben", title: "Ben", scroll: 412, draft: "hi", caret: 2,
+  });
+});
+
+test("U-17 pushJumpEntry appends in order, ignores a missing entry and never mutates its input", () => {
+  const a = jumpEntry({ id: "aaaa-1", title: "A" });
+  const b = jumpEntry({ id: "aaaa-2", title: "B" });
+  const first = pushJumpEntry([], a);
+  const second = pushJumpEntry(first, b);
+  assert.deepEqual(second.map(e => e.id), ["aaaa-1", "aaaa-2"]);
+  assert.deepEqual(first.map(e => e.id), ["aaaa-1"], "the input array is untouched");
+  assert.equal(pushJumpEntry(second, null), second);
+});
+
+test("U-17 the jump history is capped at JUMP_HISTORY_MAX and drops the oldest step", () => {
+  let history = [];
+  for (let i = 0; i < JUMP_HISTORY_MAX + 3; i++) history = pushJumpEntry(history, jumpEntry({ id: "aaaa-" + i }));
+  assert.equal(history.length, JUMP_HISTORY_MAX);
+  assert.equal(history[0].id, "aaaa-3");
+  assert.equal(history[history.length - 1].id, "aaaa-" + (JUMP_HISTORY_MAX + 2));
+});
+
+test("U-17 popJumpEntry is last-in first-out and repeatable: B then A", () => {
+  const live = () => true;
+  let history = pushJumpEntry(pushJumpEntry([], jumpEntry({ id: "aaaa-A", title: "A" })), jumpEntry({ id: "aaaa-B", title: "B" }));
+  let step = popJumpEntry(history, live);
+  assert.equal(step.entry.id, "aaaa-B");
+  assert.equal(step.skipped, 0);
+  history = step.history;
+  step = popJumpEntry(history, live);
+  assert.equal(step.entry.id, "aaaa-A");
+  assert.deepEqual(step.history, []);
+});
+
+test("U-17 popJumpEntry on an empty history pops nothing and skips nothing", () => {
+  assert.deepEqual(popJumpEntry([], () => true), { entry: null, history: [], skipped: 0 });
+});
+
+test("U-17 a People chat (team/ key) is a jump target like any chat", () => {
+  const seen = [];
+  const history = [jumpEntry({ id: "team/ben-room", title: "Ben" })];
+  const step = popJumpEntry(history, id => { seen.push(id); return true; });
+  assert.equal(step.entry.id, "team/ben-room");
+  assert.deepEqual(seen, ["team/ben-room"], "liveness is asked of the People key itself");
+  assert.equal(step.skipped, 0);
+});
+
+test("U-17 a removed target (deleted chat or left group) is skipped and counted, and the next live step is used", () => {
+  const gone = new Set(["aaaa-B", "team/left-group"]);
+  const history = [
+    jumpEntry({ id: "aaaa-A", title: "A" }),
+    jumpEntry({ id: "team/left-group", title: "Left" }),
+    jumpEntry({ id: "aaaa-B", title: "B" }),
+  ];
+  const step = popJumpEntry(history, id => !gone.has(id));
+  assert.equal(step.entry.id, "aaaa-A", "the first live step under the removed ones");
+  assert.equal(step.skipped, 2, "both removed steps were skipped");
+  assert.deepEqual(step.history, [], "skipped steps leave the history");
+});
+
+test("U-17 when every step was removed the history empties and the caller gets no target", () => {
+  const step = popJumpEntry([jumpEntry({ id: "aaaa-A" }), jumpEntry({ id: "team/x" })], () => false);
+  assert.equal(step.entry, null);
+  assert.deepEqual(step.history, []);
+  assert.equal(step.skipped, 2);
+  assert.match(JUMP_SKIPPED_TOAST, /no longer here/);
+});
+
+/* ---- key rules: ⌥← (macOS) / Alt+← (elsewhere, iPad keyboard) ---- */
+
+const KEY = { key: "ArrowLeft", altKey: true, metaKey: false, ctrlKey: false, shiftKey: false, repeat: false,
+  editable: false, empty: true, overlay: false, historyLength: 1 };
+const keyDecision = patch => jumpKeyDecision({ ...KEY, ...patch });
+
+test("U-17 a fresh Alt/⌥+← outside any field pops one step and always takes the default away", () => {
+  assert.deepEqual(keyDecision({}), { pop: true, preventDefault: true });
+});
+
+test("U-17 with no history the key still never reaches the browser (no navigation away from scimux)", () => {
+  assert.deepEqual(keyDecision({ historyLength: 0 }), { pop: false, preventDefault: true });
+});
+
+test("U-17 other keys and other modifiers are not the jump key", () => {
+  assert.deepEqual(keyDecision({ key: "ArrowRight" }), { pop: false, preventDefault: false });
+  assert.deepEqual(keyDecision({ key: "a" }), { pop: false, preventDefault: false });
+  assert.deepEqual(keyDecision({ altKey: false }), { pop: false, preventDefault: false });
+  assert.deepEqual(keyDecision({ metaKey: true }), { pop: false, preventDefault: false });
+  assert.deepEqual(keyDecision({ ctrlKey: true }), { pop: false, preventDefault: false });
+  assert.deepEqual(keyDecision({ shiftKey: true }), { pop: false, preventDefault: false });
+});
+
+test("U-17 held ⌥← (event.repeat) never pops, though it is still kept from the browser", () => {
+  assert.deepEqual(keyDecision({ repeat: true }), { pop: false, preventDefault: true });
+});
+
+test("U-17 a focused field with text keeps ⌥← as word-left: no pop and no preventDefault", () => {
+  assert.deepEqual(keyDecision({ editable: true, empty: false }), { pop: false, preventDefault: false });
+});
+
+test("U-17 a held ⌥← in a non-empty prompt never jumps", () => {
+  assert.deepEqual(keyDecision({ editable: true, empty: false, repeat: true }), { pop: false, preventDefault: false });
+});
+
+test("U-17 an empty focused field pops on a fresh press, and held in an empty field it does not pop", () => {
+  assert.deepEqual(keyDecision({ editable: true, empty: true }), { pop: true, preventDefault: true });
+  assert.deepEqual(keyDecision({ editable: true, empty: true, repeat: true }), { pop: false, preventDefault: true });
+});
+
+test("U-17 inside Find (or a pushed preview) ⌥← stays text editing: never a jump", () => {
+  assert.deepEqual(keyDecision({ overlay: true }), { pop: false, preventDefault: false });
+  assert.deepEqual(keyDecision({ overlay: true, editable: true, empty: true }), { pop: false, preventDefault: false });
+});
+
+/* ---- restore: scroll, draft and caret of the place the user left ---- */
+
+test("U-17 the restore plan puts back the draft only when the prompt differs from it", () => {
+  const entry = jumpEntry({ id: "aaaa-A", draft: "Ask the poller about", scroll: 300, caret: 9 });
+  assert.deepEqual(jumpRestorePlan(entry, { draft: "Ask the poller about" }),
+    { setDraft: null, caret: 9, scroll: 300, focusPrompt: true });
+  assert.deepEqual(jumpRestorePlan(entry, { draft: "" }).setDraft, "Ask the poller about");
+});
+
+test("U-17 an empty origin draft is restored as empty, and no caret means the prompt is not focused", () => {
+  const entry = jumpEntry({ id: "aaaa-A", draft: "", scroll: 0, caret: null });
+  assert.deepEqual(jumpRestorePlan(entry, { draft: "typed since" }),
+    { setDraft: "", caret: null, scroll: 0, focusPrompt: false });
+});
+
+/* ---- touch label: "‹ <previous chat title>" when no Find trail is live ---- */
+
+test("U-17 with no return context the header names the previous chat while the history is not empty", () => {
+  const previous = jumpEntry({ id: "aaaa-A", title: "Poller timeout" });
+  const st = chatBackState(null, { previous });
+  assert.equal(st.hasReturn, false, "no Find-style pill, so the desktop display rule stays as before");
+  assert.equal(st.label, "Poller timeout");
+  assert.equal(st.html, "&#8249; Poller timeout");
+  assert.equal(st.ariaLabel, "back to Poller timeout");
+});
+
+test("U-17 the previous-chat label falls back to Activities when the step has no title", () => {
+  assert.equal(chatBackState(null, { previous: jumpEntry({ id: "aaaa-A" }) }).label, DEFAULT_BACK_LABEL);
+  assert.equal(chatBackState(null, {}).label, DEFAULT_BACK_LABEL);
+});
+
+test("U-17 a live Find return still wins: right after a Find jump the header reads Return to Search", () => {
+  const ctx = makeReturnContext(RETURN_SEARCH);
+  const st = chatBackState(ctx, { previous: jumpEntry({ id: "aaaa-A", title: "Poller timeout" }) });
+  assert.equal(st.hasReturn, true);
+  assert.equal(st.html, "&#8249; Return to Search");
+});
+
+test("U-17 the previous-chat control names its shortcut: ⌥← on Apple platforms, Alt+← elsewhere", () => {
+  const previous = jumpEntry({ id: "aaaa-A", title: "Poller timeout" });
+  assert.match(chatBackState(null, { previous, mac: true }).title, /⌥←/);
+  assert.match(chatBackState(null, { previous, mac: false }).title, /Alt\+←/);
+  assert.equal(chatBackState(null, {}).title, "", "no history, no shortcut tooltip");
 });

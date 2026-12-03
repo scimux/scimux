@@ -79,11 +79,21 @@ export function returnLabel(ctx){
    item 3), and the shell frames it as a pill. A note's origin is a name the
    user gave it, so it is quoted; Map and Search are places in the UI and are
    not. Without a context the control stays the plain parent-pane back button. */
-export function chatBackState(ctx, { mac = false } = {}){
+export function chatBackState(ctx, { mac = false, previous = null } = {}){
   const label = returnLabel(ctx);
   const hasReturn = !!(ctx && ctx.kind);
   if (!hasReturn){
-    return { hasReturn, label, html: "&#8249; " + esc(label), ariaLabel: "back to " + label, title: "" };
+    /* U-17: with no Find trail live, the header names the chat the jump history
+       would return to (its title), and says which key does it */
+    if (!previous) return { hasReturn, label, html: "&#8249; " + esc(label), ariaLabel: "back to " + label, title: "" };
+    const back = String(previous.title || "") || DEFAULT_BACK_LABEL;
+    return {
+      hasReturn,
+      label: back,
+      html: "&#8249; " + esc(back),
+      ariaLabel: "back to " + back,
+      title: "Back (" + (mac ? "⌥←" : "Alt+←") + ")",
+    };
   }
   const named = ctx.kind === RETURN_NOTE && label !== GENERIC_LABEL[RETURN_NOTE];
   const shown = named ? "&#8220;" + esc(label) + "&#8221;" : esc(label);
@@ -142,4 +152,74 @@ export function returnPillState(ctx){
 export function returnAfterSelection(ctx, how){
   if (!ctx) return null;
   return how === "jump" ? ctx : null;
+}
+
+/* ---------- U-17 back to where I was ----------
+   An in-page jump history: memory only, never history.pushState, never any
+   browser storage (R-cache). Every "jump" from Find, a note, a bookmark or the
+   map pushes the place it leaves; ⌥←/Alt+← pops one step back to it. */
+
+export const JUMP_HISTORY_MAX = 50;
+export const JUMP_SKIPPED_TOAST = "That chat is no longer here, so it was skipped.";
+
+/* jumpEntry({ id, title, scroll, draft, caret }) — the place the user left.
+   The id is required (a chat id or a People "team/" key); everything else has
+   a safe empty default. A caret is a character offset into the draft, or null
+   when the prompt did not hold the caret. */
+export function jumpEntry({ id, title, scroll, draft, caret } = {}){
+  const key = String(id || "");
+  if (!key) return null;
+  return {
+    id: key,
+    title: String(title || "").trim(),
+    scroll: Number.isFinite(scroll) && scroll > 0 ? scroll : 0,
+    draft: draft == null ? "" : String(draft),
+    caret: Number.isInteger(caret) && caret >= 0 ? caret : null,
+  };
+}
+
+/* Append a step, dropping the oldest beyond the cap. A missing step leaves the
+   history as it is. Never mutates its input. */
+export function pushJumpEntry(history, entry){
+  if (!entry) return history;
+  return [...history, entry].slice(-JUMP_HISTORY_MAX);
+}
+
+/* Pop the newest step whose target is still live. Steps whose target was
+   removed (a deleted chat, a left group) are dropped and counted, so the caller
+   can say so once. isLive(id) answers for chat ids and People keys alike. */
+export function popJumpEntry(history, isLive){
+  const rest = history.slice();
+  let skipped = 0;
+  while (rest.length){
+    const entry = rest.pop();
+    if (isLive(entry.id)) return { entry, history: rest, skipped };
+    skipped++;
+  }
+  return { entry: null, history: rest, skipped };
+}
+
+/* The key decision for ⌥←/Alt+←. Alt only (⌘ and Ctrl are other shortcuts,
+   Shift extends a selection). Inside Find or a pushed preview the key is text
+   editing or a modal's own key, never a jump. A non-empty focused field keeps
+   it as word-left. A held key (event.repeat) never pops, but it is still kept
+   from the browser, so Windows/Linux never leave scimux by accident. */
+export function jumpKeyDecision({ key, altKey, metaKey, ctrlKey, shiftKey, repeat, editable, empty, overlay, historyLength } = {}){
+  const none = { pop: false, preventDefault: false };
+  if (key !== "ArrowLeft" || !altKey || metaKey || ctrlKey || shiftKey) return none;
+  if (overlay) return none;
+  if (editable && !empty) return none;
+  return { pop: !repeat && historyLength > 0, preventDefault: true };
+}
+
+/* What restoring a step must put back, given the prompt's current draft. The
+   shell applies it: the draft only when it differs (so typing is not
+   disturbed), the caret only when one was recorded, and the focus with it. */
+export function jumpRestorePlan(entry, { draft = "" } = {}){
+  return {
+    setDraft: entry.draft === draft ? null : entry.draft,
+    caret: entry.caret,
+    scroll: entry.scroll,
+    focusPrompt: entry.caret !== null,
+  };
 }
