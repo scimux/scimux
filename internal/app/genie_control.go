@@ -50,6 +50,40 @@ func (a *app) handleGenieReset(w http.ResponseWriter, r *http.Request) {
 	writeRawResponse(w, status, body)
 }
 
+// genieClaudeView is a Claude Genie's session as its owner sees it: the
+// supervision state and the visible permission dialog. The owner is the session
+// worker for a managed session (the muxer's own maps never see its start or its
+// dialog), and the muxer otherwise.
+type genieClaudeView struct {
+	Sup      claudeSupervision
+	DialogID string
+	Title    string
+	Kind     string
+	Options  any
+}
+
+func (a *app) genieClaudeView(n *Node) genieClaudeView {
+	if !n.Adopted && a.workers != nil && a.workers.manages(n.ID) {
+		st := a.workers.State(n.ID)
+		v := genieClaudeView{Sup: claudeSupervision(st.Supervision)}
+		if p := st.Permission; p != nil && p.Dialog {
+			v.DialogID, v.Title, v.Kind, v.Options = p.RequestID, p.Title, p.ToolKind, p.Options
+		}
+		return v
+	}
+	a.mu.Lock()
+	sup := a.claudeSupervisionOf(n)
+	a.mu.Unlock()
+	v := genieClaudeView{Sup: sup}
+	if dlg := a.claudeVisibleDialog(n); dlg.DialogID != "" {
+		v.DialogID, v.Title, v.Kind = dlg.DialogID, dlg.Title, claudePermToolKind(dlg.Tool)
+		if !isClaudeWorkspaceTrustRequestID(dlg.DialogID) {
+			v.Options = a.claudeDialogOptions(n, dlg)
+		}
+	}
+	return v
+}
+
 // genieTrustNeeded reports whether a Claude Genie's session is waiting for its
 // folder's workspace trust. Only the owned Claude dialog identity says so; the
 // trust file is never read or written (GN-2).
@@ -57,7 +91,7 @@ func (a *app) genieTrustNeeded(n *Node) bool {
 	if n == nil || n.Agent != "claude" {
 		return false
 	}
-	return isClaudeWorkspaceTrustRequestID(a.claudeVisibleDialog(n).DialogID)
+	return isClaudeWorkspaceTrustRequestID(a.genieClaudeView(n).DialogID)
 }
 
 // genieKey runs the existing key handler for the Genie's node with body.

@@ -43,8 +43,7 @@ func (a *app) handleGenieTrust(w http.ResponseWriter, r *http.Request) {
 		writeJSONStatus(w, http.StatusConflict, map[string]string{"reason": "trust_not_needed"})
 		return
 	}
-	dlg := a.claudeVisibleDialog(n)
-	status, body := a.genieKey(r.Context(), n, map[string]string{"key": "y", "dialog_id": dlg.DialogID})
+	status, body := a.genieKey(r.Context(), n, map[string]string{"key": "y", "dialog_id": a.genieClaudeView(n).DialogID})
 	writeRawResponse(w, status, body)
 }
 

@@ -134,13 +134,12 @@ func (a *app) geniePendingPermission(n *Node) map[string]any {
 		return nil
 	}
 	if n.Agent == "claude" {
-		dlg := a.claudeVisibleDialog(n)
-		if dlg.DialogID == "" || isClaudeWorkspaceTrustRequestID(dlg.DialogID) {
+		v := a.genieClaudeView(n)
+		if v.DialogID == "" || isClaudeWorkspaceTrustRequestID(v.DialogID) {
 			return nil
 		}
 		return map[string]any{
-			"request_id": dlg.DialogID, "title": dlg.Title,
-			"tool_kind": claudePermToolKind(dlg.Tool), "options": a.claudeDialogOptions(n, dlg),
+			"request_id": v.DialogID, "title": v.Title, "tool_kind": v.Kind, "options": v.Options,
 		}
 	}
 	pm := a.proc(n)

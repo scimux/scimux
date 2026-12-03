@@ -84,10 +84,7 @@ func (a *app) genieAwaitReady(n *Node) bool {
 	}
 	deadline := time.Now().Add(a.genieReadyWait)
 	for {
-		a.mu.Lock()
-		sup := a.claudeSupervisionOf(n)
-		a.mu.Unlock()
-		switch sup {
+		switch a.genieClaudeView(n).Sup {
 		case claudeSupStrict:
 			return true
 		case claudeSupFailed:

@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/scimux/scimux/internal/sessionworker"
 )
 
 // A warm Claude session refuses a prompt until its SessionStart is acknowledged
@@ -75,4 +77,80 @@ func TestGenieAskIsRefusedAtOnceWhenTheClaudeLaunchFailed(t *testing.T) {
 	if containsSub(f.subcommands(), "paste-buffer") || containsSub(f.subcommands(), "send-keys") {
 		t.Fatal("a question reached a failed Claude launch")
 	}
+}
+
+// genieWorkerFake attaches a session worker that reports state for nodeID, as a
+// managed Claude session's owner does. The muxer then reads supervision and the
+// dialog from the worker, never from its own maps.
+func genieWorkerFake(t *testing.T, a *app, nodeID string, state sessionworker.State) {
+	t.Helper()
+	identity := sessionworker.Identity{WorkerID: "synthetic", Agent: "claude", Build: "test"}
+	server, err := sessionworker.Listen("", identity, &syntheticSessionHarness{launched: true, state: state})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = server.Close() })
+	client, err := sessionworker.NewClient(server.Link())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	a.workers = &workerManager{entries: map[string]*workerEntry{nodeID: {client: client, identity: identity}}, dataDir: t.TempDir()}
+}
+
+func TestGenieClaudeStateComesFromTheWorkerWhenManaged(t *testing.T) {
+	const sid = "wk-session"
+	bind := func(t *testing.T, state sessionworker.State) (*app, *Node, genie) {
+		a := newTestApp(t, &fakeTmux{})
+		n := &Node{ID: "wk1", Agent: "claude", Transport: "tmux", SessionID: sid}
+		a.mu.Lock()
+		a.byID[n.ID] = n
+		a.mu.Unlock()
+		g, err := a.createGenie(genieInput{Name: "Ada", Harness: "claude"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := a.setGenieNodeID(g.ID, n.ID); err != nil {
+			t.Fatal(err)
+		}
+		genieWorkerFake(t, a, n.ID, state)
+		g, _ = a.genieNamed("ada")
+		return a, n, g
+	}
+
+	t.Run("trust prompt is flagged and not a permission", func(t *testing.T) {
+		a, n, g := bind(t, sessionworker.State{Supervision: string(claudeSupStarting),
+			Permission: &sessionworker.PendingPermission{RequestID: claudeWorkspaceTrustRequestID(sid), Dialog: true}})
+		if !a.genieTrustNeeded(a.genieNode(g)) {
+			t.Fatal("the worker's trust dialog must flag trust_needed")
+		}
+		if perm := a.geniePendingPermission(n); perm != nil {
+			t.Fatalf("trust shown as a pending permission: %v", perm)
+		}
+	})
+
+	t.Run("a started session is ready at once", func(t *testing.T) {
+		a, n, _ := bind(t, sessionworker.State{Supervision: string(claudeSupStrict)})
+		if !a.genieAwaitReady(n) {
+			t.Fatal("a worker-started Claude session must be ready to send to")
+		}
+	})
+
+	t.Run("a session still starting is not ready within the bound", func(t *testing.T) {
+		a, n, _ := bind(t, sessionworker.State{Supervision: string(claudeSupStarting)})
+		a.genieReadyWait = 20 * time.Millisecond
+		if a.genieAwaitReady(n) {
+			t.Fatal("a session still starting must not be ready")
+		}
+	})
+
+	t.Run("a worker dialog is the pending permission", func(t *testing.T) {
+		a, _, g := bind(t, sessionworker.State{Supervision: string(claudeSupStrict),
+			Permission: &sessionworker.PendingPermission{RequestID: "epoch-7", Title: "Run ls", ToolKind: "execute", Dialog: true}})
+		h := newTestHandler(t, a)
+		perm := decodeAnswerPermission(t, routeRequest(h, http.MethodGet, "/api/genies/"+g.Name+"/answers", "", false).Body.Bytes())
+		if perm == nil || perm["request_id"] != "epoch-7" || perm["tool_kind"] != "execute" {
+			t.Fatalf("pending_permission = %v, want the worker's dialog", perm)
+		}
+	})
 }
