@@ -113,6 +113,9 @@ type Sweep struct {
 	// Strict drops a log that cannot be read instead of keeping its state: a
 	// restored snapshot is never served past canonical storage.
 	Strict bool
+	// PeopleDue names the People copies this pass reads; nil reads every copy.
+	// A copy not named keeps its state and is not opened.
+	PeopleDue func(key string) bool
 }
 
 // Maintainer keeps the answer state current. Update is single-writer; Search
@@ -210,7 +213,7 @@ func (m *Maintainer) Sweep(in Input, sw Sweep) (Report, error) {
 		return rep, err
 	}
 	central := centralItems(states, in.Bookmarks, notes)
-	peopleNext, peopleStates, peopleChanged := m.syncAllPeople(in, &rep)
+	peopleNext, peopleStates, peopleChanged := m.syncAllPeople(in, sw, &rep)
 	rep.PeopleChanged = peopleChanged
 	changed = changed || peopleChanged
 	partial := len(rep.Skipped) > 0

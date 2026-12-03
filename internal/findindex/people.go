@@ -320,7 +320,7 @@ func peopleStale(err error) bool {
 // copy that cannot be read is kept as it was and reported in Skipped. A copy
 // whose facts changed is read again from its start. The returned states are in
 // input order.
-func (m *Maintainer) syncAllPeople(in Input, rep *Report) (map[string]*peopleState, []*peopleState, bool) {
+func (m *Maintainer) syncAllPeople(in Input, sw Sweep, rep *Report) (map[string]*peopleState, []*peopleState, bool) {
 	next := make(map[string]*peopleState, len(in.People))
 	var out []*peopleState
 	changed := false
@@ -333,6 +333,12 @@ func (m *Maintainer) syncAllPeople(in Input, rep *Report) (map[string]*peopleSta
 		case old.src != src:
 			old = nil // the copy's facts changed: read it again
 		}
+		if old != nil && sw.PeopleDue != nil && !sw.PeopleDue(key) {
+			next[key] = old
+			out = append(out, old)
+			continue
+		}
+		rep.PeopleExamined = append(rep.PeopleExamined, key)
 		st, moved, err := syncPeople(in.PeopleDir, in.Subs, src, in.PeopleFiles, old)
 		switch {
 		case peopleStale(err):
@@ -364,4 +370,30 @@ func (m *Maintainer) syncAllPeople(in Input, rep *Report) (map[string]*peopleSta
 	}
 	m.restored = nil
 	return next, out, changed
+}
+
+// copyStampOf is the size and modification time of a copy's two logs, as stat
+// reports them. A log that does not exist has the zero stamp.
+func copyStampOf(dir string, id team.CopyID) copyStamp {
+	var st copyStamp
+	for i, log := range []string{team.MirrorLog, team.CommentsLog} {
+		path, err := team.CopyLogFile(dir, id, log)
+		if err != nil {
+			continue
+		}
+		if fi, err := os.Stat(path); err == nil {
+			st[i] = fileStamp{fi.Size(), fi.ModTime().UnixNano()}
+		}
+	}
+	return st
+}
+
+// stampCopies stats every People copy of in, keyed by chat key. The stamps are
+// taken before any copy is read, so a write made during a read is seen next time.
+func stampCopies(in Input) map[string]copyStamp {
+	out := make(map[string]copyStamp, len(in.People))
+	for _, src := range in.People {
+		out[peopleRef(src.ID).Key()] = copyStampOf(in.PeopleDir, src.ID)
+	}
+	return out
 }

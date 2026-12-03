@@ -23,6 +23,9 @@ const (
 	TopUpBytes  = 256 << 10
 )
 
+// copyStamp is the stat of a People copy's two logs: the mirror, then the comments.
+type copyStamp [2]fileStamp
+
 // StatusIndexing answers a query made before the first generation is published.
 const StatusIndexing Status = "indexing"
 
@@ -58,6 +61,9 @@ type Runner struct {
 	bms      []Bookmark
 	allDue   bool // a bookmark changed: the next tick examines every log
 
+	pexam  map[string]time.Time // last read of each People copy
+	pstamp map[string]copyStamp // the copy's stamp as its last read saw it
+
 	loaded  bool      // the snapshot was tried, on the first pass
 	strict  bool      // the first sweep verifies a restored snapshot and drops what it cannot read
 	dirty   bool      // the state changed since the last snapshot was captured
@@ -82,6 +88,7 @@ var activeTickers atomic.Int64
 // NewRunner returns a runner whose first pass publishes the first generation.
 func NewRunner(src Sources) *Runner {
 	return &Runner{src: src, m: NewMaintainer(), clock: time.Now, seen: map[string]time.Time{}, changed: map[string]time.Time{},
+		pexam: map[string]time.Time{}, pstamp: map[string]copyStamp{},
 		newTicker: func(d time.Duration) (<-chan time.Time, func()) { t := time.NewTicker(d); return t.C, t.Stop }}
 }
 
@@ -98,9 +105,12 @@ func (r *Runner) Tick(now time.Time) (Report, error) {
 	bms := r.bookmarks(verify)
 	chats, live := r.catalogue()
 	due := r.due(now, chats, live, verify || r.allDue)
-	rep, err := r.m.Sweep(r.input(chats, bms),
-		Sweep{Due: func(p string) bool { return due[p] }, Verify: verify, Strict: r.strict})
-	r.note(now, rep, due)
+	in := r.input(chats, bms)
+	stamps := stampCopies(in)
+	pdue := r.peopleDue(now, in, stamps, verify)
+	rep, err := r.m.Sweep(in, Sweep{Due: func(p string) bool { return due[p] }, Verify: verify, Strict: r.strict,
+		PeopleDue: func(k string) bool { return pdue[k] }})
+	r.note(now, rep, due, stamps)
 	r.allDue = false
 	if verify && err == nil {
 		r.verified = now
@@ -129,10 +139,13 @@ func (r *Runner) TopUp(now time.Time, origin string) (Report, error) {
 	}
 	bms := r.bookmarks(false)
 	chats, _ := r.catalogue()
+	in := r.input(chats, bms)
+	stamps := stampCopies(in)
 	due := map[string]bool{origin: true}
-	rep, err := r.m.Sweep(r.input(chats, bms),
-		Sweep{Due: func(p string) bool { return due[p] }, Bound: TopUpBytes})
-	r.note(now, rep, due)
+	// The bound applies to logs only: the origin copy is read to its end.
+	rep, err := r.m.Sweep(in, Sweep{Due: func(p string) bool { return due[p] }, Bound: TopUpBytes,
+		PeopleDue: func(k string) bool { return due[k] }})
+	r.note(now, rep, due, stamps)
 	var job *snapshotJob
 	if err == nil { // a failed pass left the states it started from, which are already persisted
 		job = r.capture(now, rep, false)
@@ -188,14 +201,34 @@ func (r *Runner) due(now time.Time, chats []ChatSource, live map[string]bool, al
 	return due
 }
 
-// note records a pass: the due logs were examined, the changed logs changed.
-func (r *Runner) note(now time.Time, rep Report, due map[string]bool) {
+// note records a pass: the due logs were examined, the changed logs changed, and
+// each People copy the pass read is recorded with the stamp taken before the read.
+func (r *Runner) note(now time.Time, rep Report, due map[string]bool, stamps map[string]copyStamp) {
 	for p := range due {
 		r.seen[p] = now
 	}
 	for _, p := range rep.Changed {
 		r.changed[p] = now
 	}
+	for _, key := range rep.PeopleExamined {
+		r.pexam[key] = now
+		r.pstamp[key] = stamps[key]
+	}
+}
+
+// peopleDue names the People copies a pass reads: every copy when all is set;
+// else a copy never read, a copy whose logs changed since it was read, and a copy
+// not read for IdleEvery.
+func (r *Runner) peopleDue(now time.Time, in Input, stamps map[string]copyStamp, all bool) map[string]bool {
+	due := map[string]bool{}
+	for _, src := range in.People {
+		key := peopleRef(src.ID).Key()
+		seen, examined := r.pexam[key]
+		if all || !examined || stamps[key] != r.pstamp[key] || now.Sub(seen) >= IdleEvery {
+			due[key] = true
+		}
+	}
+	return due
 }
 
 // bookmarks returns ui.json's bookmarks, read again when the file changed or
