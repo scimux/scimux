@@ -180,9 +180,12 @@ const FIND_ICONS = Object.freeze({
 
 /* findIconSVG is the glyph of one kind (the category categoryOf names), hidden from assistive
    technology: the field's text label says the category instead. */
+/* A People comment is a human message, so it carries the message glyph (G13c S6). */
+const FIND_ICON_OF = Object.freeze({ comment: "message" });
 export function findIconSVG(category) {
-  if (!Object.prototype.hasOwnProperty.call(FIND_ICONS, category)) return "";
-  const g = FIND_ICONS[category];
+  const key = Object.prototype.hasOwnProperty.call(FIND_ICON_OF, category) ? FIND_ICON_OF[category] : category;
+  if (!Object.prototype.hasOwnProperty.call(FIND_ICONS, key)) return "";
+  const g = FIND_ICONS[key];
   return `<svg class="findcat" viewBox="${g.viewBox}" fill="currentColor" aria-hidden="true" ` +
     `focusable="false" data-icon="${g.name}"><path d="${g.d}"/></svg>`;
 }
@@ -198,7 +201,34 @@ const EVIDENCE = {
   "note|title": "in title", "note|text": "in note section",
   "file|filename": "in file name", "file|source": "in its message", "file|text": "in file text",
 };
-const KIND_LABEL = { chat: "Chat", message: "Message", note: "Note", bookmark: "Bookmark", file: "File" };
+const KIND_LABEL = { chat: "Chat", message: "Message", note: "Note", bookmark: "Bookmark", file: "File", comment: "Comment" };
+
+/* kindLabelOf is a row's kind in the user's words. A People chat is a room or a People chat
+   by its scope (U-15); every other kind has its KIND_LABEL. */
+function kindLabelOf(row) {
+  if (row.kind === "chat" && row.people) return row.people.scope === "room" ? "Room" : "People chat";
+  return KIND_LABEL[row.kind] ?? "";
+}
+
+/* peopleSpeaker names who wrote a People row (U-15, provenance): a person by name, an unknown
+   person for a writer the roster does not name, and nobody for a row with no writer. Forwarded
+   AI text is never a person's words; agent output names its agent. */
+export function peopleSpeaker(p) {
+  if (!p) return "";
+  if (p.provenance === "forwarded") return "Forwarded AI text";
+  if (p.provenance === "agent") return `${p.agent || "Agent"} · agent`;
+  if (!p.author) return "";
+  return p.author_name || "Unknown person";
+}
+
+/* peopleAttachmentPath is the People attachment route of one file (the copy's identity, the
+   comment's sequence number and the asset id); the route refuses a request without the copy's
+   instance (G13c S6). */
+function peopleAttachmentPath(p, addr, asset) {
+  const key = [p.server, p.owner, p.chat, p.generation].map(encodeURIComponent).join("/");
+  return `/api/team/subscriptions/${key}/attachments/${addr.seq || 0}/${encodeURIComponent(asset || "")}` +
+    `?copy_instance=${encodeURIComponent(p.copy_instance || "")}`;
+}
 
 /* bookmarkGoneMessage: the sentence to say when a bookmark that Find lists is no longer
    among the saved bookmarks, "" while it is or when the row names no source to match
@@ -264,6 +294,10 @@ export function findTarget(row) {
     assetId: row.file ? row.file.asset_id : "", availability: row.file ? row.file.availability : "",
   };
   if (addr.source_uid) t.sourceUid = addr.source_uid;
+  /* a People row names its copy (the attachment and jump routes need it) and its address (G13c S6) */
+  if (row.people) t.people = { server: row.people.server, owner: row.people.owner, chat: row.people.chat,
+    generation: row.people.generation, copy_instance: row.people.copy_instance || "", log: addr.log || "", seq: addr.seq || 0 };
+  if (row.kind === "file"){ t.path = assetPath(row); t.name = row.title || ""; }
   /* a file names the turn that owns it (F9): the jump goes to that turn by its address */
   if (row.owner){ t.segment = row.owner.segment; t.record = row.owner.record; t.owned = true; }
   return t;
@@ -384,11 +418,13 @@ export function findRowHTML(row, opts = {}) {
   if (row.bookmarked) tags.push(`<span class="findtag findbookmarked">Bookmarked</span>`);
   if (f && f.availability === "missing") tags.push(`<span class="findtag findmissing">Missing</span>`);
   if (f && f.availability === "archived") tags.push(`<span class="findtag findunavailable">Unavailable</span>`);
-  const head = `<div class="findhead">${findIconSVG(kind)}<span class="findkind">${e(KIND_LABEL[kind] || "")}</span>` +
+  const head = `<div class="findhead">${findIconSVG(kind)}<span class="findkind">${e(kindLabelOf(row))}</span>` +
     (kind === "file" && formatLabel(title) ? `<span class="findformat">${e(formatLabel(title))}</span>` : "") +
     (row.field && EVIDENCE[kind + "|" + row.field] ? `<span class="findevidence">${e(EVIDENCE[kind + "|" + row.field])}</span>` : "") +
     tags.join("") + `</div>`;
   const meta = [];
+  const who = peopleSpeaker(row.people);
+  if (who) meta.push(`<span class="findwho">${e(who)}</span>`);
   if (kind !== "chat" && chat.title) meta.push(`<span class="findchat">${e(chat.title)}</span>`);
   if (row.section) meta.push(`<span class="findsection">${e(row.section)}</span>`);
   if (row.time) meta.push(`<time class="findwhen" datetime="${e(row.time)}" title="${e(row.time)}">${e(fmtWhen(row.time))}</time>`);
@@ -517,8 +553,9 @@ export function findPreviewHTML(row, opts = {}) {
   if (row.kind === "file") return filePreviewHTML(row, opts, e);
   const chat = row.chat || {};
   const ex = row.excerpt || {};
-  const head = `<p class="findpreviewkind">${e(KIND_LABEL[row.kind] ?? "")}</p>` +
-    `<h3 class="findpreviewtitle">${e(chat.title || "")}</h3>`;
+  const head = `<p class="findpreviewkind">${e(kindLabelOf(row))}</p>` +
+    `<h3 class="findpreviewtitle">${e(chat.title || "")}</h3>` +
+    (row.people && peopleSpeaker(row.people) ? `<p class="findpreviewmeta">${e(peopleSpeaker(row.people))}</p>` : "");
   let body;
   if (row.kind === "chat") {
     body = `<p class="findpreviewmeta">Created ${e(fmtWhen(row.time || ""))}</p>` +
@@ -569,6 +606,7 @@ function filePreviewHTML(row, opts, e) {
 function assetPath(row) {
   const chat = row.chat || {};
   const f = row.file || {};
+  if (row.people) return peopleAttachmentPath(row.people, row.address || {}, f.asset_id);
   return "/api/nodes/" + (chat.node || "") + "/assets/" + (f.asset_id || "");
 }
 
@@ -1225,7 +1263,9 @@ export function createSearchFeature(deps){
     const t = findTarget(row);
     /* a bookmark's window is its source chat's, addressed by the source uid (as findJump) */
     const uid = row.kind === "bookmark" && t.sourceUid ? t.sourceUid : t.uid;
-    const windowed = (row.kind === "message" || row.kind === "bookmark") && !!uid;
+    /* a People chat has no local turn window: its text is the row's excerpt (G13c S6) */
+    const local = !!uid && !uid.startsWith("team:");
+    const windowed = (row.kind === "message" || row.kind === "bookmark") && local;
     const checked = row.kind === "note" || row.kind === "bookmark";
     const key = windowed || checked ? row.id : "";
     if (key === pvKey) return;

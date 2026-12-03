@@ -1254,6 +1254,7 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, document, win
   /* findJump opens a Find result: its chat, its turn (a pending jump), its note
      section, its bookmark's source, or a chat by uid. G8 completes open-and-return. */
   function findJump(t){
+    if (t.people) return findJumpPeople(t);
     if (t.kind === "note") return void notesFeature.openAt({ note_id: t.noteId, section_id: t.sectionId });
     if (t.kind === "bookmark" && t.sourceUid) return void openPreview(t.sourceUid, t.segment, t.record, t.time, RETURN_SEARCH);
     if (t.node){
@@ -1267,15 +1268,28 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, document, win
     if (t.kind === "bookmark") return void setBookmarksOpen(true);
     toast("This chat is unavailable.");
   }
+  /* findJumpPeople opens a People row (U-9): a People chat opens its activity; a comment, a message
+     or a file opens its shared chat at its bubble, flashed as a shared jump does. A copy that is no
+     longer listed says so, and Find stays open with its visit. */
+  function findJumpPeople(t){
+    const p = t.people, key = [p.server, p.owner, p.chat, p.generation].join("/");
+    setReturnContext(RETURN_SEARCH);
+    if (!p.log){ select("team/" + key, "jump"); return; }
+    if (guestFeature.jumpToSource({ server: p.server, owner: p.owner, chat: p.chat, generation: p.generation, log: p.log, seq: p.seq })) return;
+    returnCtx = null;
+    renderChatBack();
+    toast("This shared message is unavailable.");
+    return false;
+  }
   /* findTargetGone answers a Promise of "" while a note or a bookmark that Find lists
      is still there, else the sentence to say (G9, G8-4; the rules are search.js's). */
   function findTargetGone(t){
     if (t.kind === "note") return api("/api/notes/" + encodeURIComponent(t.noteId)).then(() => "", err => noteGoneMessage(err && err.status));
     return Promise.resolve(bookmarkGoneMessage(t, getUI().bookmarks));
   }
-  /* findDownload fetches a present file's bytes through the asset route, as a link. */
+  /* findDownload saves a present file's bytes as a link, through the route the row names (its chat's asset, or a People attachment) under the file's real name. */
   function findDownload(t){
-    assetDownload(document, assetURL(`/api/nodes/${encodeURIComponent(t.node)}/assets/${encodeURIComponent(t.assetId)}`), "");
+    assetDownload(document, assetURL(t.path), t.name || "");
   }
   function searchOpen(){ return searchFeature.isOpen(); }
   function openSearch(opts){ searchFeature.open(opts); }
