@@ -57,11 +57,11 @@ func TestPeopleKeyListsHumanMessagesOnly(t *testing.T) {
 	}
 }
 
-func TestRoomsKeyListsRoomMessagesOnly(t *testing.T) {
+func TestGroupKeyListsGroupMessagesOnly(t *testing.T) {
 	g, _, _ := peopleGen(t)
-	got := keysOf(rowTexts(mustSearch(t, g, findquery.Query{People: "rooms"}, browse).Rows))
+	got := keysOf(rowTexts(mustSearch(t, g, findquery.Query{People: "group"}, browse).Rows))
 	if len(got) != 1 || got[0] != "lantern-44 arrived" {
-		t.Fatalf("rooms: rows = %v, want only the room's comment", got)
+		t.Fatalf("group: rows = %v, want only the group's comment", got)
 	}
 }
 
@@ -86,8 +86,8 @@ func TestPeopleRowsCarryAuthorProvenanceAndScope(t *testing.T) {
 	if r := got["forwarded-58 note"]; r.Provenance != "forwarded" {
 		t.Fatalf("forwarded row = %+v, want provenance forwarded", r)
 	}
-	if r := got["lantern-44 arrived"]; r.People != "room" {
-		t.Fatalf("room row = %+v, want the room scope", r)
+	if r := got["lantern-44 arrived"]; r.People != "group" {
+		t.Fatalf("group row = %+v, want the group scope", r)
 	}
 }
 

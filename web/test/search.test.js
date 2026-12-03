@@ -4138,8 +4138,8 @@ test("S6: a People comment reads as a Comment by its author in its chat at its l
 
 test("S6: a room reads as a Room and a shared chat as a People chat, both with the chat's icon", () => {
   const room = find.findRowHTML({ kind: "chat", id: "chat|r", field: "title", time: "", excerpt: {},
-    chat: { kind: "people", uid: PEOPLE_UID, title: "seminar" }, people: { scope: "room" } }, { esc });
-  assert.match(room, /<span class="findkind">Room<\/span>/);
+    chat: { kind: "people", uid: PEOPLE_UID, title: "seminar" }, people: { scope: "group" } }, { esc });
+  assert.match(room, /<span class="findkind">Group<\/span>/);
   assert.match(room, /data-icon="rectangle-list"/);
   const shared = find.findRowHTML({ kind: "chat", id: "chat|s", field: "title", time: "", excerpt: {},
     chat: { kind: "people", uid: PEOPLE_UID, title: "poller timeout" }, people: { scope: "shared" } }, { esc });
@@ -4255,7 +4255,7 @@ test("S6 coverage: a People file with no address, asset, copy instance or title,
   const untitled = find.findTarget(peopleFileRow(""));
   assert.equal(untitled.name, "");
   const chat = find.findTarget({ kind: "chat", id: "chat|r", chat: { kind: "people", uid: PEOPLE_UID, title: "seminar" },
-    people: { scope: "room", server: PEOPLE_IDS.server, owner: PEOPLE_IDS.owner, chat: PEOPLE_IDS.chat, generation: PEOPLE_IDS.generation } });
+    people: { scope: "group", server: PEOPLE_IDS.server, owner: PEOPLE_IDS.owner, chat: PEOPLE_IDS.chat, generation: PEOPLE_IDS.generation } });
   assert.deepEqual(chat.people, { server: PEOPLE_IDS.server, owner: PEOPLE_IDS.owner, chat: PEOPLE_IDS.chat,
     generation: PEOPLE_IDS.generation, copy_instance: "", log: "", seq: 0 });
   assert.equal(chat.path, undefined, "a chat has no attachment path");

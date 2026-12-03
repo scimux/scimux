@@ -23,7 +23,7 @@ var (
 	pOwner   = strings.Repeat("2", 32)
 	pSharer  = strings.Repeat("3", 32)
 	pChat    = strings.Repeat("4", 16)
-	pRoom    = strings.Repeat("8", 16) // a group room: not general (0…0) and not direct (d…)
+	pRoom    = strings.Repeat("8", 16) // a group: not general (0…0) and not direct (d…)
 	pGen     = strings.Repeat("6", 16)
 	pRoomGen = strings.Repeat("7", 16)
 )
@@ -187,11 +187,11 @@ func TestPeopleRoomsAreCopiesOwnedByTheirServer(t *testing.T) {
 	}
 	items := mustProject(t, in)
 	rooms := peopleOf(items, KindComment)
-	if len(rooms) != 1 || rooms[0].People != "room" || rooms[0].Body != "room-only birch-3" {
+	if len(rooms) != 1 || rooms[0].People != "group" || rooms[0].Body != "room-only birch-3" {
 		t.Fatalf("room rows = %+v, want one room row", rooms)
 	}
 	for _, it := range items {
-		if it.Kind == KindChat && it.People != "" && (it.Title != "seminar" || it.People != "room") {
+		if it.Kind == KindChat && it.People != "" && (it.Title != "seminar" || it.People != "group") {
 			t.Fatalf("room chat item = %+v", it)
 		}
 	}
@@ -287,4 +287,38 @@ func equalStringMaps(a, b map[string]string) bool {
 		}
 	}
 	return true
+}
+
+// G13c S8: group is the scope of groups only. A server's general channel and its
+// direct chats are server-owned copies too, but they are shared, not groups.
+func TestPeopleGeneralAndDirectChatsAreNotGroups(t *testing.T) {
+	dir := t.TempDir()
+	general, direct := strings.Repeat("0", 16), "d"+strings.Repeat("2", 15)
+	in := Input{PeopleDir: dir}
+	for i, chat := range []string{general, direct} {
+		id := team.CopyID{Server: pServer, Owner: pServer, Chat: chat, Generation: pRoomGen}
+		text := []string{"generalword", "directword"}[i]
+		if err := team.AppendCopy(dir, id, team.CommentsLog, []team.MirrorRecord{
+			pRec(1, "c/0000000000000001", pBen, `{"v":1,"t":"comment","text":"server-wide `+text+` note","anchor":0}`),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		in.People = append(in.People, PeopleSource{ID: id, Title: []string{"general", "direct"}[i], Created: "2026-11-14T09:00:00Z"})
+		in.Subs = append(in.Subs, pSub(pServer, chat, pRoomGen, "write"))
+	}
+	items := mustProject(t, in)
+	comments := peopleOf(items, KindComment)
+	if len(comments) != 2 {
+		t.Fatalf("comment rows = %d, want one per chat", len(comments))
+	}
+	for _, it := range comments {
+		if it.People != "shared" {
+			t.Fatalf("general or direct comment scope = %q, want shared", it.People)
+		}
+	}
+	for _, it := range items {
+		if it.Kind == KindChat && it.People != "shared" {
+			t.Fatalf("general or direct chat scope = %q, want shared", it.People)
+		}
+	}
 }

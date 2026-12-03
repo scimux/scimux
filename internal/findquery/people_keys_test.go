@@ -9,7 +9,7 @@ import (
 // peopleEnv is the fixed clock and zone of the People key tests.
 var peopleEnv = Env{Now: time.Date(2026, 11, 14, 10, 0, 0, 0, time.UTC), Loc: time.UTC}
 
-func TestPeopleAndRoomKeysSetThePeopleScope(t *testing.T) {
+func TestPeopleAndGroupKeysSetThePeopleScope(t *testing.T) {
 	cases := []struct {
 		in     string
 		people string
@@ -19,9 +19,10 @@ func TestPeopleAndRoomKeysSetThePeopleScope(t *testing.T) {
 		{"people: quarry", "people", "quarry", nil},
 		{"people:", "people", "", nil},
 		{"people:quarry", "people", "quarry", nil},
-		{"rooms: lantern", "rooms", "lantern", nil},
-		{"rooms: people: lantern", "rooms", "lantern", nil}, // rooms is the narrower scope
-		{"people: rooms:", "rooms", "", nil},
+		{"group: lantern", "group", "lantern", nil},
+		{"group: people: lantern", "group", "lantern", nil}, // group is the narrower scope
+		{"people: group:", "group", "", nil},
+		{"rooms: lantern", "", "rooms: lantern", nil}, // rooms: is no key any more
 		{"type:comment quarry", "", "quarry", []Kind{KindComment}},
 		{"kind:comments", "", "", []Kind{KindComment}},
 	}
@@ -47,8 +48,8 @@ func TestPeopleKeyIsLiteralWhenItIsNotAKey(t *testing.T) {
 }
 
 func TestPeopleScopeRoundTripsThroughCanonical(t *testing.T) {
-	if got := Parse("rooms: lantern", peopleEnv).Canonical(); got != "rooms: lantern" {
-		t.Fatalf("Canonical() = %q, want %q", got, "rooms: lantern")
+	if got := Parse("group: lantern", peopleEnv).Canonical(); got != "group: lantern" {
+		t.Fatalf("Canonical() = %q, want %q", got, "group: lantern")
 	}
 	if got := Parse("people: quarry", peopleEnv).Canonical(); got != "people: quarry" {
 		t.Fatalf("Canonical() = %q, want %q", got, "people: quarry")

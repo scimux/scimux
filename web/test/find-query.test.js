@@ -539,10 +539,11 @@ test("G10F4 U-11: ne completes to new:; a bare n stays notes:", () => {
 });
 
 /* G13c S6 (U-15, U-10): the People scope keys and the comment kind. */
-test("U-15: p completes to people: and r to rooms: from the first letter, as the fixed table says", () => {
+test("U-15: p completes to people: and g to group: from the first letter; rooms: is no key", () => {
   assert.deepEqual(keyCompletion("p"), { key: "people:", ghost: "eople:" });
-  assert.deepEqual(keyCompletion("ro"), { key: "rooms:", ghost: "oms:" });
-  assert.equal(keyCompletion("r").key, "rooms:");
+  assert.deepEqual(keyCompletion("gr"), { key: "group:", ghost: "oup:" });
+  assert.equal(keyCompletion("r"), null);
+  assert.equal(keyCompletion("ro"), null);
 });
 
 test("U-15: the chooser bound is 12, and the ten type: choices (comment among them) all fit it", () => {
