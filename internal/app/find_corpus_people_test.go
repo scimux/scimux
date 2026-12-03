@@ -21,15 +21,17 @@ import (
 // fixed fill patterns, and each kind of text carries its own unique token. The
 // records are written through the production copy writers.
 const (
-	peopleServer  = "11111111111111111111111111111111"
-	peopleSharer  = "33333333333333333333333333333333"
-	peopleChat    = "4444444444444444"
-	peopleGen     = "6666666666666666"
-	peopleRoom    = "5555555555555555"
-	peopleRoomGen = "7777777777777777"
-	peopleAda     = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-	peopleBen     = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-	peopleChen    = "cccccccccccccccccccccccccccccccc"
+	peopleServer   = "11111111111111111111111111111111"
+	peopleSharer   = "33333333333333333333333333333333"
+	peopleChat     = "4444444444444444"
+	peopleGen      = "6666666666666666"
+	peopleGroup    = "5555555555555555"
+	peopleGroupGen = "7777777777777777"
+	peopleGeneral  = "0000000000000000"
+	peopleDirect   = "d222222222222222"
+	peopleAda      = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	peopleBen      = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	peopleChen     = "cccccccccccccccccccccccccccccccc"
 	// the unique tokens of each kind; the never-match token is the stale comment text
 	peopleTurnToken     = "peoplehumanturn"
 	peopleForwardToken  = "peopleforwardedword"
@@ -37,7 +39,9 @@ const (
 	peopleCommentToken  = "peoplecommentword"
 	peopleEditOldToken  = "peopleeditold"
 	peopleEditNewToken  = "peopleeditnew"
-	peopleRoomToken     = "roomcommentword"
+	peopleGroupToken    = "groupcommentword"
+	peopleGeneralToken  = "generalcommentword"
+	peopleDirectToken   = "directcommentword"
 	peopleEnvPeopleCorp = "SCIMUX_FIND_PEOPLE_CORPUS"
 )
 
@@ -53,8 +57,12 @@ func (g *findGen) people() {
 	subs := []team.Subscription{
 		{Server: peopleServer, Owner: peopleSharer, Chat: peopleChat, Generation: peopleGen, ServerName: "Lab One",
 			OwnerName: "Ben", Title: "harbor sync", Access: "read", State: "live", FirstSeen: "2026-11-14T09:00:00Z"},
-		{Server: peopleServer, Owner: peopleServer, Chat: peopleRoom, Generation: peopleRoomGen, ServerName: "Lab One",
+		{Server: peopleServer, Owner: peopleServer, Chat: peopleGroup, Generation: peopleGroupGen, ServerName: "Lab One",
 			OwnerName: "Lab One", Title: "retry seminar", Access: "write", State: "live", FirstSeen: "2026-11-14T09:00:00Z"},
+		{Server: peopleServer, Owner: peopleServer, Chat: peopleGeneral, Generation: peopleGroupGen, ServerName: "Lab One",
+			OwnerName: "Lab One", Title: "general", Access: "write", State: "live", FirstSeen: "2026-11-14T09:00:00Z"},
+		{Server: peopleServer, Owner: peopleServer, Chat: peopleDirect, Generation: peopleGroupGen, ServerName: "Lab One",
+			OwnerName: "Lab One", Title: "direct chat", Access: "write", State: "live", FirstSeen: "2026-11-14T09:00:00Z"},
 	}
 	if err := team.SaveSubs(g.dataDir, subs); err != nil {
 		t.Fatal(err)
@@ -65,7 +73,9 @@ func (g *findGen) people() {
 		t.Fatal(err)
 	}
 	shared := team.CopyID{Server: peopleServer, Owner: peopleSharer, Chat: peopleChat, Generation: peopleGen}
-	room := team.CopyID{Server: peopleServer, Owner: peopleServer, Chat: peopleRoom, Generation: peopleRoomGen}
+	group := team.CopyID{Server: peopleServer, Owner: peopleServer, Chat: peopleGroup, Generation: peopleGroupGen}
+	general := team.CopyID{Server: peopleServer, Owner: peopleServer, Chat: peopleGeneral, Generation: peopleGroupGen}
+	direct := team.CopyID{Server: peopleServer, Owner: peopleServer, Chat: peopleDirect, Generation: peopleGroupGen}
 	at := func(n int) string { return fmt.Sprintf("2026-11-14T09:%02d:00.000Z", n) }
 	mirror := []team.MirrorRecord{
 		{Seq: 1, Key: "m/0000000000000001", Author: peopleSharer, At: at(1), Body: json.RawMessage(`{"v":1,"t":"user","text":"Ada asks about the ` + peopleTurnToken + ` path"}`)},
@@ -84,14 +94,28 @@ func (g *findGen) people() {
 	if err := team.AppendCopy(g.dataDir, shared, team.CommentsLog, comments); err != nil {
 		t.Fatal(err)
 	}
-	roomComments := []team.MirrorRecord{
-		{Seq: 1, Key: "c/0000000000000001", Author: peopleBen, At: at(8), Body: json.RawMessage(`{"v":1,"t":"comment","text":"Ben about the ` + peopleRoomToken + ` seminar","anchor":0}`)},
+	groupComments := []team.MirrorRecord{
+		{Seq: 1, Key: "c/0000000000000001", Author: peopleBen, At: at(8), Body: json.RawMessage(`{"v":1,"t":"comment","text":"Ben about the ` + peopleGroupToken + ` seminar","anchor":0}`)},
 	}
-	if err := team.AppendCopy(g.dataDir, room, team.CommentsLog, roomComments); err != nil {
+	if err := team.AppendCopy(g.dataDir, group, team.CommentsLog, groupComments); err != nil {
 		t.Fatal(err)
 	}
+	// The server's general channel and a direct chat are server-owned copies too:
+	// People items, but shared, never a group.
+	for _, c := range []struct {
+		id   team.CopyID
+		text string
+	}{{general, peopleGeneralToken}, {direct, peopleDirectToken}} {
+		if err := team.AppendCopy(g.dataDir, c.id, team.CommentsLog, []team.MirrorRecord{
+			{Seq: 1, Key: "c/0000000000000001", Author: peopleBen, At: at(9), Body: json.RawMessage(`{"v":1,"t":"comment","text":"Ben in the ` + c.text + ` thread","anchor":0}`)},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	sharedUID := peopleUID(peopleServer, peopleSharer, peopleChat, peopleGen)
-	roomUID := peopleUID(peopleServer, peopleServer, peopleRoom, peopleRoomGen)
+	groupUID := peopleUID(peopleServer, peopleServer, peopleGroup, peopleGroupGen)
+	generalUID := peopleUID(peopleServer, peopleServer, peopleGeneral, peopleGroupGen)
+	directUID := peopleUID(peopleServer, peopleServer, peopleDirect, peopleGroupGen)
 	// The truth lines the oracle reads: the current text of each People item.
 	g.truth = append(g.truth,
 		findTruth{Kind: "people", Chat: sharedUID, Log: "mirror", Seq: 1, Role: "user", Scope: "shared", Text: "Ada asks about the " + peopleTurnToken + " path", Time: at(1)},
@@ -100,7 +124,9 @@ func (g *findGen) people() {
 		findTruth{Kind: "people", Chat: sharedUID, Log: "comments", Seq: 1, Role: "comment", Author: peopleAda, Scope: "shared", Text: "Ada on the " + peopleCommentToken + " lane", Time: at(4)},
 		findTruth{Kind: "people", Chat: sharedUID, Log: "comments", Seq: 2, Role: "comment", Author: peopleBen, Scope: "shared", Text: "Ben on the " + peopleCommentToken + " lane too", Time: at(5)},
 		findTruth{Kind: "people", Chat: sharedUID, Log: "comments", Seq: 3, Role: "comment", Author: peopleChen, Scope: "shared", Text: "Chen now says " + peopleEditNewToken + " here", Time: at(7)},
-		findTruth{Kind: "people", Chat: roomUID, Log: "comments", Seq: 1, Role: "comment", Author: peopleBen, Scope: "room", Text: "Ben about the " + peopleRoomToken + " seminar", Time: at(8)},
+		findTruth{Kind: "people", Chat: groupUID, Log: "comments", Seq: 1, Role: "comment", Author: peopleBen, Scope: "group", Text: "Ben about the " + peopleGroupToken + " seminar", Time: at(8)},
+		findTruth{Kind: "people", Chat: generalUID, Log: "comments", Seq: 1, Role: "comment", Author: peopleBen, Scope: "shared", Text: "Ben in the " + peopleGeneralToken + " thread", Time: at(9)},
+		findTruth{Kind: "people", Chat: directUID, Log: "comments", Seq: 1, Role: "comment", Author: peopleBen, Scope: "shared", Text: "Ben in the " + peopleDirectToken + " thread", Time: at(9)},
 	)
 }
 
@@ -137,8 +163,8 @@ func peopleIdentity(it findTruth) string {
 
 // peopleOracle is the expectation for one query: a plain token matches any People
 // item whose text contains it; people: keeps the human-written items (the seats'
-// comments and the sharer's own turns, never forwarded or agent text), rooms: keeps
-// room items only, and type:comment keeps comments only.
+// comments and the sharer's own turns, never forwarded or agent text), group: keeps
+// group items only, and type:comment keeps comments only.
 func peopleOracle(items []findTruth, key, kind, token string) []string {
 	set := map[string]bool{}
 	for _, it := range items {
@@ -149,7 +175,7 @@ func peopleOracle(items []findTruth, key, kind, token string) []string {
 		if key == "people" && !human {
 			continue
 		}
-		if key == "rooms" && (!human || it.Scope != "room") {
+		if key == "group" && (!human || it.Scope != "group") {
 			continue
 		}
 		if kind == "comment" && it.Role != "comment" {
@@ -221,7 +247,7 @@ func peopleAnswer(t *testing.T, a *app, query string) []string {
 
 // peopleParityQueries cover the People classes: each seat's comments, the sharer's
 // own turn, forwarded and agent text (excluded from people:), the edit (the old
-// text never matches), rooms (and their place under people:), type:comment, and
+// text never matches), groups (and their place under people:), type:comment, and
 // the stale comment text that must match nothing.
 var peopleParityQueries = []struct {
 	class, query, key, kind, token string
@@ -235,9 +261,13 @@ var peopleParityQueries = []struct {
 	{"edit-current", "people: " + peopleEditNewToken, "people", "", peopleEditNewToken},
 	{"edit-stale", "people: " + peopleEditOldToken, "people", "", peopleEditOldToken},
 	{"edit-stale-plain", peopleEditOldToken, "", "", peopleEditOldToken},
-	{"room", "rooms: " + peopleRoomToken, "rooms", "", peopleRoomToken},
-	{"room-under-people", "people: " + peopleRoomToken, "people", "", peopleRoomToken},
-	{"people-not-in-rooms", "rooms: " + peopleCommentToken, "rooms", "", peopleCommentToken},
+	{"group", "group: " + peopleGroupToken, "group", "", peopleGroupToken},
+	{"group-under-people", "people: " + peopleGroupToken, "people", "", peopleGroupToken},
+	{"people-not-in-group", "group: " + peopleCommentToken, "group", "", peopleCommentToken},
+	{"general-under-people", "people: " + peopleGeneralToken, "people", "", peopleGeneralToken},
+	{"general-not-group", "group: " + peopleGeneralToken, "group", "", peopleGeneralToken},
+	{"direct-under-people", "people: " + peopleDirectToken, "people", "", peopleDirectToken},
+	{"direct-not-group", "group: " + peopleDirectToken, "group", "", peopleDirectToken},
 	{"comment-kind", "type:comment " + peopleCommentToken, "", "comment", peopleCommentToken},
 	{"plain-comments", peopleCommentToken, "", "", peopleCommentToken},
 }
