@@ -49,3 +49,11 @@ export function genieNameCompletion(text, genies = []) {
   const key = name + ":";
   return { key, ghost: key.slice(word.length), name, via: "name" };
 }
+
+export function genieBarAction(_state, _event) {
+  return null;
+}
+
+export function genieFeedHTML(_state, _escape) {
+  return "";
+}
