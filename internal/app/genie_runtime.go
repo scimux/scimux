@@ -5,9 +5,24 @@ package app
 
 import (
 	"fmt"
+	"net/http"
 
 	"github.com/scimux/scimux/internal/sessionworker"
 )
+
+// handleGenieWarm warms the named Genie without delivering a prompt (GN-23).
+func (a *app) handleGenieWarm(w http.ResponseWriter, r *http.Request) {
+	g, ok := a.genieNamed(r.PathValue("name"))
+	if !ok {
+		http.Error(w, errGenieNotFound.Error(), http.StatusNotFound)
+		return
+	}
+	if _, err := a.genieWarmStart(g); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
 
 // genieWarmStart returns the Genie's warm node, launching it with no first
 // prompt when it is not already live. Nothing is sent to the agent here.

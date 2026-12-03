@@ -1357,6 +1357,14 @@ A `genies.json` that cannot be read is `500` and is never overwritten.
 `DELETE` stops the Genie's warm session, removes its record and its scratch
 folder, and keeps its session log (searchable in Find, hidden from Activities).
 
+### `POST /api/genies/{name}/warm`
+
+Starts or reuses the named Genie's warm session and answers `204`. This is a
+preparation request only: it never delivers a prompt. Repeated calls reuse the
+same session, and the two-session warm cap and least-recently-used eviction
+still apply. An unknown Genie is `404`; a launch or persistence failure is
+`500`.
+
 ### `POST /api/genies/{name}/ask`
 
 Sends one question to the Genie's warm session (found by name, case-insensitive).
