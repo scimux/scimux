@@ -9,7 +9,6 @@ import { dirname, join } from "node:path";
 import {
   SEARCH_MIN,
   SEARCH_MAX,
-  SEARCH_DEBOUNCE_MS,
   RECENTS_KEY,
   RECENTS_CAP,
   RECENTS_SHOW,
@@ -53,7 +52,6 @@ test("search.js exports factory and pure helpers; no later-feature imports", () 
 test("constants: min/max/debounce/recents caps and labels", () => {
   assert.equal(SEARCH_MIN, 2);
   assert.equal(SEARCH_MAX, 128);
-  assert.equal(SEARCH_DEBOUNCE_MS, 180);
   assert.equal(RECENTS_KEY, "scimux-search-recents");
   assert.equal(RECENTS_CAP, 8);
   assert.equal(RECENTS_SHOW, 5);
@@ -525,7 +523,7 @@ async function settle(n = 8){
 async function inputSearch(h, q){
   h.roots.searchinput.value = q;
   h.roots.searchinput.dispatch("input", { target: h.roots.searchinput });
-  h.flush(SEARCH_DEBOUNCE_MS);
+  h.flush(0);
   await settle();
 }
 
@@ -630,7 +628,7 @@ test("Cmd/Ctrl-K opens; slash opens only outside fields; slash fenced when open"
 });
 
 /* ---------- debounce / abort / stale ---------- */
-test("exact 180ms debounce; intermediate keystrokes reschedule", async () => {
+test("F11: a burst of keystrokes in one frame sends once, at the frame (no 180 ms debounce)", async () => {
   let calls = 0;
   const h = createFeature({
     fetch: async () => { calls++; return { ok: true, json: async () => ({ groups: [] }) }; },
@@ -641,9 +639,7 @@ test("exact 180ms debounce; intermediate keystrokes reschedule", async () => {
   h.roots.searchinput.dispatch("input", { target: h.roots.searchinput });
   h.roots.searchinput.value = "ab";
   h.roots.searchinput.dispatch("input", { target: h.roots.searchinput });
-  h.flush(179);
-  assert.equal(calls, 0);
-  h.flush(1);
+  h.flush(0);
   await Promise.resolve();
   await Promise.resolve();
   assert.equal(calls, 1);
@@ -682,10 +678,10 @@ test("superseding request aborts older; stale response never renders", async () 
   h.feature.bind();
   h.roots.searchinput.value = "alpha";
   h.roots.searchinput.dispatch("input", { target: h.roots.searchinput });
-  h.flush(SEARCH_DEBOUNCE_MS);
+  h.flush(0);
   h.roots.searchinput.value = "beta";
   h.roots.searchinput.dispatch("input", { target: h.roots.searchinput });
-  h.flush(SEARCH_DEBOUNCE_MS);
+  h.flush(0);
   assert.equal(h.controllers.length, 2);
   assert.equal(h.controllers[0].signal.aborted, true);
   /* resolve stale first with distinctive payload */
@@ -860,7 +856,7 @@ test("bind is idempotent; destroy cleans listeners, timer, abort", async () => {
   }));
   h.roots.searchinput.value = "long";
   h.roots.searchinput.dispatch("input", { target: h.roots.searchinput });
-  h.flush(SEARCH_DEBOUNCE_MS);
+  h.flush(0);
   assert.equal(fetchStarted, true);
   assert.equal(h.controllers.length, 1);
 
@@ -1196,7 +1192,7 @@ function key(h, k, extra = {}){
 async function typeQuery(h, q){
   h.roots.searchinput.value = q;
   h.roots.searchinput.dispatch("input", { target: h.roots.searchinput });
-  h.flush(SEARCH_DEBOUNCE_MS);
+  h.flush(0);
   await settle();
 }
 
@@ -1227,7 +1223,7 @@ test("typed text waits 180 ms, then renders This chat before Other chats with a 
   h.roots.searchinput.dispatch("input", { target: h.roots.searchinput });
   await settle();
   assert.equal(h.requests.length, 0, "no request before the debounce");
-  h.flush(SEARCH_DEBOUNCE_MS);
+  h.flush(0);
   await settle();
   const feed = h.roots.searchfeed.innerHTML;
   assert.match(feed, /role="listbox"/);
@@ -1726,7 +1722,7 @@ test("a download is asked only for a present file that is on screen, and only wh
   bare.feature.open();
   bare.roots.searchinput.value = "poller";
   bare.roots.searchinput.dispatch("input", { target: bare.roots.searchinput });
-  bare.flush(SEARCH_DEBOUNCE_MS);
+  bare.flush(0);
   await settle();
   bare.roots.searchfeed.dispatch("click", { target: { closest: sel => sel === "[data-download]" ? { dataset: { download: "1" } } : null } });
   assert.equal(bare.roots.searchoverlay.hidden, false, "no download host: nothing happens and Find stays open");
@@ -1766,7 +1762,7 @@ test("a wide layout that narrows while the preview is open lands in the list on 
   h.feature.open();
   h.roots.searchinput.value = "poller";
   h.roots.searchinput.dispatch("input", { target: h.roots.searchinput });
-  h.flush(SEARCH_DEBOUNCE_MS);
+  h.flush(0);
   await settle();
   key(h, "ArrowDown");
   key(h, "ArrowRight");
@@ -1865,7 +1861,7 @@ test("an answer that is no JSON at all shows no matches, through the legacy rend
   h.feature.open();
   h.roots.searchinput.value = "poller";
   h.roots.searchinput.dispatch("input", { target: h.roots.searchinput });
-  h.flush(SEARCH_DEBOUNCE_MS);
+  h.flush(0);
   await settle();
   assert.match(h.roots.searchfeed.innerHTML, /No matches/);
   h.feature.destroy();
@@ -3789,10 +3785,10 @@ test("G10F4 U-11: Enter in the field starts the command without a ↓ first", as
 test("G10F4 U-11: a command typed over a search in flight aborts that search", async () => {
   const h = findFlow();
   typeRaw(h, "poller");
-  h.flush(SEARCH_DEBOUNCE_MS);
+  h.flush(0);
   const inFlight = h.controllers.at(-1);
   typeRaw(h, "new: x");
-  h.flush(SEARCH_DEBOUNCE_MS);
+  h.flush(0);
   assert.equal(inFlight.signal.aborted, true);
   assert.deepEqual(h.newActivity, []);
 });
@@ -4266,7 +4262,7 @@ test("S6 coverage: a People file with no address, asset, copy instance or title,
 
 /* ---------- G13c F11: a typed query is sent in the next animation frame ---------- */
 test("F11: a typed query is sent in the next frame; the 180 ms debounce is gone", async () => {
-  assert.equal(find.SEARCH_DEBOUNCE_MS, undefined, "no typed-query debounce constant");
+  assert.equal("SEARCH_DEBOUNCE_MS" in find, false, "no typed-query debounce constant");
   const h = findFlow();
   h.roots.searchinput.value = "poller";
   h.roots.searchinput.dispatch("input", { target: h.roots.searchinput });

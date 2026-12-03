@@ -14,7 +14,7 @@
  *
  * Ephemeral state (never ui.json, never storage except the recents key):
  *   - the answer on screen, the frozen origin of the visit, the query last sent,
- *     searchSeq (stale responses), searchAbort, searchDebounce (typed text only)
+ *     searchSeq (stale responses), searchAbort, typedFrame (a typed query waiting for its frame)
  *
  * Persistent state (localStorage, exact key): "scimux-search-recents" — written on
  * a jump only, never per keystroke or per answer (R-cache).
@@ -47,7 +47,6 @@ import { assetInlineHTML, isImageName, isTextName, fileFormatLabel } from "./ass
 
 export const SEARCH_MIN = 2;
 export const SEARCH_MAX = 128;
-export const SEARCH_DEBOUNCE_MS = 180;
 export const RECENTS_KEY = "scimux-search-recents";
 export const RECENTS_CAP = 8;
 export const RECENTS_SHOW = 5;
@@ -761,7 +760,7 @@ export function createSearchFeature(deps){
   let searchReturnSel = null;
   let searchSeq = 0;
   let searchAbort = null;
-  let searchDebounce = null;
+  let typedFrame = null;
   let bound = false;
   const cleanups = [];
 
@@ -1178,8 +1177,7 @@ export function createSearchFeature(deps){
       }
     }
     const q = composed();
-    clearTimeoutFn(searchDebounce);
-    searchDebounce = null;
+    typedFrame = null;
     localTokens = lexFind(q, { hasOrigin: !!origin }).tokens;
     chooserAt(fieldText(), caret, !!opts.closeChooser);
     renderField(q);
@@ -1187,7 +1185,20 @@ export function createSearchFeature(deps){
     if (!q.trim()){ runFind("", false); return; }
     const isBare = bareCategory(q);
     if (immediate || isBare){ runFind(q, isBare); return; }
-    searchDebounce = setTimeoutFn(() => runFind(q, false), SEARCH_DEBOUNCE_MS);
+    sendTyped();
+  }
+
+  /* sendTyped sends a typed query in the next animation frame (F11): the keystrokes of one frame
+     make one request, for the text as it is then, and each send aborts the one before it (runFind).
+     A keystroke that is not typed, or a close, drops the frame's send (typedFrame). */
+  function sendTyped(){
+    const token = {};
+    typedFrame = token;
+    rAF(() => {
+      if (typedFrame !== token) return;
+      typedFrame = null;
+      runFind(composed(), false);
+    });
   }
 
   /* chooserAt opens the suggestions for the caret's key. A value typed out exactly as
@@ -1882,8 +1893,7 @@ export function createSearchFeature(deps){
     if (!bound) return;
     bound = false;
     for (const c of cleanups.splice(0)) c();
-    clearTimeoutFn(searchDebounce);
-    searchDebounce = null;
+    typedFrame = null;
     searchSeq++; /* invalidate a response even when an injected fetch ignores abort */
     if (searchAbort){ try { searchAbort.abort(); } catch {} searchAbort = null; }
     searchReturnFocus = null;
