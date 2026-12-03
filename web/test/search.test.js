@@ -4711,3 +4711,25 @@ test("DP-7 layout: the wide layout hides only the list's thumbnails; the pane im
   assert.match(pane.body, /object-fit: contain/);
   assert.doesNotMatch(pane.body, /display:\s*none/);
 });
+
+test("Genie chip pre-warms without asking; field edits, down and Escape never send a prompt", async () => {
+  const calls = [];
+  const h = createFeature({ extraDeps: { api: async (path, opts = {}) => {
+    calls.push([path, opts]);
+    if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+    return {};
+  } } });
+  h.feature.bind();
+  h.feature.open();
+  await settle();
+  await inputSearch(h, "Ada: count files in /work/demo/project");
+  assert.match(h.roots.searchtokens.innerHTML, /geniechip/, "the command becomes a Genie chip");
+  assert.equal(calls.filter(([path]) => path.endsWith("/warm")).length, 1);
+  assert.equal(calls.filter(([path]) => path.endsWith("/ask")).length, 0);
+  h.roots.searchoverlay.dispatch("keydown", { key: "ArrowDown", preventDefault(){}, stopPropagation(){} });
+  assert.equal(calls.filter(([path]) => path.endsWith("/ask")).length, 0);
+  h.roots.searchoverlay.dispatch("keydown", { key: "Escape", preventDefault(){}, stopPropagation(){} });
+  await settle();
+  assert.equal(calls.filter(([path]) => path.endsWith("/ask")).length, 0);
+  assert.equal(calls.filter(([path]) => path.endsWith("/reset")).length, 1);
+});
