@@ -271,9 +271,13 @@ export function createRemoteAssetTransport({ channel, assets, createObjectURL, r
   }
   return {
     assetURL: path => assets.get(path) || '',
+    /* The one retry of an asset the page does not have (chat attachments and Find, DP-4). A People
+       route waits for a verified capability; a local asset or a native attachment loads at once.
+       load() admits only the routes it names, so any other path yields '' and never leaves. */
     retryAsset: async path => {
-      const match = typeof path === 'string' && path.match(/^\/api\/team\/subscriptions\/([0-9a-f]{32})\/[0-9a-f]{32}\/[0-9a-f]{16}\/[0-9a-f]{16}\/attachments\/[1-9][0-9]*\/[0-9a-f]{16}\?copy_instance=[0-9a-f]{32}$/);
-      if (!match || capabilityPending || !peopleServers.has(match[1])) return '';
+      if (typeof path !== 'string') return '';
+      const match = path.match(/^\/api\/team\/subscriptions\/([0-9a-f]{32})\/[0-9a-f]{32}\/[0-9a-f]{16}\/[0-9a-f]{16}\/attachments\/[1-9][0-9]*\/[0-9a-f]{16}\?copy_instance=[0-9a-f]{32}$/);
+      if (match && (capabilityPending || !peopleServers.has(match[1]))) return '';
       await load(path);
       return assets.get(path) || '';
     },

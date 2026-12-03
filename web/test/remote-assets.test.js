@@ -66,3 +66,9 @@ test('DP-4 retryAsset loads a local file over the channel when the page does not
   assert.equal(await transport.retryAsset('https://elsewhere/plan.md'), '', 'an arbitrary URL never leaves the channel');
   assert.deepEqual(calls, [path]);
 });
+
+test('DP-4 retryAsset answers "" for a path that is not a string', async () => {
+  const transport = createRemoteAssetTransport({ channel: async () => new Response('x'), assets: new Map(), createObjectURL: () => 'blob:x' });
+  assert.equal(await transport.retryAsset(undefined), '');
+  assert.equal(await transport.retryAsset(42), '');
+});
