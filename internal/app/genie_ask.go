@@ -50,8 +50,12 @@ func (a *app) handleGenieAsk(w http.ResponseWriter, r *http.Request) {
 		writeJSONStatus(w, http.StatusConflict, map[string]string{"reason": "trust_needed"})
 		return
 	}
+	// One primed lease per question (GN-6): read-only unless Auto-approve is on.
+	// The send arms it; a refused send leaves nothing primed behind.
+	a.enableAutoApproveLease(n.ID, a.proc(n), !g.AutoApprove)
 	status, body := a.genieSend(r.Context(), n, in.Text)
 	if status < 200 || status > 299 {
+		a.disableAutoApprove(n.ID)
 		a.genieEndTurn(g.ID)
 	}
 	w.Header().Set("Content-Type", "application/json")

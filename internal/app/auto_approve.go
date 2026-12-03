@@ -246,25 +246,32 @@ func authoritativePermissionSnapshot(pm procManager, id string) (live, incarn st
 	return
 }
 
+// readOnlyToolKind reports whether a tool kind is one a read-only lease may
+// answer: reading and searching, never a write, a command or an unknown kind.
+func readOnlyToolKind(kind string) bool {
+	return kind == "read" || kind == "search"
+}
+
 // leaseRefusesKind reports whether a lease must leave a request to the human
-// because of its tool kind. Stub for the red commit: it never refuses yet.
+// because of its tool kind (GN-6). Only a read-only lease refuses, and only for
+// kinds it does not answer.
 func leaseRefusesKind(readOnly bool, kind string) bool {
-	return false
+	return readOnly && !readOnlyToolKind(kind)
 }
 
-// enableAutoApproveLease primes or arms a read-only or full lease. Stub for the
-// red commit: the read-only flag is not applied yet.
-func (a *app) enableAutoApproveLease(id string, pm procManager, readOnly bool) autoApproveView {
-	return a.enableAutoApprove(id, pm)
-}
-
-// enableAutoApprove arms or primes a lease. It wins the per-node gate *before*
+// enableAutoApprove arms or primes a full lease. It wins the per-node gate *before*
 // reading Live/PermissionBoundary so a concurrent decision cannot finish and
 // advance the queue between the enable snapshot and the lease commit. The
 // cutoff is session incarnation + highest issued sequence (covers Codex queue).
 // Rejects enable while a node is mid-delete (gate held through teardown) by
 // virtue of waiting on the same gate; after delete the node is gone.
 func (a *app) enableAutoApprove(id string, pm procManager) autoApproveView {
+	return a.enableAutoApproveLease(id, pm, false)
+}
+
+// enableAutoApproveLease is enableAutoApprove for a lease that may be read-only
+// (GN-6): a Genie without Auto-approve primes a read-only lease per question.
+func (a *app) enableAutoApproveLease(id string, pm procManager, readOnly bool) autoApproveView {
 	g := a.autoGateFor(id)
 	g.Lock()
 	defer g.Unlock()
@@ -283,7 +290,7 @@ func (a *app) enableAutoApprove(id string, pm procManager) autoApproveView {
 		live = a.live[id]
 		a.mu.Unlock()
 	}
-	return a.installAutoApproveLease(id, live, enableIncarn, enableMaxSeq)
+	return a.installAutoApproveLease(id, live, enableIncarn, enableMaxSeq, readOnly)
 }
 
 // setAutoApproveEnabled is the test-friendly mutation that applies a pre-known
@@ -296,14 +303,14 @@ func (a *app) setAutoApproveEnabled(id string, enabled bool, live, enableIncarn 
 	g := a.autoGateFor(id)
 	g.Lock()
 	defer g.Unlock()
-	return a.installAutoApproveLease(id, live, enableIncarn, enableMaxSeq)
+	return a.installAutoApproveLease(id, live, enableIncarn, enableMaxSeq, false)
 }
 
 // installAutoApproveLease commits a fresh lease. Callers hold the per-node
 // auto-gate. Claude's arm marker is published only after the in-memory state
 // is committed, and only for an armed phase: a primed lease must not let the
 // hook answer a tool call belonging to a turn that is already running.
-func (a *app) installAutoApproveLease(id, live, enableIncarn string, enableMaxSeq uint64) autoApproveView {
+func (a *app) installAutoApproveLease(id, live, enableIncarn string, enableMaxSeq uint64, readOnly bool) autoApproveView {
 	a.mu.Lock()
 	n := a.byID[id]
 	if n == nil || !a.autoApproveSupportedFor(n) {
@@ -325,6 +332,7 @@ func (a *app) installAutoApproveLease(id, live, enableIncarn string, enableMaxSe
 		return autoApproveView{Supported: false, Enabled: false, Phase: string(autoPhaseOff)}
 	}
 	st := &autoApproveState{
+		ReadOnly:     readOnly,
 		LeaseID:      newLeaseID(),
 		Count:        0,
 		EnableIncarn: enableIncarn,
@@ -716,7 +724,7 @@ func (a *app) maybeAutoApprove(n *Node, pm procManager) {
 	}
 	after := requestCreatedAfterEnable(st.EnableIncarn, st.EnableMaxSeq, pending.RequestID)
 	sel, ok := eligibleAutoAllow(true, after, pending.Options)
-	if !ok {
+	if !ok || leaseRefusesKind(st.ReadOnly, pending.ToolKind) {
 		a.mu.Unlock()
 		return
 	}
@@ -744,7 +752,7 @@ func (a *app) maybeAutoApprove(n *Node, pm procManager) {
 	leaseID := st.LeaseID
 	agent := n.Agent
 	sel, ok = eligibleAutoAllow(true, after, pending.Options)
-	if !ok || permissionTitleNeedsHuman(pending.Title) {
+	if !ok || permissionTitleNeedsHuman(pending.Title) || leaseRefusesKind(st.ReadOnly, pending.ToolKind) {
 		a.mu.Unlock()
 		return
 	}

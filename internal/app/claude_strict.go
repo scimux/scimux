@@ -406,6 +406,7 @@ func (a *app) claudeVisibleDialog(n *Node) claudeVisibleDialog {
 	a.mu.Lock()
 	sup := a.claudeSupervisionOf(n)
 	armed := a.claudeAutoApproveArmedLocked(n)
+	readOnly := a.autoApprove[n.ID] != nil && a.autoApprove[n.ID].ReadOnly
 	bundle := ""
 	sid := n.SessionID
 	attn := a.attn[n.ID]
@@ -438,6 +439,9 @@ func (a *app) claudeVisibleDialog(n *Node) claudeVisibleDialog {
 		title = "Permission"
 	}
 	question := claudeRequestIsQuestion(tool)
+	// A read-only lease covers only the read and search dialogs; a write
+	// dialog under it is the human's, so it is not armed for suppression.
+	armed = armed && !leaseRefusesKind(readOnly, claudePermToolKind(tool))
 	if armed && !question {
 		// An armed lease that still left a visible permission dialog failed
 		// to cover it (deadline, policy, competing hook, or Claude's own

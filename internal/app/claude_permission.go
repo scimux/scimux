@@ -180,6 +180,9 @@ func eligibleClaudePermission(ctx claudePermContext, req claudePermRequest) bool
 	if ev.ToolName == "" || claudeQuestionTools[ev.ToolName] {
 		return false
 	}
+	if leaseRefusesKind(ctx.ReadOnly, claudePermToolKind(ev.ToolName)) {
+		return false
+	}
 	if ctx.TurnPromptID != "" && ev.PromptID != ctx.TurnPromptID {
 		return false
 	}
@@ -861,6 +864,7 @@ func (a *app) resolveOneClaudePermission(n *Node, bundle, path, name string, req
 		ctx.Armed = st.Phase == autoPhaseArmed
 		ctx.LeaseID = st.LeaseID
 		ctx.TurnPromptID = st.TurnPromptID
+		ctx.ReadOnly = st.ReadOnly
 	}
 	leaseID := ctx.LeaseID
 	agent := n.Agent

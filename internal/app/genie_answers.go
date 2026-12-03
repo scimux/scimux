@@ -116,10 +116,45 @@ func (a *app) handleGenieAnswers(w http.ResponseWriter, r *http.Request) {
 		busy = false
 	}
 	resp := map[string]any{"answers": rows, "steps": steps, "busy": busy, "next": next}
+	if perm := a.geniePendingPermission(n); perm != nil {
+		resp["pending_permission"] = perm
+	}
 	if r.URL.Query().Get("steps") == "1" {
 		resp["step_list"] = genieSteps(events, after)
 	}
 	writeJSON(w, resp)
+}
+
+// geniePendingPermission is the Genie's permission request the bar must show
+// inline (GN-6), in the same shape the chat's permission state uses: the answer
+// goes through the existing key route with this request id. A workspace-trust
+// prompt is reported by trust_needed, not here. nil when nothing waits.
+func (a *app) geniePendingPermission(n *Node) map[string]any {
+	if n == nil {
+		return nil
+	}
+	if n.Agent == "claude" {
+		dlg := a.claudeVisibleDialog(n)
+		if dlg.DialogID == "" || isClaudeWorkspaceTrustRequestID(dlg.DialogID) {
+			return nil
+		}
+		return map[string]any{
+			"request_id": dlg.DialogID, "title": dlg.Title,
+			"tool_kind": claudePermToolKind(dlg.Tool), "options": a.claudeDialogOptions(n, dlg),
+		}
+	}
+	pm := a.proc(n)
+	if pm == nil {
+		return nil
+	}
+	p, ok := pm.Pending(n.ID)
+	if !ok || p.RequestID == "" {
+		return nil
+	}
+	return map[string]any{
+		"request_id": p.RequestID, "title": p.Title, "tool_kind": p.ToolKind,
+		"reason": p.Reason, "options": p.Options,
+	}
 }
 
 // genieIsBusy reports whether a question is still running for the Genie.
