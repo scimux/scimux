@@ -143,3 +143,14 @@ export function returnAfterSelection(ctx, how){
   if (!ctx) return null;
   return how === "jump" ? ctx : null;
 }
+
+/* ---------- U-17 back to where I was (red stubs: behaviour lands in the green commit) ---------- */
+
+export const JUMP_HISTORY_MAX = 50;
+export const JUMP_SKIPPED_TOAST = "That chat is no longer here, so it was skipped.";
+
+export function jumpEntry(){ return null; }
+export function pushJumpEntry(history){ return history; }
+export function popJumpEntry(history){ return { entry: null, history, skipped: 0 }; }
+export function jumpKeyDecision(){ return { pop: false, preventDefault: false }; }
+export function jumpRestorePlan(){ return {}; }
