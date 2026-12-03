@@ -125,7 +125,7 @@ func TestServedAssetInventoryIsDerivedAndNonEmpty(t *testing.T) {
 	}
 	for kind, want := range map[string]int{
 		"index": 1,
-		"js":    49,
+		"js":    51, // origin/main 49 (+ its module) + find-nav.js and find-query.js (G6)
 		"css":   10,
 		"asset": 20,
 	} {

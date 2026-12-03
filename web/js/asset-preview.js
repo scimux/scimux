@@ -1,4 +1,5 @@
 "use strict";
+import { esc } from "./format.js";
 
 export function createAssetPreview(deps = {}){
   const doc = deps.document;
@@ -75,7 +76,7 @@ export function createAssetPreview(deps = {}){
     if (title) title.textContent = name;
     if (status){ status.textContent = "Loading image…"; status.hidden = false; }
     const url = String(opts.url || "");
-    if (download){ download.href = url; download.download = name; }
+    if (download){ setAssetLink(download, url, name); }
     if (external){ external.href = url; }
     if (image){
       const load = () => {
@@ -159,4 +160,54 @@ export function bindAssetPreviewLinks(root, preview, { capture = false, stop = f
   };
   root.addEventListener("click", click, capture);
   return () => root.removeEventListener("click", click, capture);
+}
+
+/* assetInlineHTML is the file preview of a Find row or pane, without the overlay:
+   an image shows its own bytes; any other file shows its name. Bytes that are
+   not present are said so, with no image and no source (U-2, §5). */
+const IMAGE_NAME = /\.(png|jpe?g|gif|webp|svg)$/i;
+export function isImageName(name) { return IMAGE_NAME.test(String(name)); }
+
+/* Files Find shows as text (F8): Markdown, CSV and TSV, plain text and the like. */
+const TEXT_NAME = /\.(md|markdown|csv|tsv|txt|text|log|json|ya?ml)$/i;
+export function isTextName(name) { return TEXT_NAME.test(String(name)); }
+
+/* fileFormatLabel names a file's format for the preview heading; "" when unknown. */
+const FORMATS = [
+  [/\.(md|markdown)$/i, "Markdown"], [/\.csv$/i, "CSV"], [/\.tsv$/i, "TSV"],
+  [/\.(txt|text|log)$/i, "Text"], [/\.json$/i, "JSON"], [/\.ya?ml$/i, "YAML"],
+  [/\.pdf$/i, "PDF"], [IMAGE_NAME, "Image"],
+];
+export function fileFormatLabel(name) {
+  const hit = FORMATS.find(([re]) => re.test(String(name)));
+  return hit ? hit[1] : "";
+}
+export function assetInlineHTML({ name = "", src = "", availability = "" } = {}) {
+  const label = esc(name);
+  if (availability !== "present") {
+    return `<div class="findasset unavailable" data-availability="${esc(availability)}">` +
+      `<span class="findassetname">${label}</span>` +
+      `<span class="findstatus">The file is not available.</span></div>`;
+  }
+  if (isImageName(name)) {
+    return `<img class="findthumb" src="${esc(src)}" alt="${label}" loading="lazy">`;
+  }
+  return `<div class="findasset"><span class="findassetname">${label}</span></div>`;
+}
+
+/* setAssetLink points an anchor at an asset URL the transport seam has resolved,
+   and names its download. The one place a download link's address is assigned. */
+export function setAssetLink(link, url, name) {
+  link.href = url;
+  link.download = name;
+}
+
+/* assetDownload starts the download of one resolved asset through a transient
+   link, as Find's Download does: Find stays open, and the server names the file. */
+export function assetDownload(doc, url, name) {
+  const link = doc.createElement("a");
+  setAssetLink(link, url, name);
+  doc.body.appendChild(link);
+  link.click();
+  link.remove();
 }

@@ -9,10 +9,10 @@ import { dirname, join } from "node:path";
 import {
   SEARCH_MIN,
   SEARCH_MAX,
-  SEARCH_DEBOUNCE_MS,
   RECENTS_KEY,
   RECENTS_CAP,
   RECENTS_SHOW,
+  previewURL,
   normalizeSearchQuery,
   isSearchQueryReady,
   loadRecents,
@@ -26,7 +26,9 @@ import {
   buildPendingJump,
   createSearchFeature,
 } from "../js/search.js";
-import { esc } from "../js/format.js";
+import { esc, fmtWhen } from "../js/format.js";
+import * as find from "../js/search.js";
+import * as fq from "../js/find-query.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const searchSrc = readFileSync(join(__dirname, "../js/search.js"), "utf8");
@@ -50,7 +52,6 @@ test("search.js exports factory and pure helpers; no later-feature imports", () 
 test("constants: min/max/debounce/recents caps and labels", () => {
   assert.equal(SEARCH_MIN, 2);
   assert.equal(SEARCH_MAX, 128);
-  assert.equal(SEARCH_DEBOUNCE_MS, 180);
   assert.equal(RECENTS_KEY, "scimux-search-recents");
   assert.equal(RECENTS_CAP, 8);
   assert.equal(RECENTS_SHOW, 5);
@@ -278,6 +279,9 @@ function el(tag, props = {}){
     textContent: props.textContent || "",
     value: props.value || "",
     dataset: Object.assign({}, props.dataset || {}),
+    attrs: {},
+    setAttribute(k, v){ node.attrs[k] = String(v); },
+    focus(){ documentRef.activeElement = node; },
     style: {},
     children: [],
     parentNode: null,
@@ -389,6 +393,10 @@ function makeRoots(){
   const searchclose = el("button", { id: "searchclose" });
   const searchfeed = el("div", { id: "searchfeed" });
   const searchbtn = el("button", { id: "searchbtn" });
+  const searchtokens = el("div", { id: "searchtokens" });
+  const searchchooser = el("div", { id: "searchchooser" });
+  const searchpreview = el("div", { id: "searchpreview" });
+  const searchghost = el("span", { id: "searchghost" });
   searchoverlay.appendChild(searchscrim);
   searchoverlay.appendChild(searchpanel);
   searchoverlay.appendChild(searchinput);
@@ -412,7 +420,8 @@ function makeRoots(){
   };
 
   return {
-    roots: { searchoverlay, searchscrim, searchpanel, searchinput, searchclose, searchfeed, searchbtn },
+    roots: { searchoverlay, searchscrim, searchpanel, searchinput, searchclose, searchfeed, searchbtn,
+      searchtokens, searchchooser, searchpreview, searchghost },
     document: documentRef,
   };
 }
@@ -480,7 +489,7 @@ function createFeature(overrides = {}){
     activeElement: () => document.activeElement,
     contains: n => document.contains(n),
     esc,
-    now: () => overrides.now ?? 1000,
+    now: overrides.now || (() => 1000),
     nodeById: overrides.nodeById || (() => null),
     laneColor: overrides.laneColor || (() => "#00f"),
     agentLogo: overrides.agentLogo || (() => "LOGO"),
@@ -514,7 +523,7 @@ async function settle(n = 8){
 async function inputSearch(h, q){
   h.roots.searchinput.value = q;
   h.roots.searchinput.dispatch("input", { target: h.roots.searchinput });
-  h.flush(SEARCH_DEBOUNCE_MS);
+  h.flush(0);
   await settle();
 }
 
@@ -619,7 +628,7 @@ test("Cmd/Ctrl-K opens; slash opens only outside fields; slash fenced when open"
 });
 
 /* ---------- debounce / abort / stale ---------- */
-test("exact 180ms debounce; intermediate keystrokes reschedule", async () => {
+test("F11: a burst of keystrokes in one frame sends once, at the frame (no 180 ms debounce)", async () => {
   let calls = 0;
   const h = createFeature({
     fetch: async () => { calls++; return { ok: true, json: async () => ({ groups: [] }) }; },
@@ -630,9 +639,7 @@ test("exact 180ms debounce; intermediate keystrokes reschedule", async () => {
   h.roots.searchinput.dispatch("input", { target: h.roots.searchinput });
   h.roots.searchinput.value = "ab";
   h.roots.searchinput.dispatch("input", { target: h.roots.searchinput });
-  h.flush(179);
-  assert.equal(calls, 0);
-  h.flush(1);
+  h.flush(0);
   await Promise.resolve();
   await Promise.resolve();
   assert.equal(calls, 1);
@@ -671,10 +678,10 @@ test("superseding request aborts older; stale response never renders", async () 
   h.feature.bind();
   h.roots.searchinput.value = "alpha";
   h.roots.searchinput.dispatch("input", { target: h.roots.searchinput });
-  h.flush(SEARCH_DEBOUNCE_MS);
+  h.flush(0);
   h.roots.searchinput.value = "beta";
   h.roots.searchinput.dispatch("input", { target: h.roots.searchinput });
-  h.flush(SEARCH_DEBOUNCE_MS);
+  h.flush(0);
   assert.equal(h.controllers.length, 2);
   assert.equal(h.controllers[0].signal.aborted, true);
   /* resolve stale first with distinctive payload */
@@ -849,7 +856,7 @@ test("bind is idempotent; destroy cleans listeners, timer, abort", async () => {
   }));
   h.roots.searchinput.value = "long";
   h.roots.searchinput.dispatch("input", { target: h.roots.searchinput });
-  h.flush(SEARCH_DEBOUNCE_MS);
+  h.flush(0);
   assert.equal(fetchStarted, true);
   assert.equal(h.controllers.length, 1);
 
@@ -910,4 +917,3463 @@ test("searchbtn/scrim/close click open and close", () => {
   h.flush(0);
   h.roots.searchclose.dispatch("click");
   assert.equal(h.feature.isOpen(), false);
+});
+
+/* ---------- G5: a new-shape answer renders through the base renderer ----------
+   The server adds a find object to the same response (D5). The base renderer
+   reads only groups, so the golden answer (written by the Go test, synthetic)
+   renders with every group and hit and no error. */
+test("golden find answer renders through searchFeedHTML: groups and hits as the fixture", () => {
+  const here = dirname(fileURLToPath(import.meta.url));
+  const golden = JSON.parse(readFileSync(join(here, "testdata", "find-answer-golden.json"), "utf8"));
+  assert.ok(golden.find, "the fixture carries a find object");
+  const html = searchFeedHTML(golden, { esc, laneColor: () => "", agentLogo: () => "" });
+  const wantHits = golden.groups.reduce((n, g) => n + g.hits.length, 0);
+  assert.ok(wantHits > 0);
+  assert.equal((html.match(/class="searchgroup"/g) || []).length, golden.groups.length);
+  assert.equal((html.match(/class="searchhit"/g) || []).length, wantHits);
+});
+
+/* ---------- Find answers (G7): the grouped answer, rows, tokens, preview ---------- */
+
+const FA_ICONS = JSON.parse(readFileSync(join(__dirname, "testdata/find-icons.json"), "utf8"));
+
+/* A synthetic find answer: people Ada and Ben, chats "poller timeout" and
+   "harbor sync", fixed ids, UTC stamps. */
+function findAnswerFixture(extra = {}){
+  return {
+    status: "ok", generation: 4, zone: "UTC", zone_invalid: false,
+    tokens: [], corrections: [], total: 3, partial: false, next: "",
+    sections: [
+      { name: "this_chat", total: 2, more: 1, next: "4.this_chat.3.abc", rows: [
+        { kind: "message", id: "message|aaaa|0|2", field: "text", time: "2026-11-01T08:00:00Z",
+          excerpt: { before: "Ada: retry the ", match: "poller", after: " now" },
+          chat: { kind: "live", node: "poller-timeout", uid: "aaaaaaaaaaaaaaaa", title: "poller timeout", archived: false },
+          address: { segment: 0, record: 2 }, bookmarked: false },
+        { kind: "file", id: "file|aaaa|0|4", field: "filename", time: "2026-11-01T08:05:00Z",
+          excerpt: { before: "", match: "plan.md", after: "" },
+          chat: { kind: "live", node: "poller-timeout", uid: "aaaaaaaaaaaaaaaa", title: "poller timeout", archived: false },
+          address: { segment: 0, record: 4 }, file: { asset_id: "a_1", version: 1, availability: "present" }, bookmarked: false },
+      ] },
+      { name: "other_chats", total: 1, more: 0, next: "", rows: [
+        { kind: "bookmark", id: "bookmark|x", field: "text", time: "2026-10-30T09:00:00Z",
+          excerpt: { before: "Ben: ", match: "poller", after: " stall" },
+          chat: { kind: "archived", title: "harbor sync", archived: true },
+          address: { segment: 0, record: 3, source_uid: "bbbbbbbbbbbbbbbb" }, bookmarked: true },
+      ] },
+    ],
+    rows: [],
+    ...extra,
+  };
+}
+
+test("findIconSVG: each category's Font Awesome Free glyph, verbatim, hidden from assistive tech", () => {
+  for (const [cat, name] of [["file", "file"], ["chat", "rectangle-list"], ["message", "comments"],
+    ["bookmark", "bookmark"], ["note", "file-lines"]]) {
+    const svg = find.findIconSVG(cat);
+    const g = FA_ICONS[name === "bookmark" ? "solid_bookmark" : "regular_" + name];
+    assert.match(svg, /^<svg /);
+    assert.match(svg, /aria-hidden="true"/);
+    assert.match(svg, new RegExp(`data-icon="${name}"`));
+    assert.ok(svg.includes(`viewBox="${g[0]}"`), `${cat} viewBox`);
+    assert.ok(svg.includes(`d="${g[1]}"`), `${cat} path data is the FA Free path verbatim`);
+  }
+  assert.equal(find.findIconSVG("unknown"), "");
+  assert.equal(find.findIconSVG(""), "");
+});
+
+test("findRowHTML: evidence label, escaped excerpt, owning chat, archived and bookmarked marks", () => {
+  const [msg, file] = findAnswerFixture().sections[0].rows;
+  const html = find.findRowHTML(msg, { index: 0, selected: true });
+  assert.match(html, /role="option"/);
+  assert.match(html, /aria-selected="true"/);
+  assert.match(html, /data-row="0"/);
+  assert.match(html, /Message/, "the evidence label names the field");
+  assert.match(html, /<mark>poller<\/mark>/);
+  assert.match(html, /poller timeout/);
+  const hostile = { ...msg, excerpt: { before: "<img src=x onerror=alert(1)>", match: "poller", after: "" } };
+  const safe = find.findRowHTML(hostile, { index: 1 });
+  assert.doesNotMatch(safe, /<img src=x/, "history text is escaped, never markup");
+  assert.match(safe, /&lt;img src=x/);
+  const fileHTML = find.findRowHTML(file, { index: 2 });
+  assert.match(fileHTML, /in file name/);
+  assert.match(fileHTML, /class="findrowdl"/, "a present file carries its own download control");
+  const bm = find.findRowHTML(findAnswerFixture().sections[1].rows[0], { index: 3 });
+  assert.match(bm, /Archived/);
+  assert.match(bm, /Bookmarked/);
+  assert.match(bm, /harbor sync/);
+});
+
+test("findRowHTML: an unavailable file says so and offers no download", () => {
+  const row = { kind: "file", id: "file|z", field: "filename", time: "2026-11-01T08:05:00Z",
+    excerpt: { before: "", match: "old.md", after: "" },
+    chat: { kind: "archived", title: "harbor sync", archived: true },
+    address: { segment: 0, record: 9 }, file: { asset_id: "a_9", version: 1, availability: "archived" } };
+  const html = find.findRowHTML(row, { index: 0 });
+  assert.match(html, /Unavailable/);
+  assert.doesNotMatch(html, /findrowdl/);
+  const missing = find.findRowHTML({ ...row, file: { asset_id: "a_9", version: 1, availability: "missing" } }, { index: 0 });
+  assert.match(missing, /Missing/);
+});
+
+test("findRowHTML: compact layout gets an inline thumbnail for image names, same renderer", () => {
+  const img = { kind: "file", id: "file|i", field: "filename", title: "shot.PNG", time: "2026-11-01T08:05:00Z",
+    excerpt: { before: "", match: "shot.PNG", after: "" },
+    chat: { kind: "live", node: "poller-timeout", uid: "aaaaaaaaaaaaaaaa", title: "poller timeout", archived: false },
+    address: { segment: 0, record: 6 }, file: { asset_id: "a_2", version: 1, availability: "present" } };
+  const wide = find.findRowHTML(img, { index: 0 });
+  const compact = find.findRowHTML(img, { index: 0, compact: true });
+  assert.doesNotMatch(wide, /findthumb/);
+  assert.match(compact, /<img class="findthumb"/);
+  assert.match(compact, /src="\/api\/nodes\/poller-timeout\/assets\/a_2"/);
+});
+
+test("findSectionsHTML: This chat and Other chats with counts and more; browse shows no more", () => {
+  const ans = findAnswerFixture();
+  const html = find.findSectionsHTML(find.normalizeFindAnswer(ans), { index: 0 });
+  assert.match(html, /This chat/);
+  assert.match(html, /Other chats/);
+  assert.ok(html.indexOf("This chat") < html.indexOf("Other chats"));
+  assert.match(html, /\(2\)/);
+  assert.match(html, /class="findmore"[^>]*data-section="this_chat"/, "more is offered for typed text");
+  const browse = find.findSectionsHTML(find.normalizeFindAnswer(ans), { index: 0, browse: true });
+  assert.doesNotMatch(browse, /findmore/, "a bare list has no more control (U-4)");
+});
+
+test("findSectionsHTML: indexing, ambiguous, unknown and no-current-chat each say what is wrong", () => {
+  const indexing = find.findSectionsHTML(find.normalizeFindAnswer({ status: "indexing", rows: [], sections: [] }), {});
+  assert.match(indexing, /Indexing/);
+  const amb = find.normalizeFindAnswer({ status: "ambiguous_chat", candidates: [
+    { key: "aaaaaaaaaaaaaaaa", title: "poller timeout", time: "2026-11-01T08:00:00Z", archived: false },
+    { key: "bbbbbbbbbbbbbbbb", title: "poller timeout", time: "2026-10-01T08:00:00Z", archived: true },
+  ], rows: [], sections: [] });
+  const ambHTML = find.findSectionsHTML(amb, {});
+  assert.match(ambHTML, /More than one chat/);
+  assert.match(ambHTML, /class="findcand"[^>]*data-key="aaaaaaaaaaaaaaaa"/);
+  assert.match(ambHTML, /Archived/);
+  assert.match(find.findSectionsHTML(find.normalizeFindAnswer({ status: "unknown_chat", rows: [], sections: [] }), {}), /No chat matches/);
+  assert.match(find.findSectionsHTML(find.normalizeFindAnswer({ status: "no_current_chat", rows: [], sections: [] }), {}), /No current chat/);
+  assert.match(find.findSectionsHTML(find.normalizeFindAnswer({ status: "invalid", rows: [], sections: [] }), {}), /out of date/);
+  assert.match(find.findSectionsHTML(find.normalizeFindAnswer({ status: "ok", rows: [], sections: [] }), {}), /No matches/);
+});
+
+test("findSectionsHTML: partial says results are not all shown; the legacy groups stay a separate renderer", () => {
+  const partial = find.findSectionsHTML(find.normalizeFindAnswer({ ...findAnswerFixture(), partial: true }), {});
+  assert.match(partial, /not all shown/);
+  assert.equal(find.normalizeFindAnswer(null), null, "no find object means the legacy path");
+});
+
+test("findTokensHTML: each token is a removable chip; an invalid token carries its status", () => {
+  const toks = [
+    { key: "in", value: "here", start: 0, end: 7, status: "ok" },
+    { key: "from", value: "nope", start: 8, end: 17, status: "invalid", code: "invalid_date" },
+  ];
+  const html = find.findTokensHTML(toks, { zone: "UTC" });
+  assert.match(html, /data-start="0"/);
+  assert.match(html, /data-status="invalid"/);
+  assert.match(html, /aria-label="Remove in filter"/);
+  assert.match(html, /nope/);
+});
+
+test("findTokensHTML: a resolved interval is labelled from the server's instant", () => {
+  const toks = [{ key: "from", value: "2026-11-01", start: 0, end: 15, status: "ok",
+    resolved: { time: "2026-11-01T00:00:00Z", precision: "day" } }];
+  const html = find.findTokensHTML(toks, { zone: "UTC", locale: "en-GB" });
+  assert.match(html, /1 Nov 2026/);
+});
+
+test("findChooserHTML: options are a listbox; the chosen one is selected", () => {
+  const html = find.findChooserHTML({ key: "in", at: 3, index: 1, values: [
+    { value: "here", label: "This chat" }, { value: "poller timeout", label: "poller timeout" } ] });
+  assert.match(html, /role="listbox"/);
+  assert.match(html, /data-value="poller timeout"[^>]*aria-selected="true"/);
+  assert.match(html, /This chat/);
+});
+
+test("findPreviewHTML: a message shows its turn excerpt; a file offers Download as the primary action", () => {
+  const ans = findAnswerFixture();
+  const msg = find.findPreviewHTML(ans.sections[0].rows[0], {});
+  assert.match(msg, /<mark>poller<\/mark>/);
+  assert.match(msg, /poller timeout/);
+  const file = find.findPreviewHTML(ans.sections[0].rows[1], {});
+  assert.match(file, /class="findprimary"[^>]*data-action="download"/);
+  const gone = find.findPreviewHTML({ ...ans.sections[0].rows[1], file: { asset_id: "a_1", version: 1, availability: "missing" } }, {});
+  assert.doesNotMatch(gone, /data-action="download"/);
+  assert.match(gone, /not available/);
+  const chat = find.findPreviewHTML({ kind: "chat", id: "chat|x", field: "title", time: "2026-11-01T08:00:00Z",
+    excerpt: { before: "", match: "poller timeout", after: "" }, chat: { title: "poller timeout", archived: false },
+    address: {} }, {});
+  assert.match(chat, /Created/);
+});
+
+test("findTarget: what Enter opens, per kind", () => {
+  const ans = findAnswerFixture();
+  assert.deepEqual(find.findTarget(ans.sections[0].rows[0]),
+    { kind: "message", node: "poller-timeout", uid: "aaaaaaaaaaaaaaaa", segment: 0, record: 2, time: "2026-11-01T08:00:00Z", noteId: "", sectionId: "", assetId: "", availability: "" });
+  assert.equal(find.findTarget(ans.sections[1].rows[0]).kind, "bookmark");
+  assert.equal(find.findTarget(ans.sections[1].rows[0]).sourceUid, "bbbbbbbbbbbbbbbb");
+  assert.equal(find.findTarget(ans.sections[0].rows[1]).assetId, "a_1");
+});
+
+test("tokens and legacy groups: the answer's own statuses win over the local lexer (G6-2)", () => {
+  const local = [{ key: "from", value: "2026-03-29T02:30", start: 0, end: 20, status: "ok" }];
+  const merged = find.mergeFindTokens(local, [{ key: "from", value: "2026-03-29T02:30", start: 0, end: 20, status: "invalid", code: "ambiguous_precision" }]);
+  assert.equal(merged[0].status, "invalid");
+  assert.equal(merged[0].code, "ambiguous_precision");
+  assert.equal(find.mergeFindTokens(local, null), local, "no answer yet: the local statuses stand");
+});
+
+test("a server correction and a local correction are shown distinct from zero results", () => {
+  const html = find.findSectionsHTML(find.normalizeFindAnswer({ ...findAnswerFixture(), status: "ok", sections: [], rows: [],
+    corrections: [{ code: "reversed_range", start: 0, end: 9 }] }), {});
+  assert.match(html, /Check the filter/);
+  assert.doesNotMatch(html, /No matches/, "a correction is not a zero-result answer");
+});
+
+/* ---------- Find flow (G7): keys, zones, jump, download, tokens, storage ---------- */
+
+function findFlow(overrides = {}){
+  const jumps = [], downloads = [], origins = [], owners = [], focusJumps = [];
+  const copies = [], newActivity = [];
+  const writes = [];
+  const storage = {
+    _map: new Map(),
+    getItem(k){ return this._map.has(k) ? this._map.get(k) : null; },
+    setItem(k, v){ writes.push(k); this._map.set(k, String(v)); },
+    removeItem(k){ this._map.delete(k); },
+  };
+  const requests = [];
+  const calls = [];
+  const answers = overrides.answers || [findAnswerFixture()];
+  let turn = 0;
+  const fetchFn = async (url, opts) => {
+    calls.push({ url, opts: opts || {} });
+    if (url.startsWith("/api/preview")){
+      return overrides.previewFn ? overrides.previewFn(url, opts) : { ok: true, status: 200, json: async () => previewWindow() };
+    }
+    if (url.includes("/api/nodes/")){
+      return overrides.assetFn ? overrides.assetFn(url, opts) : { ok: false, status: 404 };
+    }
+    requests.push(url);
+      const body = answers[Math.min(turn++, answers.length - 1)];
+    /* the server's envelope: a find object rides in `find`; a legacy body is as is */
+    const wire = body && body.groups ? body : { query: "", groups: [], partial: false, find: body };
+    return { ok: true, json: async () => wire };
+  };
+  const h = createFeature({
+    storage,
+    fetch: fetchFn,
+    now: overrides.now,
+    extraDeps: {
+      origin: overrides.origin || (() => ({ uid: "aaaaaaaaaaaaaaaa", node: "poller-timeout" })),
+      wide: () => overrides.wide ?? true,
+      zone: "UTC",
+      onJump: overrides.onJump || (t => jumps.push(t)),
+      onOwnerTurn: overrides.onOwnerTurn || (o => owners.push(o)),
+      assetURL: overrides.assetURL,
+      focusJump: overrides.focusJump || ((plan, t) => focusJumps.push({ plan, kind: t.kind, via: t.via })),
+      download: t => downloads.push(t),
+      isApple: overrides.isApple,
+      copyText: "copyText" in overrides ? overrides.copyText : (t => copies.push(t)),
+      startNewActivity: overrides.startNewActivity || (t => newActivity.push(t)),
+      checkTarget: overrides.checkTarget,
+      chats: () => [{ title: "poller timeout", uid: "aaaaaaaaaaaaaaaa", node: "poller-timeout" },
+        { title: "harbor sync", uid: "bbbbbbbbbbbbbbbb", node: "" }],
+    },
+  });
+  h.feature.bind();
+  h.feature.open();
+  return { ...h, jumps, downloads, origins, owners, focusJumps, copies, newActivity, writes, requests, calls, storage };
+}
+
+function key(h, k, extra = {}){
+  h.roots.searchoverlay.dispatch("keydown", { key: k, preventDefault(){}, stopPropagation(){}, ...extra });
+}
+
+async function typeQuery(h, q){
+  h.roots.searchinput.value = q;
+  h.roots.searchinput.dispatch("input", { target: h.roots.searchinput });
+  h.flush(0);
+  await settle();
+}
+
+test("the first find query carries the frozen origin: uid when headed, else the bare node id", async () => {
+  const h = findFlow();
+  await typeQuery(h, "widget");
+  assert.match(h.requests[0], /origin=aaaaaaaaaaaaaaaa/);
+  const bare = findFlow({ origin: () => ({ uid: "", node: "gamma" }) });
+  await typeQuery(bare, "widget");
+  assert.match(bare.requests[0], /origin=gamma/);
+  const none = findFlow({ origin: () => ({ uid: "", node: "" }) });
+  await typeQuery(none, "widget");
+  assert.doesNotMatch(none.requests[0], /origin=/);
+});
+
+test("a bare category key lists at once, without the idle wait", async () => {
+  const h = findFlow();
+  h.roots.searchinput.value = "chats:";
+  h.roots.searchinput.dispatch("input", { target: h.roots.searchinput });
+  await settle();
+  assert.equal(h.requests.length, 1, "no timer was flushed, yet the list is requested");
+  assert.match(h.requests[0], /q=chats%3A/);
+});
+
+test("typed text waits 180 ms, then renders This chat before Other chats with a listbox", async () => {
+  const h = findFlow();
+  h.roots.searchinput.value = "poller";
+  h.roots.searchinput.dispatch("input", { target: h.roots.searchinput });
+  await settle();
+  assert.equal(h.requests.length, 0, "no request before the debounce");
+  h.flush(0);
+  await settle();
+  const feed = h.roots.searchfeed.innerHTML;
+  assert.match(feed, /role="listbox"/);
+  assert.ok(feed.indexOf("This chat") < feed.indexOf("Other chats"));
+  assert.match(feed, /data-row="0"/);
+});
+
+test("↓ enters the list on the first row; ↑ on the first row returns to the field", async () => {
+  const h = findFlow();
+  await typeQuery(h, "poller");
+  assert.equal(h.roots.searchpanel.dataset.zone, "field");
+  key(h, "ArrowDown");
+  assert.equal(h.roots.searchpanel.dataset.zone, "list");
+  assert.match(h.roots.searchfeed.innerHTML, /data-row="0"[^>]*aria-selected="true"/);
+  key(h, "ArrowUp");
+  assert.equal(h.roots.searchpanel.dataset.zone, "field");
+});
+
+test("Enter on a result jumps to its target, closes Find and records the query", async () => {
+  const h = findFlow();
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  key(h, "Enter");
+  assert.equal(h.jumps.length, 1);
+  assert.equal(h.jumps[0].kind, "message");
+  assert.equal(h.jumps[0].node, "poller-timeout");
+  assert.equal(h.roots.searchoverlay.hidden, true);
+  assert.deepEqual(h.storage._map.get(RECENTS_KEY), JSON.stringify(["poller"]));
+});
+
+test("→ opens the preview on a wide layout and ← returns to the same row", async () => {
+  const h = findFlow();
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  key(h, "ArrowRight");
+  assert.equal(h.roots.searchpanel.dataset.zone, "preview");
+  assert.match(h.roots.searchpreview.innerHTML, /<mark>poller<\/mark>/);
+  key(h, "ArrowLeft");
+  assert.equal(h.roots.searchpanel.dataset.zone, "list");
+  assert.match(h.roots.searchfeed.innerHTML, /data-row="0"[^>]*aria-selected="true"/, "the same row is selected");
+});
+
+test("on a compact layout → opens no preview pane", async () => {
+  const h = findFlow({ wide: false });
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  key(h, "ArrowRight");
+  assert.equal(h.roots.searchpanel.dataset.zone, "list");
+  assert.equal(h.roots.searchpreview.innerHTML, "");
+});
+
+test("in the preview, Enter on a file downloads it and Find stays open", async () => {
+  const h = findFlow();
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  key(h, "ArrowDown");
+  key(h, "ArrowRight");
+  key(h, "Enter");
+  assert.equal(h.downloads.length, 1);
+  assert.equal(h.downloads[0].assetId, "a_1");
+  assert.equal(h.roots.searchoverlay.hidden, false);
+  assert.equal(h.jumps.length, 0);
+});
+
+test("a file row's own Download control downloads without opening the preview", async () => {
+  const h = findFlow({ wide: false });
+  await typeQuery(h, "poller");
+  h.roots.searchfeed.dispatch("click", { target: { closest: sel => sel === "[data-download]" ? { dataset: { download: "1" } } : null } });
+  assert.equal(h.downloads.length, 1);
+  assert.equal(h.roots.searchoverlay.hidden, false);
+});
+
+test("typing from the list returns to the field and appends the character exactly once", async () => {
+  const h = findFlow();
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  key(h, "x", { key: "x" });
+  assert.equal(h.roots.searchpanel.dataset.zone, "field");
+  assert.equal(h.roots.searchinput.value, "pollerx");
+});
+
+test("Esc closes Find from the list and from the preview", async () => {
+  const h = findFlow();
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  key(h, "Escape");
+  assert.equal(h.roots.searchoverlay.hidden, true);
+  const g = findFlow();
+  await typeQuery(g, "poller");
+  key(g, "ArrowDown");
+  key(g, "ArrowRight");
+  key(g, "Escape");
+  assert.equal(g.roots.searchoverlay.hidden, true);
+});
+
+test("removing a token keeps the others and asks again", async () => {
+  const h = findFlow({ answers: [findAnswerFixture({ tokens: [
+    { key: "in", value: "here", start: 7, end: 14, status: "ok" },
+    { key: "from", value: "2026-11-01", start: 15, end: 30, status: "ok" }] })] });
+  await typeQuery(h, "widget in:here from:2026-11-01");
+  h.roots.searchtokens.dispatch("click", { target: { closest: sel => sel === "[data-remove]" ? { dataset: { remove: "0" } } : null } });
+  assert.equal(h.roots.searchinput.value, "widget from:2026-11-01", "the chip left; the open token stays in the field");
+  assert.equal(h.requests.length, 2);
+});
+
+test("the chooser opens on in: and a tap commits the token in place", async () => {
+  const h = findFlow();
+  h.roots.searchinput.value = "poller in:";
+  h.roots.searchinput.dispatch("input", { target: h.roots.searchinput });
+  await settle();
+  assert.match(h.roots.searchchooser.innerHTML, /role="listbox"/);
+  h.roots.searchchooser.dispatch("click", { target: { closest: sel => sel === "[data-value]" ? { dataset: { value: "here" } } : null } });
+  assert.equal(h.roots.searchinput.value, "poller", "the chosen token became a chip and left the field");
+  assert.match(h.roots.searchtokens.innerHTML, /data-chip="0"/);
+  assert.equal(h.roots.searchchooser.innerHTML, "");
+});
+
+test("the server's token statuses win once the answer arrives", async () => {
+  const h = findFlow({ answers: [findAnswerFixture({ tokens: [
+    { key: "from", value: "2026-03-29T02:30", start: 0, end: 20, status: "invalid", code: "ambiguous_precision" }] })] });
+  await typeQuery(h, "from:2026-03-29T02:30 ");
+  assert.match(h.roots.searchtokens.innerHTML, /data-status="invalid"/);
+});
+
+test("an indexing answer says so and still shows its cold rows", async () => {
+  const h = findFlow({ answers: [{ status: "indexing", rows: findAnswerFixture().sections[0].rows, sections: [], total: 2 }] });
+  await typeQuery(h, "poller");
+  assert.match(h.roots.searchfeed.innerHTML, /Indexing/);
+  assert.match(h.roots.searchfeed.innerHTML, /data-row="0"/);
+});
+
+test("an ambiguous chat offers its candidates; a tap asks that chat's results and keeps Find open (G10F-2)", async () => {
+  const h = findFlow({ answers: [g10CandidateAnswer(), findAnswerFixture({ sections: [], rows: [g10ScopedRow()] })] });
+  await typeQuery(h, "in:\"poller timeout\" retry");
+  assert.match(h.roots.searchfeed.innerHTML, /More than one chat/);
+  g10ChooseSecond(h);
+  await settle();
+  assert.equal(h.jumps.length, 0, "the tap scopes the results; it does not open the chat");
+  assert.equal(h.roots.searchoverlay.hidden, false);
+  assert.match(h.requests[1], /chat=bbbbbbbbbbbbbbbb/);
+});
+
+test("results_changed restarts the same query at the top", async () => {
+  const h = findFlow({ answers: [{ status: "results_changed" }, findAnswerFixture()] });
+  await typeQuery(h, "poller");
+  assert.equal(h.requests.length, 2, "the same query is asked again");
+  assert.match(h.requests[1], /q=poller/);
+  assert.match(h.roots.searchfeed.innerHTML, /This chat/);
+});
+
+test("R-cache: over a whole session only the recents key is ever written to storage", async () => {
+  const h = findFlow();
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  key(h, "Enter");
+  const h2 = findFlow();
+  await typeQuery(h2, "widget");
+  assert.deepEqual([...new Set(h.writes)], [RECENTS_KEY]);
+});
+
+test("an answer without find (an older server) renders groups through the legacy renderer", async () => {
+  const h = findFlow({ answers: [{ query: "widget", groups: [{ kind: "live", id: "alpha", title: "Alpha", hits: [
+    { role: "user", segment: 0, record: 1, time: "2026-07-14T01:00:00Z", before: "", match: "widget", after: "" }] }], partial: false }] });
+  await typeQuery(h, "widget");
+  assert.match(h.roots.searchfeed.innerHTML, /searchgroup/);
+  assert.doesNotMatch(h.roots.searchfeed.innerHTML, /This chat/);
+});
+
+/* ---------- Find coverage: the arms of the answer, the paging, the fallbacks ---------- */
+
+test("normalizeFindAnswer: a bare object gets every default; a section with no fields gets zeros", () => {
+  const n = find.normalizeFindAnswer({});
+  assert.deepEqual([n.status, n.generation, n.tokens, n.corrections, n.candidates, n.partial, n.next, n.rows, n.sections],
+    ["ok", 0, null, [], [], false, "", [], []]);
+  const s = find.normalizeFindAnswer({ sections: [{ name: "this_chat" }] }).sections[0];
+  assert.deepEqual([s.total, s.more, s.next, s.rows], [0, 0, "", []]);
+  assert.deepEqual(find.flatOf(find.normalizeFindAnswer({ rows: [{ kind: "chat" }] })), [{ kind: "chat" }]);
+});
+
+test("findTarget and chatTarget: missing chat, address and file give empty identities, and no sourceUid key", () => {
+  const t = find.findTarget({ kind: "message" });
+  assert.deepEqual(t, { kind: "message", node: "", uid: "", segment: 0, record: 0, time: "", noteId: "", sectionId: "",
+    assetId: "", availability: "" });
+  assert.equal("sourceUid" in t, false);
+  assert.deepEqual(find.chatTarget("aaaaaaaaaaaaaaaa"), { kind: "chat", node: "", uid: "aaaaaaaaaaaaaaaa", segment: 0,
+    record: 0, time: "", noteId: "", sectionId: "", assetId: "", availability: "" });
+});
+
+test("findRowHTML: unknown field, no index, no chat, no time, previewed and an unnamed file", () => {
+  const bare = find.findRowHTML({ kind: "message", field: "odd" });
+  assert.match(bare, /data-row="0"/);
+  assert.doesNotMatch(bare, /Match/, "no internal evidence label for an unknown field");
+  assert.doesNotMatch(bare, /findwhen/);
+  const prev = find.findRowHTML({ kind: "message", field: "text", chat: { title: "x" }, time: "2026-11-01T00:00:00Z",
+    excerpt: { before: "a", match: "b", after: "c" } }, { index: 4, previewed: true, selected: false });
+  assert.match(prev, /class="findrow previewed"/);
+  assert.match(prev, /data-row="4"/);
+  const noName = find.findRowHTML({ kind: "file", field: "filename", file: { asset_id: "a", availability: "present" } }, {});
+  assert.match(noName, /aria-label="Download "/);
+  const compactFile = find.findRowHTML({ kind: "file", field: "filename", excerpt: { match: "plan.md" },
+    file: { asset_id: "a", availability: "present" } }, { compact: true });
+  assert.doesNotMatch(compactFile, /findthumb/, "a non-image file has no thumbnail");
+  const compactImg = find.findRowHTML({ kind: "file", field: "filename", title: "shot.jpg", excerpt: { match: "shot.jpg" },
+    file: { asset_id: "a_3", availability: "present" } }, { compact: true });
+  assert.match(compactImg, /src="\/api\/nodes\/\/assets\/a_3"/, "no chat node: the thumbnail has an empty node part");
+});
+
+test("findSectionsHTML: flat rows, a section of an unknown name, the more control only when it has more, corrections", () => {
+  const flat = find.findSectionsHTML(find.normalizeFindAnswer({ status: "ok", rows: findAnswerFixture().sections[0].rows }), {});
+  assert.doesNotMatch(flat, /findsection"/);
+  assert.match(flat, /data-row="1"/);
+  const odd = find.findSectionsHTML(find.normalizeFindAnswer({ sections: [{ name: "custom", total: 1, more: 0, rows: [] }] }), {});
+  assert.match(odd, /aria-label="custom"/);
+  assert.doesNotMatch(odd, /findmore/);
+  const local = find.findSectionsHTML(find.normalizeFindAnswer({ status: "ok", rows: [] }),
+    { localCorrections: [{ code: "reversed_range" }] });
+  assert.match(local, /Check the filter/);
+  assert.doesNotMatch(local, /No matches/);
+  const sel = find.findSectionsHTML(find.normalizeFindAnswer({ status: "ok", rows: findAnswerFixture().sections[0].rows }),
+    { selected: 0 });
+  assert.match(sel, /data-row="0"[^>]*aria-selected="true"/);
+  const ambiguousArchivedOnly = find.findSectionsHTML(find.normalizeFindAnswer({ status: "ambiguous_chat", candidates: [
+    { key: "k", title: "t", time: "", archived: false }], rows: [], sections: [] }), {});
+  assert.doesNotMatch(ambiguousArchivedOnly, /findarchived/);
+  assert.doesNotMatch(find.findSectionsHTML(find.normalizeFindAnswer({ status: "ok", rows: [], sections: [] }), {}), /findsection/);
+});
+
+test("findTokensHTML: no tokens, a code as the tooltip, an unresolved token and the default zone and locale", () => {
+  assert.equal(find.findTokensHTML(undefined), "");
+  const html = find.findTokensHTML([{ key: "in", value: "x", start: 0, end: 4, status: "invalid", code: "unsupported_value" },
+    { key: "until", value: "2026-11-02", start: 5, end: 20, status: "ok", resolved: { time: "2026-11-02T00:00:00Z", precision: "day" } }]);
+  assert.match(html, /title="unsupported_value"/);
+  assert.doesNotMatch(html.split("findtokenvalue")[1].slice(0, 30), /findtokenlabel/);
+  assert.match(html, /1 Nov 2026/, "an until: day names the last day it includes");
+});
+
+test("findChooserHTML: no chooser is no markup; no values says so", () => {
+  assert.equal(find.findChooserHTML(null), "");
+  assert.equal(find.findChooserHTML({ key: "from", index: 0, values: [] }), "", "no values: no placeholder");
+  const two = find.findChooserHTML({ key: "from", index: 1, values: [{ value: "a", label: "A" }, { value: "b", label: "B" }] });
+  assert.match(two, /data-value="a"[^>]*aria-selected="false"/);
+});
+
+test("findPreviewHTML: sparse rows, a note, a chat without time, and a file with no file record", () => {
+  const sparse = find.findPreviewHTML({ kind: "message" }, {});
+  assert.match(sparse, /data-action="jump"/);
+  assert.match(find.findPreviewHTML({ kind: "note", excerpt: { before: "b", match: "m", after: "a" }, chat: {} }, {}), /<mark>m<\/mark>/);
+  assert.match(find.findPreviewHTML({ kind: "chat", chat: { title: "t" } }, {}), /Created <\/p>/);
+  const nofile = find.findPreviewHTML({ kind: "file", excerpt: { match: "x.md" }, chat: {} }, {});
+  assert.doesNotMatch(nofile, /data-action="download"/);
+  assert.match(nofile, /not available/);
+});
+
+test("chooserContext and bareCategory: where a key is recognised and where a category is bare", () => {
+  assert.deepEqual(find.chooserContext("in:", 3), { key: "in", partial: "", at: 3 });
+  assert.equal(find.chooserContext("widget in:x y", 13), null, "a space after the colon ends the key");
+  assert.equal(find.chooserContext("widget", 6), null, "no colon");
+  assert.equal(find.chooserContext("foo:", 4), null, "not a recognised key");
+  assert.equal(find.bareCategory("chats:"), true);
+  assert.equal(find.bareCategory("chats: retry"), false);
+  assert.equal(find.bareCategory("in:here"), false);
+  assert.equal(find.findIconSVG("constructor"), "", "an inherited name is not an icon");
+});
+
+test("the find layer without its optional roots, chooser data or origin still searches and says what it can", async () => {
+  const { roots, document } = makeRoots();
+  delete roots.searchtokens; delete roots.searchchooser; delete roots.searchpreview;
+  const requests = [];
+  const feature = createSearchFeature({
+    roots, document, storage: makeStorage(), setTimeout: (fn) => { fn(); return 0; }, clearTimeout(){},
+    requestAnimationFrame: fn => fn(), AbortController: function(){ return makeAbortController(); },
+    fetch: async (url) => { requests.push(url); return { ok: true, json: async () => ({ query: "", groups: [], partial: false,
+      find: findAnswerFixture({ status: "ok" }) }) }; },
+    esc, now: () => 1000, activeElement: () => null, contains: () => true,
+  });
+  feature.bind();
+  feature.open();
+  roots.searchinput.value = "chats:";
+  roots.searchinput.dispatch("input", { target: roots.searchinput });
+  await settle();
+  assert.equal(requests.length, 1);
+  assert.doesNotMatch(requests[0], /origin=/, "no origin dep: no origin");
+  assert.match(roots.searchfeed.innerHTML, /listbox/);
+  roots.searchinput.value = "in:";
+  roots.searchinput.dispatch("input", { target: roots.searchinput });
+  await settle();
+  assert.match(roots.searchfeed.innerHTML, /listbox/, "the feed still shows the last answer");
+  feature.destroy();
+});
+
+test("a field without a category or token root paints nothing for them; a chooser with no chats shows nothing", async () => {
+  const h = findFlow();
+  h.roots.searchcat = el("span", { id: "searchcat" });
+  h.roots.searchinput.value = "chats:";
+  h.roots.searchinput.dispatch("input", { target: h.roots.searchinput });
+  await settle();
+  assert.match(h.roots.searchcat.innerHTML, /data-icon="rectangle-list"/);
+  const bareOne = createFeature({ extraDeps: {} });
+  bareOne.feature.bind();
+  bareOne.feature.open();
+  bareOne.roots.searchinput.value = "in:";
+  bareOne.roots.searchinput.dispatch("input", { target: bareOne.roots.searchinput });
+  await settle();
+  assert.equal(bareOne.roots.searchchooser.innerHTML, "", "no suggestions are not a placeholder");
+  bareOne.feature.destroy();
+});
+
+test("a server token status that no longer matches the field is replaced by the lexer's own", async () => {
+  const h = findFlow({ answers: [findAnswerFixture({ tokens: [
+    { key: "from", value: "2026-03-29T02:30", start: 0, end: 20, status: "invalid", code: "ambiguous_precision" }] })] });
+  await typeQuery(h, "from:2026-03-29T02:30 ");
+  assert.match(h.roots.searchtokens.innerHTML, /data-status="invalid"/);
+  h.roots.searchinput.value = "x";
+  h.roots.searchinput.dispatch("input", { target: h.roots.searchinput });
+  await settle();
+  assert.match(h.roots.searchtokens.innerHTML, /data-status="ok"/, "the typed text is not the answered text");
+});
+
+test("the caret: a numeric selection decides where the chooser is; a field with setSelectionRange is moved to its end", async () => {
+  const h = findFlow();
+  h.roots.searchinput.value = "in:here";
+  h.roots.searchinput.selectionStart = 3;
+  h.roots.searchinput.dispatch("input", { target: h.roots.searchinput });
+  await settle();
+  assert.match(h.roots.searchchooser.innerHTML, /role="listbox"/, "the caret is just after the colon");
+  let caretAt = -1;
+  h.roots.searchinput.setSelectionRange = (a) => { caretAt = a; };
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  key(h, "ArrowUp");
+  assert.equal(caretAt, "poller".length, "returning to the field puts the caret at the end");
+});
+
+test("the field's own focus and the list's row focus: a present row element takes the focus", async () => {
+  const h = findFlow();
+  let focusedRow = "";
+  h.document.getElementById = (id) => (id.startsWith("find-row-") ? { focus(){ focusedRow = id; } } : null);
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  assert.equal(focusedRow, "find-row-0");
+});
+
+test("a tap on a file row jumps to the file's turn; it does not download", async () => {
+  const h = findFlow();
+  await typeQuery(h, "poller");
+  h.roots.searchfeed.dispatch("click", { target: { closest: sel => sel === "[data-row]" ? { dataset: { row: "1" } } : null } });
+  assert.equal(h.jumps.length, 1);
+  assert.equal(h.jumps[0].kind, "file");
+  assert.equal(h.downloads.length, 0);
+});
+
+test("a tap on a row jumps to it", async () => {
+  const h = findFlow();
+  await typeQuery(h, "poller");
+  h.roots.searchfeed.dispatch("click", { target: { closest: sel => sel === "[data-row]" ? { dataset: { row: "0" } } : null } });
+  assert.equal(h.jumps.length, 1);
+  assert.equal(h.jumps[0].kind, "message");
+  const g = findFlow();
+  await typeQuery(g, "poller");
+  g.roots.searchfeed.dispatch("click", { target: { closest: sel => sel === "[data-row]" ? { dataset: { row: "9" } } : null } });
+  assert.equal(g.jumps.length, 0, "a row past the list is no row");
+  assert.equal(g.roots.searchoverlay.hidden, false);
+});
+
+test("the more control pages its section: the cursor of that section is asked and its rows join it", async () => {
+  const more = { query: "", groups: [], partial: false, find: { status: "ok", generation: 4, tokens: [], corrections: [], total: 4,
+    partial: false, next: "", rows: [], sections: [{ name: "this_chat", total: 3, more: 0, next: "", rows: [
+      { kind: "message", id: "message|z", field: "text", time: "2026-11-02T08:00:00Z", excerpt: { before: "", match: "poller", after: "" },
+        chat: { kind: "live", node: "poller-timeout", uid: "aaaaaaaaaaaaaaaa", title: "poller timeout", archived: false },
+        address: { segment: 0, record: 9 }, bookmarked: false } ] }] } };
+  const h = findFlow({ answers: [findAnswerFixture(), more] });
+  await typeQuery(h, "poller");
+  h.roots.searchfeed.dispatch("click", { target: { closest: sel => sel === ".findmore" ? { dataset: { section: "this_chat" } } : null } });
+  await settle();
+  assert.match(h.requests[1], /cursor=4\.this_chat\.3\.abc/);
+  assert.match(h.roots.searchfeed.innerHTML, /data-row="2"/, "the paged row is in This chat");
+});
+
+test("a flat list pages on by the cursor the list asks for, as the selection nears its end", async () => {
+  const flat = { status: "ok", rows: findAnswerFixture().sections[0].rows, sections: [], next: "1.x.2.abc" };
+  const page = { status: "ok", rows: [findAnswerFixture().sections[1].rows[0]], sections: [], next: "" };
+  const h = findFlow({ answers: [flat, page] });
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  key(h, "ArrowDown");
+  await settle();
+  assert.match(h.requests[1], /cursor=1\.x\.2\.abc/);
+  assert.match(h.roots.searchfeed.innerHTML, /data-row="2"/);
+});
+
+test("a page reply that is not a find answer, that names no section it has, or that restarts the query", async () => {
+  const sectioned = { status: "ok", rows: [], sections: [{ name: "this_chat", total: 2, more: 1, next: "4.this_chat.1.abc",
+    rows: findAnswerFixture().sections[0].rows.slice(0, 1) }] };
+  const h = findFlow({ answers: [sectioned, { groups: [] }, { status: "ok", sections: [{ name: "other_chats", rows: [] }] }] });
+  await typeQuery(h, "poller");
+  h.roots.searchfeed.dispatch("click", { target: { closest: sel => sel === ".findmore" ? { dataset: { section: "this_chat" } } : null } });
+  await settle();
+  assert.equal(h.requests.length, 2, "a reply without a find object changes nothing");
+  h.roots.searchfeed.dispatch("click", { target: { closest: sel => sel === ".findmore" ? { dataset: { section: "this_chat" } } : null } });
+  await settle();
+  assert.equal(h.requests.length, 3);
+});
+
+test("a page reply for another query is stale; a page that fails leaves the list as it was", async () => {
+  const pending = [];
+  const { roots, document } = makeRoots();
+  const feature = createSearchFeature({
+    roots, document, storage: makeStorage(), setTimeout: (fn) => { fn(); return 0; }, clearTimeout(){},
+    requestAnimationFrame: fn => fn(), AbortController: function(){ return makeAbortController(); },
+    fetch: (url) => new Promise((resolve, reject) => {
+      if (url.includes("cursor=")) { pending.push({ resolve, reject }); return; }
+      resolve({ ok: true, json: async () => ({ query: "", groups: [], partial: false, find: { status: "ok", rows: findAnswerFixture().sections[0].rows,
+        sections: [], next: "1.x.2.abc" } }) });
+    }),
+    esc, now: () => 1000, activeElement: () => null, contains: () => true,
+  });
+  feature.bind();
+  feature.open();
+  roots.searchinput.value = "poller";
+  roots.searchinput.dispatch("input", { target: roots.searchinput });
+  await settle(20);
+  roots.searchfeed.dispatch("keydown", {});
+  roots.searchoverlay.dispatch("keydown", { key: "ArrowDown", preventDefault(){}, stopPropagation(){} });
+  roots.searchoverlay.dispatch("keydown", { key: "ArrowDown", preventDefault(){}, stopPropagation(){} });
+  await settle(20);
+  assert.equal(pending.length, 1, "one page is asked for");
+  roots.searchinput.value = "widget";
+  roots.searchinput.dispatch("input", { target: roots.searchinput });
+  await settle(20);
+  pending[0].resolve({ ok: true, json: async () => ({ query: "", groups: [], partial: false, find: { status: "ok",
+    rows: findAnswerFixture().sections[1].rows, sections: [], next: "" } }) });
+  await settle(20);
+  assert.doesNotMatch(roots.searchfeed.innerHTML, /data-kind="bookmark"/, "the reply for the old query is not shown");
+  feature.destroy();
+});
+
+test("a page request that fails is forgotten: the list is unchanged and can page again", async () => {
+  const h = findFlow({ answers: [{ status: "ok", rows: findAnswerFixture().sections[0].rows, sections: [], next: "1.x.2.abc" }] });
+  h.setFetch(async (url) => {
+    h.requests.push(url);
+    if (url.includes("cursor=")) throw new Error("network");
+    return { ok: true, json: async () => ({ query: "", groups: [], partial: false, find: { status: "ok", rows: findAnswerFixture().sections[0].rows,
+      sections: [], next: "1.x.2.abc" } }) };
+  });
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  key(h, "ArrowDown");
+  await settle();
+  assert.match(h.roots.searchfeed.innerHTML, /data-row="1"/);
+  key(h, "ArrowDown");
+  await settle();
+  assert.equal(h.requests.filter(u => u.includes("cursor=")).length, 2, "the failed page can be asked again");
+});
+
+test("composition: the composed text is appended once, from the list", async () => {
+  const h = findFlow();
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  h.roots.searchinput.dispatch("compositionstart", { type: "compositionstart" });
+  h.roots.searchinput.dispatch("compositionend", { type: "compositionend", data: "é" });
+  assert.equal(h.roots.searchinput.value, "polleré");
+  assert.equal(h.roots.searchpanel.dataset.zone, "field");
+});
+
+test("the preview's own actions: Download keeps Find open; Open jumps to the previewed result", async () => {
+  const h = findFlow();
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  key(h, "ArrowRight");
+  h.roots.searchpreview.dispatch("click", { target: { closest: sel => sel === "[data-action]" ? { dataset: { action: "jump" } } : null } });
+  assert.equal(h.jumps.length, 1);
+  const g = findFlow();
+  await typeQuery(g, "poller");
+  key(g, "ArrowDown");
+  key(g, "ArrowDown");
+  key(g, "ArrowRight");
+  g.roots.searchpreview.dispatch("click", { target: { closest: sel => sel === "[data-action]" ? { dataset: { action: "download" } } : null } });
+  assert.equal(g.downloads.length, 1);
+  assert.equal(g.roots.searchoverlay.hidden, false);
+  g.roots.searchpreview.dispatch("click", { target: { closest: () => null } });
+  assert.equal(g.downloads.length, 1, "a click that is no action does nothing");
+});
+
+test("a download is asked only for a present file that is on screen, and only when the host can download", async () => {
+  const h = findFlow({ answers: [findAnswerFixture({ rows: [], sections: [{ name: "this_chat", total: 1, more: 0, next: "", rows: [
+    { kind: "file", id: "file|u", field: "filename", time: "2026-11-01T08:05:00Z", excerpt: { before: "", match: "old.md", after: "" },
+      chat: { kind: "archived", title: "harbor sync", archived: true }, address: { segment: 0, record: 9 },
+      file: { asset_id: "a_9", version: 1, availability: "archived" } }] }] })] });
+  await typeQuery(h, "old");
+  h.roots.searchfeed.dispatch("click", { target: { closest: sel => sel === "[data-download]" ? { dataset: { download: "0" } } : null } });
+  assert.equal(h.downloads.length, 0, "an unavailable file is not downloaded");
+  h.roots.searchfeed.dispatch("click", { target: { closest: sel => sel === "[data-download]" ? { dataset: { download: "7" } } : null } });
+  assert.equal(h.downloads.length, 0, "no row at that index");
+  const bare = createFeature({ extraDeps: {} });
+  bare.feature.bind();
+  bare.feature.open();
+  bare.roots.searchinput.value = "poller";
+  bare.roots.searchinput.dispatch("input", { target: bare.roots.searchinput });
+  bare.flush(0);
+  await settle();
+  bare.roots.searchfeed.dispatch("click", { target: { closest: sel => sel === "[data-download]" ? { dataset: { download: "1" } } : null } });
+  assert.equal(bare.roots.searchoverlay.hidden, false, "no download host: nothing happens and Find stays open");
+  bare.feature.destroy();
+});
+
+test("with no jump host a Find result still closes Find; a key with no effect does not stop its event", async () => {
+  const { roots, document } = makeRoots();
+  const feature = createSearchFeature({ roots, document, storage: makeStorage(), setTimeout: (fn) => { fn(); return 0; },
+    clearTimeout(){}, requestAnimationFrame: fn => fn(), AbortController: function(){ return makeAbortController(); },
+    fetch: async () => ({ ok: true, json: async () => ({ query: "", groups: [], partial: false, find: findAnswerFixture() }) }),
+    esc, now: () => 1000, activeElement: () => null, contains: () => true });
+  feature.bind();
+  feature.open();
+  roots.searchinput.value = "poller";
+  roots.searchinput.dispatch("input", { target: roots.searchinput });
+  await settle();
+  roots.searchoverlay.dispatch("keydown", { key: "ArrowDown", preventDefault(){}, stopPropagation(){} });
+  roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  assert.equal(roots.searchoverlay.hidden, true);
+  roots.searchoverlay.dispatch("keydown", { key: "ArrowDown" });
+  feature.destroy();
+});
+
+test("a keydown with Find closed does nothing; the zone is only ever what the keys made it", async () => {
+  const h = findFlow();
+  h.feature.close();
+  key(h, "ArrowDown");
+  assert.equal(h.roots.searchpanel.dataset.zone, "field");
+});
+
+test("a wide layout that narrows while the preview is open lands in the list on the same row", async () => {
+  let wide = true;
+  const h = createFeature({ fetch: async () => ({ ok: true, json: async () => ({ query: "", groups: [], partial: false,
+    find: findAnswerFixture() }) }), extraDeps: { wide: () => wide, onJump(){}, download(){} } });
+  h.feature.bind();
+  h.feature.open();
+  h.roots.searchinput.value = "poller";
+  h.roots.searchinput.dispatch("input", { target: h.roots.searchinput });
+  h.flush(0);
+  await settle();
+  key(h, "ArrowDown");
+  key(h, "ArrowRight");
+  assert.equal(h.roots.searchpanel.dataset.zone, "preview");
+  wide = false;
+  key(h, "ArrowDown");
+  assert.equal(h.roots.searchpanel.dataset.zone, "list");
+  h.feature.destroy();
+});
+
+test("without a fetch or an AbortController Find says search is unavailable", async () => {
+  const savedFetch = globalThis.fetch, savedAbort = globalThis.AbortController;
+  globalThis.fetch = undefined;
+  globalThis.AbortController = undefined;
+  try {
+    const { roots, document } = makeRoots();
+    const feature = createSearchFeature({ roots, document, storage: makeStorage(), setTimeout: (fn) => { fn(); return 0; },
+      clearTimeout(){}, requestAnimationFrame: fn => fn(), esc, now: () => 1000, activeElement: () => null, contains: () => true });
+    feature.bind();
+    feature.open();
+    roots.searchinput.value = "poller";
+    roots.searchinput.dispatch("input", { target: roots.searchinput });
+    await settle();
+    assert.match(roots.searchfeed.innerHTML, /unavailable/);
+    feature.destroy();
+  } finally {
+    globalThis.fetch = savedFetch;
+    globalThis.AbortController = savedAbort;
+  }
+});
+
+test("an answer that is no JSON object (null) shows no matches, and a Find without a jump host still works", async () => {
+  const h = findFlow({ answers: [null] });
+  await typeQuery(h, "poller");
+  assert.match(h.roots.searchfeed.innerHTML, /No matches/);
+});
+
+test("a removed token that is not in the field changes nothing; a chooser click with the chooser closed does nothing", async () => {
+  const h = findFlow();
+  await typeQuery(h, "widget");
+  const before = h.requests.length;
+  h.roots.searchtokens.dispatch("click", { target: { closest: sel => sel === "[data-remove]" ? { dataset: { remove: "zzz" } } : null } });
+  assert.equal(h.requests.length, before);
+  h.roots.searchchooser.dispatch("click", { target: { closest: sel => sel === "[data-value]" ? { dataset: { value: "here" } } : null } });
+  assert.equal(h.roots.searchinput.value, "widget");
+});
+
+test("a legacy hit's tap with no node and no uid says so; a legacy hit's tap without isDesktop still jumps", async () => {
+  const { roots, document } = makeRoots();
+  const seen = [];
+  const feature = createSearchFeature({ roots, document, storage: makeStorage(), setTimeout: (fn) => { fn(); return 0; },
+    clearTimeout(){}, requestAnimationFrame: fn => fn(), AbortController: function(){ return makeAbortController(); },
+    fetch: async () => ({ ok: true, json: async () => ({ query: "x", groups: [{ kind: "live", id: "alpha", title: "A", hits: [
+      { role: "user", segment: 0, record: 1, time: "", before: "", match: "x", after: "" }] }], partial: false }) }),
+    esc, now: () => 1000, activeElement: () => null, contains: () => true, nodeById: () => ({ id: "alpha" }),
+    select: id => seen.push(id), setPendingJump(){}, invalidateChat(){}, toast: m => seen.push(m) });
+  feature.bind();
+  feature.open();
+  roots.searchinput.value = "xx";
+  roots.searchinput.dispatch("input", { target: roots.searchinput });
+  await settle();
+  const hit = makeHit({ id: "alpha", kind: "live", segment: "0", record: "1", turn: "" });
+  roots.searchfeed.dispatch("click", { target: { closest: sel => sel === ".searchhit" ? hit : null } });
+  assert.deepEqual(seen, ["alpha"]);
+  feature.destroy();
+});
+
+test("the chooser commits by Enter: the chosen chat's title is written as a token and asked for", async () => {
+  const h = findFlow();
+  h.roots.searchinput.value = "poller in:";
+  h.roots.searchinput.dispatch("input", { target: h.roots.searchinput });
+  await settle();
+  key(h, "ArrowDown");
+  key(h, "Enter");
+  assert.equal(h.roots.searchinput.value, "poller", "the chosen title became a chip");
+  assert.match(h.roots.searchtokens.innerHTML, /poller timeout/);
+  assert.equal(h.roots.searchchooser.innerHTML, "", "the chooser closes on commit");
+  assert.equal(h.requests.length, 1, "the new expression is asked for at once");
+});
+
+test("a page reply that says the results changed asks the same query again", async () => {
+  const flat = { status: "ok", rows: findAnswerFixture().sections[0].rows, sections: [], next: "1.x.2.abc" };
+  const h = findFlow({ answers: [flat, { status: "results_changed" }, findAnswerFixture()] });
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  key(h, "ArrowDown");
+  await settle();
+  assert.equal(h.requests.length, 3);
+  assert.match(h.requests[2], /q=poller/);
+  assert.doesNotMatch(h.requests[2], /cursor=/);
+});
+
+test("an answer that is no JSON at all shows no matches, through the legacy renderer", async () => {
+  const h = createFeature({ fetch: async () => ({ ok: true, json: async () => null }) });
+  h.feature.bind();
+  h.feature.open();
+  h.roots.searchinput.value = "poller";
+  h.roots.searchinput.dispatch("input", { target: h.roots.searchinput });
+  h.flush(0);
+  await settle();
+  assert.match(h.roots.searchfeed.innerHTML, /No matches/);
+  h.feature.destroy();
+});
+
+test("Ctrl+K opens Find whatever the case of the K", () => {
+  const h = findFlow();
+  h.feature.close();
+  const listeners = h.document._listeners.keydown || [];
+  for (const { fn } of listeners) fn({ key: "K", ctrlKey: true, altKey: false, metaKey: false, preventDefault(){} });
+  assert.equal(h.roots.searchoverlay.hidden, false);
+});
+
+test("more on an unknown section or a section with no next page asks for nothing", async () => {
+  const h = findFlow();
+  await typeQuery(h, "poller");
+  const before = h.requests.length;
+  h.roots.searchfeed.dispatch("click", { target: { closest: sel => sel === ".findmore" ? { dataset: { section: "nope" } } : null } });
+  h.roots.searchfeed.dispatch("click", { target: { closest: sel => sel === ".findmore" ? { dataset: { section: "other_chats" } } : null } });
+  await settle();
+  assert.equal(h.requests.length, before);
+});
+
+test("a click with no target is nothing", () => {
+  const h = findFlow();
+  h.roots.searchfeed.dispatch("click", {});
+  assert.equal(h.roots.searchoverlay.hidden, false);
+});
+
+test("a preview of an unknown kind has no kind label; a file preview with no excerpt names nothing", () => {
+  const other = find.findPreviewHTML({ kind: "other", chat: {} }, {});
+  assert.match(other, /<p class="findpreviewkind"><\/p>/);
+  const file = find.findPreviewHTML({ kind: "file", excerpt: { match: "shot.png" }, chat: { node: "poller-timeout" },
+    file: { asset_id: "a_1", availability: "present" } }, {});
+  assert.match(file, /src="\/api\/nodes\/poller-timeout\/assets\/a_1"/);
+});
+
+test("a file preview with no excerpt still shows its bytes' state", () => {
+  const html = find.findPreviewHTML({ kind: "file", chat: {}, file: { asset_id: "a_2", availability: "missing" } }, {});
+  assert.match(html, /not available/);
+  assert.doesNotMatch(html, /data-action="download"/);
+});
+
+/* ---- G7 fix-up (red): rows, chips, chooser and placeholders ---- */
+
+test("G7-3/G7-4: a file row reads as its filename with a kind label, an evidence phrase and a local time", () => {
+  const row = { kind: "file", id: "file|a|0|4", field: "", title: "notes.csv", time: "2026-09-22T02:07:00Z",
+    chat: { title: "poller timeout", node: "c" }, excerpt: { before: "", match: "", after: "" },
+    file: { asset_id: "as1", availability: "present" } };
+  const html = find.findRowHTML(row, { index: 0 });
+  assert.match(html, /<span class="findex">notes\.csv<\/span>/);
+  assert.match(html, /findkind">File</);
+  assert.doesNotMatch(html, /Match|Bubble source|Chat title/);
+  assert.match(html, /datetime="2026-09-22T02:07:00Z"/);
+  assert.doesNotMatch(html, />2026-09-22T02:07:00Z</, "the visible time is local, not raw ISO");
+  assert.match(html, /findchat">poller timeout</);
+});
+
+test("G7-3/G7-4: a file matched in its source bubble names its filename and says in its message", () => {
+  const row = { kind: "file", id: "file|a|0|4", field: "source", title: "notes.csv", time: "2026-09-22T02:07:00Z",
+    chat: { title: "poller timeout" }, excerpt: { before: "Ben: ", match: "retry", after: " lane" } };
+  const html = find.findRowHTML(row, { index: 0 });
+  assert.match(html, /<span class="findex">notes\.csv<\/span>/);
+  assert.match(html, /in its message/);
+  assert.match(html, /findsnippet">Ben: <mark>retry<\/mark> lane</);
+});
+
+test("G7-3/G7-4: a note hit reads as the note title, with its section and the matching text", () => {
+  const row = { kind: "note", id: "note|n|s1", field: "text", title: "Outline 00", section: "Section 1",
+    time: "2026-09-05T09:00:00Z", chat: {}, excerpt: { before: "", match: "retry", after: " plan" } };
+  const html = find.findRowHTML(row, { index: 0 });
+  assert.match(html, /<span class="findex">Outline 00<\/span>/);
+  assert.match(html, /in note/);
+  assert.match(html, /findsection">Section 1</);
+  assert.match(html, /findsnippet"><mark>retry<\/mark> plan/);
+});
+
+test("G7-3: a bare browse row shows its text, not an empty line", () => {
+  const row = { kind: "message", id: "message|a|0|1", field: "", time: "2026-09-22T02:07:00Z",
+    chat: { title: "poller timeout" }, excerpt: { before: "Agent: Frame render", match: "", after: "" } };
+  const html = find.findRowHTML(row, { index: 0 });
+  assert.match(html, /<span class="findex">Agent: Frame render<\/span>/);
+  assert.doesNotMatch(html, /in message/, "a browse has no evidence to name");
+});
+
+test("G7-5: a chat row's time is formatted locally and the ISO stamp is kept as the tooltip", () => {
+  const row = { kind: "chat", id: "chat|a", field: "title", title: "upload retry", time: "2026-09-22T02:07:00Z",
+    chat: { title: "upload retry" }, excerpt: { before: "upload ", match: "retry", after: "" } };
+  const html = find.findRowHTML(row, { index: 0 });
+  assert.match(html, /title="2026-09-22T02:07:00Z"/);
+  assert.match(html, /<time class="findwhen" datetime="2026-09-22T02:07:00Z"[^>]*>[^<]*2026/);
+});
+
+test("G7-4: the kind icon comes from the U-4 set, one per kind", () => {
+  for (const kind of ["chat", "message", "note", "bookmark", "file"]) {
+    const html = find.findRowHTML({ kind, id: "x", field: "", excerpt: {}, chat: {} }, { index: 0 });
+    assert.match(html, /<svg class="findcat"/, kind);
+  }
+});
+
+test("G9 preview disclosure (G7-9): a wide row carries a preview control, a compact row does not", () => {
+  const row = { kind: "message", id: "message|a|0|1", field: "text", excerpt: { before: "a", match: "b", after: "c" }, chat: {} };
+  assert.match(find.findRowHTML(row, { index: 2 }), /data-preview="2"/);
+  assert.doesNotMatch(find.findRowHTML(row, { index: 2, compact: true }), /data-preview/);
+});
+
+test("G7-7: a chooser with no values shows nothing, not a placeholder", () => {
+  assert.equal(find.findChooserHTML({ key: "files", at: 6, index: 0, values: [] }, { esc }), "");
+});
+
+test("G7-7: a chooser that is open says nothing about zero results", () => {
+  const answer = find.normalizeFindAnswer({ status: "ok", rows: [], sections: [] });
+  assert.doesNotMatch(find.findSectionsHTML(answer, { chooserOpen: true }), /No matches/);
+  assert.match(find.findSectionsHTML(answer, {}), /No matches/);
+});
+
+test("G7-2: each chip carries its index for a click (restore) and its remove control", () => {
+  const html = find.findTokensHTML([{ key: "files", value: "README.md", status: "ok", start: 0, end: 15 },
+    { key: "in", value: "here", status: "ok", start: 16, end: 23 }], { zone: "UTC" });
+  assert.match(html, /data-chip="0"/);
+  assert.match(html, /data-chip="1"/);
+  assert.match(html, /data-remove="1"/);
+});
+
+test("G7-10: a chat preview shows its created time and its last activity", () => {
+  const html = find.findPreviewHTML({ kind: "chat", id: "chat|a", field: "title", title: "upload retry",
+    time: "2026-09-22T02:07:00Z", activity: "2026-11-25T01:01:00Z", chat: { title: "upload retry" } }, {});
+  assert.match(html, /Created /);
+  assert.match(html, /Last activity /);
+  assert.doesNotMatch(html, /2026-11-25T01:01:00Z/, "the activity is shown local, not raw");
+});
+
+test("G7-8: the type: chooser offers all ten choices, and its box is not clipped to seven rows", () => {
+  const values = fq.chooserOptions("type", {});
+  assert.equal(values.length, 10);
+  assert.deepEqual(values.map((v) => v.value).slice(-2), ["md", "csv"]);
+  const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../css/layout.css"), "utf8");
+  const rule = css.match(/\.findchooser \{[^}]*\}/);
+  assert.ok(rule, "the chooser rule exists");
+  assert.match(rule[0], /max-height: 50dvh/, "nine 36px rows fit: the chooser may take half the viewport");
+});
+
+/* G7 fix-up coverage fill (after the green): the factory's chip and preview paths. */
+
+test("G7-2: a paste finishes every token it holds, the last one too", async () => {
+  const h = findFlow();
+  h.roots.searchinput.value = "files:README.md";
+  h.roots.searchinput.dispatch("input", { target: h.roots.searchinput, inputType: "insertFromPaste" });
+  assert.equal(h.roots.searchinput.value, "");
+  assert.match(h.roots.searchtokens.innerHTML, /data-chip="0"/);
+  assert.match(h.roots.searchtokens.innerHTML, /files:/);
+});
+
+test("G7-2: typing a finished token and a space makes a chip; Backspace in the empty field brings it back", async () => {
+  const h = findFlow();
+  await typeQuery(h, "in:here ");
+  assert.equal(h.roots.searchinput.value, "", "the finished token left the field");
+  key(h, "Backspace");
+  assert.equal(h.roots.searchinput.value, "in:here", "its raw text is back for editing");
+  assert.equal(h.roots.searchtokens.innerHTML, "", "and it is no longer a chip");
+});
+
+test("G7-2: a click on a chip restores its raw text before what the field holds; × removes it; an unknown chip is ignored", async () => {
+  const inTok = { key: "in", value: "here", start: 0, end: 7, status: "ok" };
+  const h = findFlow({ answers: [findAnswerFixture({ tokens: [inTok] }), findAnswerFixture({ tokens: [inTok] })] });
+  await typeQuery(h, "in:here ");
+  await typeQuery(h, "retry");
+  assert.match(h.roots.searchtokens.innerHTML, /data-chip="0"/);
+  h.roots.searchtokens.dispatch("click", { target: { closest: sel => sel === "[data-chip]" ? { dataset: { chip: "0" } } : null } });
+  assert.equal(h.roots.searchinput.value, "in:here retry");
+  await typeQuery(h, "retry ");
+  h.roots.searchtokens.dispatch("click", { target: { closest: sel => sel === "[data-remove]" ? { dataset: { remove: "9" } } : null } });
+  assert.equal(h.roots.searchinput.value, "retry ", "an unknown chip index changes nothing");
+});
+
+test("G7-9: the preview control opens its row's preview on a wide layout", async () => {
+  const h = findFlow({ wide: true, answers: [findAnswerFixture()] });
+  await typeQuery(h, "poller");
+  h.roots.searchfeed.dispatch("click", { target: { closest: sel => sel === "[data-preview]" ? { dataset: { preview: "1" } } : null } });
+  assert.equal(h.roots.searchpanel.dataset.zone, "preview");
+  assert.match(h.roots.searchpreview.innerHTML, /findpreviewturn|findprimary/);
+});
+
+test("G7-2/G7-4 coverage: a row with no kind or an unknown one still renders; a chip index out of range is ignored", async () => {
+  assert.match(find.findRowHTML({}, { index: 0 }), /data-row="0"/);
+  assert.match(find.findRowHTML({ kind: "zzz", id: "x" }, { index: 1 }), /data-kind="zzz"/);
+  const h = findFlow();
+  await typeQuery(h, "retry ");
+  h.roots.searchtokens.dispatch("click", { target: { closest: sel => sel === "[data-chip]" ? { dataset: { chip: "9" } } : null } });
+  assert.equal(h.roots.searchinput.value, "retry ", "an unknown chip index restores nothing");
+});
+
+/* ---------- G8: polish (G7-16) and the message preview window ---------- */
+
+/* previewWindow is GET /api/preview's body for the fixture's message (uid aaaa…):
+   five turns, the anchor in the middle; the window shows the anchor and one turn
+   either side. */
+function previewWindow(extra = {}){
+  return {
+    uid: "aaaaaaaaaaaaaaaa", node: "poller-timeout", title: "poller timeout", anchor: 2,
+    turns: [
+      { role: "user", text: "Ben: an earlier line", time: "2026-11-01T07:58:00Z", segment: 0, record: 0 },
+      { role: "user", text: "Ben: the question", time: "2026-11-01T07:59:00Z", segment: 0, record: 1 },
+      { role: "assistant", text: "Ada: retry the poller now", time: "2026-11-01T08:00:00Z", segment: 0, record: 2 },
+      { role: "user", text: "Ben: thanks, the next line", time: "2026-11-01T08:01:00Z", segment: 0, record: 3 },
+      { role: "user", text: "Ben: a much later line", time: "2026-11-01T08:09:00Z", segment: 0, record: 9 },
+    ],
+    ...extra,
+  };
+}
+
+test("G7-16(c): an evidence phrase that repeats the kind is dropped; the phrases that inform stay", () => {
+  const row = (kind, field) => find.findRowHTML({ kind, id: "x", field, excerpt: { match: "m" }, chat: {} }, { index: 0 });
+  assert.doesNotMatch(row("message", "text"), /in message/, "Message in message repeats the kind");
+  assert.doesNotMatch(row("bookmark", "text"), /in bookmark/, "Bookmark in bookmark repeats the kind");
+  assert.doesNotMatch(row("chat", "title"), /in title/, "the chat title is the primary line itself");
+  assert.match(row("note", "text"), /in note section/);
+  assert.match(row("note", "title"), /in title/);
+  assert.match(row("file", "filename"), /in file name/);
+  assert.match(row("file", "source"), /in its message/);
+});
+
+test("G7-16(a,b,d): result rows are upright, the meta line stays on one line, the row's bottom padding is tight", () => {
+  const css = readFileSync(join(__dirname, "../css/layout.css"), "utf8");
+  const rule = (sel) => {
+    const m = css.match(new RegExp("(^|\\n)" + sel.replace(/[.[\]()]/g, "\\$&") + " \\{([^}]*)\\}", "m"));
+    return m ? m[2] : "";
+  };
+  assert.doesNotMatch(rule(".findsection"), /italic/, "no group in a result list is italic");
+  assert.match(rule(".findmeta"), /white-space: nowrap/, "the owning chat and the local time share one line");
+  assert.match(rule(".findmeta .findchat"), /display: inline/, "the owning chat is inline, so the time follows on the same line");
+  assert.match(rule(".findrow"), /padding: 8px 16px 6px 19px/, "no empty band under the last line");
+});
+
+test("G7-16(e): a thumbnail that fails to load becomes the file icon", () => {
+  const fb = find.thumbFallbackHTML();
+  assert.match(fb, /class="findthumb findthumbfallback"/);
+  assert.match(fb, /data-icon="file"/);
+  const h = createFeature({});
+  h.feature.bind();
+  let replaced = null;
+  const img = { tagName: "IMG", classList: { contains: c => c === "findthumb" }, set outerHTML(v){ replaced = v; } };
+  h.roots.searchfeed.dispatch("error", { target: img });
+  assert.equal(replaced, fb, "the failed image is replaced by the fallback");
+  const other = { tagName: "IMG", classList: { contains: () => false }, set outerHTML(v){ replaced = "other " + v; } };
+  h.roots.searchfeed.dispatch("error", { target: other });
+  assert.equal(replaced, fb, "an image that is not a thumbnail is left alone");
+});
+
+test("G8(f): a message preview shows its turn in full and the turns either side dimmed, nothing further", () => {
+  const row = findAnswerFixture().sections[0].rows[0];
+  const win = previewWindow();
+  const html = find.findPreviewHTML(row, { esc, win });
+  assert.match(html, /<p class="findpreviewturn anchor" data-role="assistant">Ada: retry the <mark>poller<\/mark> now<\/p>/);
+  assert.match(html, /<p class="findpreviewturn dim" data-role="user">Ben: the question<\/p>/);
+  assert.match(html, /<p class="findpreviewturn dim" data-role="user">Ben: thanks, the next line<\/p>/);
+  assert.doesNotMatch(html, /earlier line|a much later line/, "turns beyond one either side are not shown");
+  assert.match(html, /data-action="jump"/, "Open stays the primary action");
+});
+
+test("G8(f): a window that failed says so truthfully and offers no Open", () => {
+  const row = findAnswerFixture().sections[0].rows[0];
+  const gone = find.findPreviewHTML(row, { esc, win: { error: "This chat was deleted." } });
+  assert.match(gone, /This chat was deleted\./);
+  assert.doesNotMatch(gone, /data-action="jump"/);
+  assert.match(find.findPreviewHTML(row, { esc, win: { turns: [], anchor: 0 } }), /<mark>poller<\/mark>/,
+    "an empty window falls back to the excerpt");
+});
+
+test("G8(f): previewing a message fetches its window with GET only, and no prompt is sent", async () => {
+  const h = findFlow();
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  key(h, "ArrowRight");
+  await settle();
+  const pv = h.calls.find(c => c.url.startsWith("/api/preview"));
+  assert.ok(pv, "a preview request was made");
+  assert.match(pv.url, /^\/api\/preview\?uid=aaaaaaaaaaaaaaaa&seg=0&rec=2&at=2026-11-01T08%3A00%3A00Z&live=1$/, "Find asks with the live=1 opt-in (U-6)");
+  assert.match(h.roots.searchpreview.innerHTML, /findpreviewturn anchor/);
+  assert.ok(h.calls.every(c => !c.opts.method || c.opts.method === "GET"), "every call is a GET");
+  assert.ok(h.calls.every(c => !/\/send/.test(c.url)), "no prompt is sent");
+});
+
+test("G8(f,E66): a window that arrives after the selection moved never replaces the newer one", async () => {
+  const pending = [];
+  /* three rows and no further pages, so the list stays put while the rows move */
+  const answer = findAnswerFixture();
+  answer.sections[0].more = 0;
+  answer.sections[0].next = "";
+  const h = findFlow({ answers: [answer], previewFn: (url) => new Promise(res => pending.push({ url, res })) });
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  key(h, "ArrowRight");
+  await settle();
+  assert.equal(pending.length, 1, "the message asked for its window");
+  key(h, "ArrowLeft");
+  key(h, "ArrowDown");
+  key(h, "ArrowDown");
+  key(h, "ArrowRight");
+  await settle();
+  assert.equal(pending.length, 2, "the bookmark asked for its own window");
+  pending[1].res({ ok: true, status: 200, json: async () => previewWindow({ turns: [
+    { role: "user", text: "Ben: the bookmarked line", time: "2026-10-30T09:00:00Z", segment: 0, record: 3 }], anchor: 0 }) });
+  await settle();
+  assert.match(h.roots.searchpreview.innerHTML, /the bookmarked line/);
+  pending[0].res({ ok: true, status: 200, json: async () => previewWindow() });
+  await settle();
+  assert.match(h.roots.searchpreview.innerHTML, /the bookmarked line/, "the late message window is ignored");
+  assert.doesNotMatch(h.roots.searchpreview.innerHTML, /retry the/);
+});
+
+test("G8(2): a deleted chat's window says it was deleted, with no content and no Open", async () => {
+  const h = findFlow({ previewFn: () => ({ ok: false, status: 410, json: async () => ({}) }) });
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  key(h, "ArrowRight");
+  await settle();
+  assert.match(h.roots.searchpreview.innerHTML, /This chat was deleted\./);
+  assert.doesNotMatch(h.roots.searchpreview.innerHTML, /data-action="jump"/);
+});
+
+/* ---------- G8: branch coverage of the preview window and its loader ---------- */
+
+test("G8 coverage: a window's turn without text or role, an absent or empty match, a match that changes length when lowered", () => {
+  const row = { kind: "message", id: "message|x", field: "text", chat: {}, excerpt: { match: "poller" } };
+  const dimBare = find.findPreviewHTML(row, { esc, win: { turns: [{}, { role: "assistant", text: "Ada: poller here" }], anchor: 1 } });
+  assert.match(dimBare, /<p class="findpreviewturn dim" data-role=""><\/p>/, "a turn with no text or role renders empty");
+  assert.match(dimBare, /<p class="findpreviewturn anchor" data-role="assistant">Ada: <mark>poller<\/mark> here<\/p>/);
+  const noHit = find.findPreviewHTML(row, { esc, win: { turns: [{ role: "user", text: "no hit" }], anchor: 0 } });
+  assert.match(noHit, /<p class="findpreviewturn anchor" data-role="user">no hit<\/p>/, "a match absent from the anchor is not marked");
+  const noMatch = find.findPreviewHTML({ kind: "message", id: "m", chat: {} }, { esc, win: { turns: [{ role: "user", text: "poller" }], anchor: 0 } });
+  assert.doesNotMatch(noMatch, /<mark>/, "no match names nothing to mark");
+  const grows = find.findPreviewHTML(row, { esc, win: { turns: [{ role: "user", text: "İ poller" }] } });
+  assert.match(grows, /İ poller<\/p>/, "lowering changes the length, so the text is left unmarked");
+  assert.doesNotMatch(grows, /<mark>/);
+});
+
+test("G8 coverage: a failing feed listener ignores an event with no target and any element that is not a thumbnail", () => {
+  const h = createFeature({});
+  h.feature.bind();
+  let touched = false;
+  const notImg = { tagName: "DIV", classList: { contains: () => false }, set outerHTML(v){ touched = true; } };
+  assert.doesNotThrow(() => h.roots.searchfeed.dispatch("error", {}));
+  h.roots.searchfeed.dispatch("error", { target: notImg });
+  assert.equal(touched, false, "a non-image is never replaced");
+});
+
+test("G8 coverage: a window that fails with a server error, or never arrives, says it could not be loaded", async () => {
+  const h = findFlow({ previewFn: () => ({ ok: false, status: 500, json: async () => ({}) }) });
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  key(h, "ArrowRight");
+  await settle();
+  assert.match(h.roots.searchpreview.innerHTML, /This chat could not be loaded\./);
+  assert.doesNotMatch(h.roots.searchpreview.innerHTML, /data-action="jump"/);
+
+  const rejected = findFlow({ previewFn: () => Promise.reject(new Error("offline")) });
+  await typeQuery(rejected, "poller");
+  key(rejected, "ArrowDown");
+  key(rejected, "ArrowRight");
+  await settle();
+  assert.match(rejected.roots.searchpreview.innerHTML, /This chat could not be loaded\./);
+});
+
+test("G8 coverage: a message without an address or time asks with zeros and no time; a message or bookmark without a uid asks nothing", async () => {
+  const answer = findAnswerFixture();
+  answer.sections[0].more = 0;
+  answer.sections[0].next = "";
+  answer.sections[0].rows[0] = { kind: "message", id: "message|z", field: "text", excerpt: { match: "poller" },
+    chat: { kind: "live", node: "poller-timeout", uid: "aaaaaaaaaaaaaaaa", title: "poller timeout" } };
+  answer.sections[1].rows[0] = { ...answer.sections[1].rows[0], address: { segment: 0, record: 3 } };
+  const h = findFlow({ answers: [answer] });
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  key(h, "ArrowRight");
+  await settle();
+  assert.ok(h.calls.some(c => c.url === "/api/preview?uid=aaaaaaaaaaaaaaaa&seg=0&rec=0&at=&live=1"), "zeros and an empty time");
+  key(h, "ArrowLeft");
+  key(h, "ArrowDown");
+  key(h, "ArrowDown");
+  key(h, "ArrowRight");
+  await settle();
+  assert.equal(h.calls.filter(c => c.url.startsWith("/api/preview")).length, 1,
+    "a bookmark without a source uid asks nothing");
+});
+
+test("G8 coverage: a request in flight is aborted when the feature is destroyed", async () => {
+  const h = findFlow({ previewFn: () => new Promise(() => {}) });
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  key(h, "ArrowRight");
+  await settle();
+  const pv = h.calls.find(c => c.url.startsWith("/api/preview"));
+  assert.equal(pv.opts.signal.aborted, false);
+  h.feature.destroy();
+  assert.equal(pv.opts.signal.aborted, true, "leaving Find abandons the window request");
+});
+
+/* ---------- G8c: U-6 the Find opt-in, U-7 the visit, the open routes, no prompt ---------- */
+
+const ORIGIN_A = { uid: "aaaaaaaaaaaaaaaa", node: "poller-timeout" };
+const ORIGIN_B = { uid: "bbbbbbbbbbbbbbbb", node: "harbor-sync" };
+
+/* routeFlow answers one row (a route) and the flow around it. */
+function routeFlow(row, overrides = {}){
+  return findFlow({
+    answers: [findAnswerFixture({ sections: [{ name: "this_chat", total: 1, more: 0, next: "", rows: [row] }] })],
+    ...overrides,
+  });
+}
+
+test("U-6: Find's preview asks with live=1, so a deleted chat is refused there", async () => {
+  const h = findFlow({ wide: true });
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  key(h, "ArrowRight");
+  const pv = h.calls.find(c => c.url.startsWith("/api/preview"));
+  assert.ok(pv, "the preview window is requested");
+  assert.match(pv.url, /[?&]live=1(&|$)/, "the opt-in rides on Find's preview request");
+});
+
+test("U-6: a deleted chat's 410 says so in the preview, and Find stays open", async () => {
+  const h = findFlow({ wide: true, previewFn: async () => ({ ok: false, status: 410, json: async () => ({}) }) });
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  key(h, "ArrowRight");
+  await settle();
+  assert.match(h.roots.searchpreview.innerHTML, /This chat was deleted\./);
+  assert.equal(h.roots.searchoverlay.hidden, false);
+});
+
+test("U-7: reopening Find after a jump restores its query and selected row, and the frozen origin of the visit", async () => {
+  let current = ORIGIN_A;
+  const h = findFlow({ origin: () => current });
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  key(h, "ArrowDown");
+  key(h, "Enter");
+  assert.equal(h.roots.searchoverlay.hidden, true);
+  current = ORIGIN_B;
+  h.feature.open();
+  assert.equal(h.roots.searchoverlay.hidden, false);
+  assert.equal(h.roots.searchinput.value, "poller");
+  await settle();
+  assert.match(h.requests[h.requests.length - 1], /origin=aaaaaaaaaaaaaaaa/, "the visit's origin, not the chat the jump opened");
+  assert.match(h.roots.searchfeed.innerHTML, /data-row="1"[^>]*aria-selected="true"/);
+});
+
+test("U-7: Esc ends the visit; the next open starts clean and asks with the new origin", async () => {
+  let current = ORIGIN_A;
+  const h = findFlow({ origin: () => current });
+  await typeQuery(h, "poller");
+  key(h, "Escape");
+  assert.equal(h.roots.searchoverlay.hidden, true);
+  current = ORIGIN_B;
+  h.feature.open();
+  assert.equal(h.roots.searchinput.value, "", "a new visit has an empty field");
+  assert.equal(h.requests.length, 1, "nothing is asked for an empty field");
+  await typeQuery(h, "poller");
+  assert.match(h.requests[h.requests.length - 1], /origin=bbbbbbbbbbbbbbbb/);
+});
+
+test("U-7: a removed origin chat: ‹ Search still reopens Find with its query, and no error", async () => {
+  let current = ORIGIN_A;
+  const h = findFlow({ origin: () => current });
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  key(h, "Enter");
+  current = null;
+  const asked = h.requests.length;
+  assert.doesNotThrow(() => h.feature.open());
+  assert.equal(h.roots.searchinput.value, "poller");
+  await settle();
+  assert.equal(h.requests.length, asked + 1, "the query is asked again, with the visit's origin");
+  assert.match(h.requests[h.requests.length - 1], /origin=aaaaaaaaaaaaaaaa/);
+});
+
+test("U-7: reopening restores the list's scroll position", async () => {
+  const h = findFlow();
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  h.roots.searchfeed.scrollTop = 120;
+  key(h, "Enter");
+  /* a hidden list loses its scroll position: the reopen must set it again */
+  h.roots.searchfeed.scrollTop = 0;
+  h.feature.open();
+  await settle();
+  assert.equal(h.roots.searchfeed.scrollTop, 120);
+});
+
+test("U-7: a window that arrives after Find was left never repaints the preview", async () => {
+  let release;
+  const h = findFlow({ wide: true, previewFn: () => new Promise(r => { release = r; }) });
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  key(h, "ArrowRight");
+  key(h, "Escape");
+  const left = h.roots.searchpreview.innerHTML;
+  release({ ok: true, status: 200, json: async () => previewWindow() });
+  await settle();
+  assert.equal(h.roots.searchpreview.innerHTML, left, "the answer of a left visit is dropped");
+});
+
+test("U-7: Find never writes history; preview, open and download send no prompt (every request is a GET)", async () => {
+  assert.doesNotMatch(searchSrc, /history\.(push|replace)State/, "no history entries");
+  const h = findFlow({ wide: true });
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  key(h, "ArrowRight");
+  key(h, "Enter");
+  const h2 = findFlow({ wide: true });
+  await typeQuery(h2, "poller");
+  key(h2, "ArrowDown");
+  key(h2, "ArrowDown");
+  key(h2, "ArrowRight");
+  key(h2, "Enter");
+  for (const c of [...h.calls, ...h2.calls]) {
+    assert.ok(!c.opts.method || c.opts.method === "GET", `${c.url} is not a GET`);
+    assert.doesNotMatch(c.url, /\/(send|prompt|fork)/);
+  }
+});
+
+/* The open routes (contract item 1): what Enter opens for each row kind. */
+test("route: a chat title opens its chat", async () => {
+  const h = routeFlow({ kind: "chat", id: "chat|poller", field: "title", time: "", excerpt: { before: "", match: "poller", after: "" },
+    chat: { kind: "live", node: "poller-timeout", uid: "aaaaaaaaaaaaaaaa", title: "poller timeout", archived: false }, address: {} });
+  await typeQuery(h, "poller"); key(h, "ArrowDown"); key(h, "Enter");
+  assert.equal(h.jumps[0].kind, "chat");
+  assert.equal(h.jumps[0].node, "poller-timeout");
+});
+
+test("route: a message opens its bubble at its turn", async () => {
+  const h = findFlow();
+  await typeQuery(h, "poller"); key(h, "ArrowDown"); key(h, "Enter");
+  assert.equal(h.jumps[0].kind, "message");
+  assert.equal(h.jumps[0].segment, 0);
+  assert.equal(h.jumps[0].record, 2);
+});
+
+test("route: a note hit opens its matching section", async () => {
+  const h = routeFlow({ kind: "note", id: "note|n-1|s-2", field: "text", time: "2026-11-02T10:00:00Z",
+    excerpt: { before: "Chen: ", match: "poller", after: "" }, chat: {}, address: { note_id: "n-1", section_id: "s-2" } });
+  await typeQuery(h, "poller"); key(h, "ArrowDown"); key(h, "Enter");
+  assert.equal(h.jumps[0].kind, "note");
+  assert.equal(h.jumps[0].noteId, "n-1");
+  assert.equal(h.jumps[0].sectionId, "s-2");
+});
+
+test("route: a note matched by its title opens the note with no section", async () => {
+  const h = routeFlow({ kind: "note", id: "note|n-2", field: "title", time: "", excerpt: { before: "", match: "poller", after: "" },
+    chat: {}, address: { note_id: "n-2" } });
+  await typeQuery(h, "poller"); key(h, "ArrowDown"); key(h, "Enter");
+  assert.equal(h.jumps[0].noteId, "n-2");
+  assert.equal(h.jumps[0].sectionId, "");
+});
+
+test("route: a bookmark with its source opens the source's turn", async () => {
+  const h = routeFlow({ kind: "bookmark", id: "bookmark|x", field: "text", time: "", excerpt: { before: "", match: "poller", after: "" },
+    chat: { kind: "archived", title: "harbor sync", archived: true }, address: { segment: 0, record: 3, source_uid: "bbbbbbbbbbbbbbbb" }, bookmarked: true });
+  await typeQuery(h, "poller"); key(h, "ArrowDown"); key(h, "Enter");
+  assert.equal(h.jumps[0].kind, "bookmark");
+  assert.equal(h.jumps[0].sourceUid, "bbbbbbbbbbbbbbbb");
+});
+
+test("route: a bookmark whose source is gone still opens, with no source to name", async () => {
+  const h = routeFlow({ kind: "bookmark", id: "bookmark|y", field: "text", time: "", excerpt: { before: "", match: "poller", after: "" },
+    chat: {}, address: { segment: 0, record: 3 }, bookmarked: true });
+  await typeQuery(h, "poller"); key(h, "ArrowDown"); key(h, "Enter");
+  assert.equal(h.jumps[0].kind, "bookmark");
+  assert.equal(h.jumps[0].sourceUid, undefined);
+  assert.equal(h.jumps[0].node, "");
+});
+
+test("route: a file row's Enter jumps to the turn the file appeared in, and downloads nothing", async () => {
+  const h = findFlow();
+  await typeQuery(h, "poller"); key(h, "ArrowDown"); key(h, "ArrowDown"); key(h, "Enter");
+  assert.equal(h.jumps[0].kind, "file");
+  assert.equal(h.jumps[0].node, "poller-timeout");
+  assert.equal(h.jumps[0].record, 4);
+  assert.equal(h.downloads.length, 0);
+});
+
+test("route: a chat Activities archived opens normally, as a live chat", async () => {
+  const h = routeFlow({ kind: "message", id: "message|z", field: "text", time: "2026-11-03T10:00:00Z",
+    excerpt: { before: "", match: "poller", after: "" },
+    chat: { kind: "live", node: "archived-study", uid: "cccccccccccccccc", title: "archived study", archived: true },
+    address: { segment: 0, record: 1 }, bookmarked: false });
+  await typeQuery(h, "poller"); key(h, "ArrowDown"); key(h, "Enter");
+  assert.equal(h.jumps[0].node, "archived-study");
+  assert.equal(h.roots.searchoverlay.hidden, true);
+});
+
+test("item 5: a jump whose target is gone keeps Find open with its visit, as left", async () => {
+  const asked = [];
+  const h = findFlow({ onJump: t => { asked.push(t); return false; } });
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  key(h, "Enter");
+  assert.equal(asked.length, 1, "the jump was asked");
+  assert.equal(h.roots.searchoverlay.hidden, false, "Find stays open when its target is gone");
+  assert.equal(h.roots.searchinput.value, "poller");
+});
+
+test("previewURL: the live=1 opt-in is added only when asked; an empty address asks with zeros", () => {
+  assert.equal(previewURL("aaaa", { segment: 1, record: 2, time: "t" }, false), "/api/preview?uid=aaaa&seg=1&rec=2&at=t");
+  assert.equal(previewURL("aaaa", { segment: 1, record: 2, time: "t" }, true), "/api/preview?uid=aaaa&seg=1&rec=2&at=t&live=1");
+  assert.equal(previewURL("aaaa", {}, false), "/api/preview?uid=aaaa&seg=0&rec=0&at=");
+});
+
+test("U-7: a visit left from the field comes back in the field, with its text", async () => {
+  const h = createFeature({ nodeById: () => null });
+  h.feature.bind();
+  h.feature.open();
+  h.roots.searchinput.value = "ab";
+  const hit = makeHit({ kind: "archived", id: "", uid: "u9", segment: "3", record: "4", turn: "TA" });
+  h.roots.searchfeed.appendChild(hit);
+  h.roots.searchfeed.dispatch("click", { target: hit });
+  assert.equal(h.feature.isOpen(), false, "the preview takes the overlay's place: a leave, not a dismissal");
+  h.feature.open();
+  assert.equal(h.roots.searchinput.value, "ab");
+  assert.equal(h.roots.searchpanel.dataset.zone, "field");
+});
+
+test("U-7: a chat chosen other than by a jump ends the visit: the field is empty and the next open is clean", async () => {
+  const h = findFlow();
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  key(h, "Enter");
+  const asked = h.requests.length;
+  h.feature.dropVisit();
+  h.feature.open();
+  assert.equal(h.roots.searchinput.value, "");
+  assert.equal(h.requests.length, asked, "nothing is asked again");
+});
+
+/* ---------- G9 step 0: the wide preview's layout and its removed targets ---------- */
+
+const longText = "Ben: " + "lorem ipsum dolor ".repeat(20);
+
+function longWindow(){
+  const w = previewWindow();
+  w.turns[1] = { ...w.turns[1], text: longText };
+  return w;
+}
+
+function previewFlow(overrides = {}){
+  return findFlow({ previewFn: () => ({ ok: true, status: 200, json: async () => longWindow() }), ...overrides });
+}
+
+test("G9 preview: a long neighbour turn is clamped to a few lines and expands in place", async () => {
+  const h = previewFlow();
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  key(h, "ArrowRight");
+  await settle();
+  const html = h.roots.searchpreview.innerHTML;
+  assert.match(html, /class="findpreviewturn dim clamp"/, "the long neighbour is clamped");
+  assert.match(html, /class="findturnmore" type="button" data-expand="1" aria-expanded="false">Show more</, "and offers Show more");
+  assert.match(html, /class="findpreviewturn anchor"/, "the matched turn is never clamped");
+  assert.doesNotMatch(html, /data-expand="2"/, "a short neighbour gets no control");
+  h.roots.searchpreview.dispatch("click", { target: { closest: sel => sel === "[data-expand]" ? { dataset: { expand: "1" } } : null } });
+  const open = h.roots.searchpreview.innerHTML;
+  assert.doesNotMatch(open, /class="findpreviewturn dim clamp"/, "the expanded turn is no longer clamped");
+  assert.match(open, /aria-expanded="true">Show less</);
+  assert.equal(h.roots.searchoverlay.hidden, false, "expanding keeps Find open");
+});
+
+test("G9 preview: the matched turn is brought into view inside the pane, and a reader's own scroll is kept", async () => {
+  const h = previewFlow();
+  const pv = h.roots.searchpreview;
+  pv.clientHeight = 400;
+  pv.querySelector = sel => sel === ".findpreviewturn.anchor" ? { offsetTop: 900, offsetHeight: 60 } : null;
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  key(h, "ArrowRight");
+  await settle();
+  assert.equal(pv.scrollTop, 730, "the anchor's middle lands in the middle of the pane");
+  pv.scrollTop = 120;
+  key(h, "Shift");
+  assert.equal(pv.scrollTop, 120, "a re-render of the same window keeps the reader's scroll");
+});
+
+test("G9 preview: moving to another row starts the pane at its top", async () => {
+  const h = previewFlow();
+  const pv = h.roots.searchpreview;
+  pv.clientHeight = 400;
+  pv.querySelector = sel => sel === ".findpreviewturn.anchor" ? { offsetTop: 900, offsetHeight: 60 } : null;
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  key(h, "ArrowRight");
+  await settle();
+  assert.equal(pv.scrollTop, 730);
+  key(h, "ArrowDown");
+  assert.equal(pv.scrollTop, 0, "a new row's pane starts at its top before its own window arrives");
+});
+
+test("G9 layout: the wide preview has a fixed panel height and a bounded list row (the list never moves)", () => {
+  const css = readFileSync(join(__dirname, "../css/layout.css"), "utf8");
+  assert.match(css, /#searchpanel\[data-zone="preview"\] \{ height: min\(80dvh, 760px\);[^}]*grid-template-rows: auto auto minmax\(0, 1fr\);/);
+  assert.match(css, /#searchpanel\[data-zone="preview"\] #searchpreview \{ min-height: 0; \}/);
+  assert.match(css, /#searchpreview \{[^}]*position: relative;/, "the anchor's offsets are measured from the pane");
+});
+
+test("G9 removed target: a note removed after the answer says so in its preview; Find stays open and usable", async () => {
+  const noteRow = { kind: "note", id: "note|n1|sec-1", field: "text", time: "2026-11-01T08:00:00Z",
+    excerpt: { before: "", match: "retry plan", after: "" }, chat: {}, address: { note_id: "note-a", section_id: "sec-1" }, bookmarked: false };
+  const answers = [findAnswerFixture({ sections: [{ name: "other_chats", total: 1, more: 0, next: "", rows: [noteRow] }], rows: [] })];
+  const checked = [];
+  const h = findFlow({ answers, wide: true, checkTarget: t => { checked.push(t.kind); return Promise.resolve("This note was removed."); } });
+  await typeQuery(h, "retry plan");
+  key(h, "ArrowDown");
+  key(h, "ArrowRight");
+  await settle();
+  assert.match(h.roots.searchpreview.innerHTML, /This note was removed\./);
+  assert.doesNotMatch(h.roots.searchpreview.innerHTML, /data-action="jump"/, "nothing to open");
+  assert.equal(h.roots.searchoverlay.hidden, false);
+  key(h, "Enter");
+  await settle();
+  assert.deepEqual(checked, ["note", "note"], "the preview and the jump each ask the shell");
+  assert.equal(h.jumps.length, 0, "the gone note is not handed to the shell");
+  assert.deepEqual(h.effects.toasts, ["This note was removed."]);
+  assert.equal(h.roots.searchoverlay.hidden, false, "Find reopens with its visit");
+  assert.equal(h.roots.searchinput.value, "retry plan", "the query is kept");
+});
+
+test("G9 removed target: a removed bookmark is refused at jump time and the list keeps its row", async () => {
+  const bookmarkRow = { kind: "bookmark", id: "bookmark|b1", field: "text", time: "2026-11-01T08:00:00Z",
+    excerpt: { before: "", match: "retry plan", after: "" }, chat: { kind: "live", node: "poller-timeout", uid: "aaaaaaaaaaaaaaaa", title: "poller timeout", archived: false },
+    address: { segment: 0, record: 2, source_uid: "aaaaaaaaaaaaaaaa" }, bookmarked: true };
+  const answers = [findAnswerFixture({ sections: [{ name: "this_chat", total: 1, more: 0, next: "", rows: [bookmarkRow] }], rows: [] })];
+  const h = findFlow({ answers, checkTarget: () => Promise.resolve("This bookmark was removed.") });
+  await typeQuery(h, "retry plan");
+  key(h, "ArrowDown");
+  key(h, "Enter");
+  await settle();
+  assert.equal(h.jumps.length, 0);
+  assert.deepEqual(h.effects.toasts, ["This bookmark was removed."]);
+  assert.equal(h.roots.searchoverlay.hidden, false);
+});
+
+test("G9 removed target: a present note or bookmark jumps once the shell has checked it", async () => {
+  const noteRow = { kind: "note", id: "note|n1|sec-1", field: "text", time: "2026-11-01T08:00:00Z",
+    excerpt: { before: "", match: "retry plan", after: "" }, chat: {}, address: { note_id: "note-a", section_id: "sec-1" }, bookmarked: false };
+  const answers = [findAnswerFixture({ sections: [{ name: "other_chats", total: 1, more: 0, next: "", rows: [noteRow] }], rows: [] })];
+  const h = findFlow({ answers, checkTarget: () => Promise.resolve("") });
+  await typeQuery(h, "retry plan");
+  key(h, "ArrowDown");
+  key(h, "Enter");
+  await settle();
+  assert.equal(h.jumps.length, 1, "the note is handed to the shell");
+  assert.equal(h.jumps[0].kind, "note");
+  assert.equal(h.roots.searchoverlay.hidden, true, "a jump closes Find");
+  assert.deepEqual(h.effects.toasts, []);
+});
+
+test("G9 removed target: without a shell check, a note jump is handed over at once (as before)", async () => {
+  const noteRow = { kind: "note", id: "note|n1|sec-1", field: "text", time: "2026-11-01T08:00:00Z",
+    excerpt: { before: "", match: "retry plan", after: "" }, chat: {}, address: { note_id: "note-a", section_id: "sec-1" }, bookmarked: false };
+  const answers = [findAnswerFixture({ sections: [{ name: "other_chats", total: 1, more: 0, next: "", rows: [noteRow] }], rows: [] })];
+  const h = findFlow({ answers });
+  await typeQuery(h, "retry plan");
+  key(h, "ArrowDown");
+  key(h, "Enter");
+  assert.equal(h.jumps.length, 1, "synchronous, no check");
+});
+
+test("G9 removed target: a removed bookmark's preview names the removal and asks for no window", async () => {
+  const bookmarkRow = { kind: "bookmark", id: "bookmark|b1", field: "text", time: "2026-11-01T08:00:00Z",
+    excerpt: { before: "", match: "retry plan", after: "" }, chat: { kind: "live", node: "poller-timeout", uid: "aaaaaaaaaaaaaaaa", title: "poller timeout", archived: false },
+    address: { segment: 0, record: 2, source_uid: "aaaaaaaaaaaaaaaa" }, bookmarked: true };
+  const answers = [findAnswerFixture({ sections: [{ name: "this_chat", total: 1, more: 0, next: "", rows: [bookmarkRow] }], rows: [] })];
+  const h = findFlow({ answers, wide: true, checkTarget: () => Promise.resolve("This bookmark was removed.") });
+  await typeQuery(h, "retry plan");
+  key(h, "ArrowDown");
+  key(h, "ArrowRight");
+  await settle();
+  assert.match(h.roots.searchpreview.innerHTML, /This bookmark was removed\./);
+  assert.equal(h.calls.filter(c => c.url.startsWith("/api/preview")).length, 0, "no turn window is asked for a removed bookmark");
+});
+
+test("G9 removed target: a shell check that answers after the reader moved on is ignored", async () => {
+  const noteRow = { kind: "note", id: "note|n1|sec-1", field: "text", time: "2026-11-01T08:00:00Z",
+    excerpt: { before: "", match: "retry plan", after: "" }, chat: {}, address: { note_id: "note-a", section_id: "sec-1" }, bookmarked: false };
+  const fileRow = { kind: "file", id: "file|aaaa|0|4", field: "filename", time: "2026-11-01T08:05:00Z",
+    excerpt: { before: "", match: "plan.md", after: "" }, chat: { kind: "live", node: "poller-timeout", uid: "aaaaaaaaaaaaaaaa", title: "poller timeout", archived: false },
+    address: { segment: 0, record: 4 }, file: { asset_id: "asset-1", availability: "present" }, bookmarked: false };
+  const answers = [findAnswerFixture({ sections: [{ name: "other_chats", total: 2, more: 0, next: "", rows: [noteRow, fileRow] }], rows: [] })];
+  let answer;
+  const h = findFlow({ answers, wide: true, checkTarget: () => new Promise(r => { answer = r; }) });
+  await typeQuery(h, "retry plan");
+  key(h, "ArrowDown");
+  key(h, "ArrowRight");
+  key(h, "ArrowDown");
+  await settle();
+  assert.match(h.roots.searchpreview.innerHTML, /plan\.md/, "the file row is previewed");
+  answer("This note was removed.");
+  await settle();
+  assert.doesNotMatch(h.roots.searchpreview.innerHTML, /This note was removed\./, "the stale answer writes nothing");
+  assert.match(h.roots.searchpreview.innerHTML, /plan\.md/);
+});
+
+test("G9 preview: a second Show less clamps the neighbour again", async () => {
+  const h = previewFlow();
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  key(h, "ArrowRight");
+  await settle();
+  const toggle = { target: { closest: sel => sel === "[data-expand]" ? { dataset: { expand: "1" } } : null } };
+  h.roots.searchpreview.dispatch("click", toggle);
+  assert.match(h.roots.searchpreview.innerHTML, /aria-expanded="true">Show less</);
+  h.roots.searchpreview.dispatch("click", toggle);
+  assert.match(h.roots.searchpreview.innerHTML, /class="findpreviewturn dim clamp"/);
+  assert.match(h.roots.searchpreview.innerHTML, /aria-expanded="false">Show more</);
+});
+
+test("G9 preview: the pane's markup clamps a long neighbour unless the reader opened it", () => {
+  const row = { kind: "message", id: "message|aaaa|0|2", field: "text", time: "", excerpt: { before: "", match: "retry", after: "" },
+    chat: { node: "poller-timeout", uid: "aaaaaaaaaaaaaaaa", title: "poller timeout" }, address: { segment: 0, record: 2 } };
+  const win = longWindow();
+  const clamped = find.findPreviewHTML(row, { win });
+  assert.match(clamped, /class="findpreviewturn dim clamp"/, "no expanded set: clamped");
+  const opened = find.findPreviewHTML(row, { win, expanded: new Set([1]) });
+  assert.doesNotMatch(opened, /clamp"/, "an opened neighbour is not clamped");
+  assert.match(opened, /aria-expanded="true">Show less</);
+  assert.match(find.findPreviewHTML(row, { win: previewWindow() }), /class="findpreviewturn dim"/, "a short neighbour is not clamped");
+});
+
+test("G9 removed target: the bookmark and note rules say what is gone, and nothing else", () => {
+  const b = { kind: "bookmark", sourceUid: "aaaaaaaaaaaaaaaa", segment: 0, record: 2 };
+  const saved = [{ uid: "aaaaaaaaaaaaaaaa", segment: 0, record: 2 }];
+  assert.equal(find.bookmarkGoneMessage(b, saved), "", "still saved");
+  assert.equal(find.bookmarkGoneMessage(b, []), "This bookmark was removed.", "removed");
+  assert.equal(find.bookmarkGoneMessage(b, null), "This bookmark was removed.", "no bookmark list at all");
+  assert.equal(find.bookmarkGoneMessage({ kind: "bookmark", segment: 0, record: 2 }, []), "", "an unaddressed bookmark has no source to check");
+  assert.equal(find.bookmarkGoneMessage({ kind: "note", sourceUid: "aaaaaaaaaaaaaaaa" }, []), "", "other kinds are not checked here");
+  assert.equal(find.noteGoneMessage(404), "This note was removed.");
+  assert.equal(find.noteGoneMessage(500), "", "a failed read is no verdict");
+  assert.equal(find.noteGoneMessage(undefined), "");
+});
+
+/* ---------- G10F: review fix-up (F1 to F6) ---------- */
+
+/* a bookmark row as the answer lists it, addressed to its source chat */
+function g10BookmarkRow(){
+  return { kind: "bookmark", id: "bookmark|b1", field: "text", time: "2026-11-01T08:00:00Z",
+    excerpt: { before: "", match: "retry plan", after: "" }, chat: { kind: "live", node: "poller-timeout", uid: "aaaaaaaaaaaaaaaa", title: "poller timeout", archived: false },
+    address: { segment: 0, record: 2, source_uid: "aaaaaaaaaaaaaaaa" }, bookmarked: true };
+}
+
+test("G10F-F1 a shell check that answers a plain value (app.js's bookmark rule) does not break a bookmark jump", async () => {
+  const answers = [findAnswerFixture({ sections: [{ name: "this_chat", total: 1, more: 0, next: "", rows: [g10BookmarkRow()] }], rows: [] })];
+  const h = findFlow({ answers, checkTarget: () => "" });
+  await typeQuery(h, "retry plan");
+  key(h, "ArrowDown");
+  key(h, "Enter");
+  await settle();
+  assert.equal(h.jumps.length, 1, "the bookmark is handed to the shell");
+  assert.equal(h.jumps[0].kind, "bookmark");
+  assert.equal(h.roots.searchoverlay.hidden, true, "a jump closes Find");
+});
+
+test("G10F-F1 the shell is asked only about notes and bookmarks: a message row's wide preview and jump never ask it", async () => {
+  const checked = [];
+  const h = findFlow({ wide: true, checkTarget: t => { checked.push(t.kind); return ""; } });
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  key(h, "ArrowRight");
+  await settle();
+  assert.match(h.roots.searchpreview.innerHTML, /poller/, "the message preview is shown");
+  key(h, "ArrowLeft");
+  key(h, "ArrowDown");
+  key(h, "Enter");
+  await settle();
+  assert.equal(h.jumps.length, 1, "the file row is handed to the shell");
+  assert.equal(h.jumps[0].kind, "file");
+  assert.deepEqual(checked, [], "no check for a message or a file");
+});
+
+/* a message row whose excerpt carries the given words */
+function g10MessageRow(word, record){
+  return { kind: "message", id: "message|g" + record, field: "text", time: "2026-11-01T08:10:00Z",
+    excerpt: { before: "", match: word, after: "" },
+    chat: { kind: "live", node: "harbor-sync", uid: "bbbbbbbbbbbbbbbb", title: "harbor sync", archived: false },
+    address: { segment: 0, record }, bookmarked: false };
+}
+
+/* a list with both sections still having more: This chat first, Other chats last */
+function g10BothSections(){
+  return findAnswerFixture({ sections: [
+    { name: "this_chat", total: 4, more: 2, next: "4.this_chat.2.abc", rows: [g10MessageRow("poller", 2)] },
+    { name: "other_chats", total: 9, more: 8, next: "4.other_chats.1.abc", rows: [g10MessageRow("poller", 6)] },
+  ], rows: [] });
+}
+
+function g10Page(word){
+  return findAnswerFixture({ sections: [
+    { name: "other_chats", total: 9, more: 6, next: "4.other_chats.2.abc", rows: [g10MessageRow(word, 8)] },
+  ], rows: [] });
+}
+
+test("G10F-F3 scrolling the list to its end asks for the next page of Other chats, the bottom section", async () => {
+  const h = findFlow({ answers: [g10BothSections(), g10Page("scrolled page")] });
+  await typeQuery(h, "poller");
+  const feed = h.roots.searchfeed;
+  feed.scrollHeight = 1000;
+  feed.clientHeight = 400;
+  feed.scrollTop = 0;
+  feed.dispatch("scroll", { target: feed });
+  await settle();
+  assert.equal(h.requests.length, 1, "far from the end: no page");
+  feed.scrollTop = 560;
+  feed.dispatch("scroll", { target: feed });
+  await settle();
+  assert.equal(h.requests.length, 2, "near the end: one page");
+  assert.match(h.requests[1], /cursor=4\.other_chats\.1\.abc/, "the list grows at its bottom");
+  assert.match(feed.innerHTML, /scrolled page/, "the page's rows join the list");
+});
+
+test("G10F-F3 a scroll near the end while a page is already on its way asks nothing more", async () => {
+  const pending = [];
+  const h = findFlow({ answers: [g10BothSections()] });
+  h.setFetch(async (url) => {
+    h.calls.push({ url, opts: {} });
+    if (url.includes("cursor=")) return new Promise((resolve) => pending.push(resolve));
+    return { ok: true, json: async () => ({ find: g10BothSections() }) };
+  });
+  await typeQuery(h, "poller");
+  const feed = h.roots.searchfeed;
+  feed.scrollHeight = 1000;
+  feed.clientHeight = 400;
+  feed.scrollTop = 600;
+  feed.dispatch("scroll", { target: feed });
+  feed.dispatch("scroll", { target: feed });
+  await settle();
+  assert.equal(h.calls.filter((c) => c.url.includes("cursor=")).length, 1, "one page at a time");
+});
+
+test("G10F-F4 one clock snapshot per visit: a later keystroke in the same visit sends the same now", async () => {
+  let t = Date.parse("2026-12-02T19:44:48Z");
+  const h = findFlow({ now: () => t });
+  const nowOf = (u) => decodeURIComponent(u.match(/[?&]now=([^&]+)/)[1]);
+  await typeQuery(h, "from:10 seconds ago");
+  t += 4000;
+  await typeQuery(h, "from:10 seconds ago poller");
+  assert.equal(nowOf(h.requests[0]), "2026-12-02T19:44:48.000Z");
+  assert.equal(nowOf(h.requests[1]), "2026-12-02T19:44:48.000Z", "the visit keeps the snapshot it started with");
+  key(h, "Escape");
+  t += 10000;
+  h.feature.open();
+  await typeQuery(h, "from:10 seconds ago");
+  assert.equal(nowOf(h.requests[2]), "2026-12-02T19:45:02.000Z", "a new visit takes a new snapshot");
+});
+
+test("G10F-F4 a visit left by a jump and reopened keeps its clock snapshot", async () => {
+  let t = Date.parse("2026-12-02T19:44:48Z");
+  const h = findFlow({ now: () => t });
+  const nowOf = (u) => decodeURIComponent(u.match(/[?&]now=([^&]+)/)[1]);
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  key(h, "Enter");
+  await settle();
+  assert.equal(h.roots.searchoverlay.hidden, true, "the jump left Find");
+  t += 30000;
+  h.feature.open();
+  await settle();
+  const last = h.requests[h.requests.length - 1];
+  assert.equal(nowOf(last), "2026-12-02T19:44:48.000Z", "the reopened visit is the same visit: its snapshot stands");
+});
+
+test("G10F-F5 closing Find gives the composer its caret back, and its draft stays", () => {
+  const h = createFeature({});
+  const prompt = el("textarea", { value: "draft keeps here" });
+  prompt.selectionStart = 6;
+  prompt.selectionEnd = 6;
+  const placed = [];
+  prompt.setSelectionRange = (a, b) => placed.push([a, b]);
+  h.document.activeElement = prompt;
+  h.feature.bind();
+  h.feature.open();
+  key(h, "Escape");
+  assert.equal(h.document.activeElement, prompt, "focus returns to the composer");
+  assert.deepEqual(placed, [[6, 6]], "its caret is where it was");
+  assert.equal(prompt.value, "draft keeps here", "the draft is untouched");
+});
+
+test("G10F-F5 a return target without setSelectionRange is focused and no caret is set", () => {
+  const h = createFeature({});
+  const ta = el("textarea", { value: "x" });
+  ta.selectionStart = 1;
+  ta.selectionEnd = 1;
+  h.document.activeElement = ta;
+  h.feature.bind();
+  h.feature.open();
+  key(h, "Escape");
+  assert.equal(h.document.activeElement, ta);
+});
+
+test("G10F-F6 a typed value that is exactly the one suggestion is committed: the chooser closes and ↓ enters the results", async () => {
+  const h = findFlow();
+  await typeQuery(h, "type:image");
+  assert.equal(h.roots.searchchooser.innerHTML, "", "no chooser is left open on the exact value");
+  assert.equal(h.roots.searchinput.value, "type:image", "the value stays as typed until a space closes it (G7-14)");
+  key(h, "ArrowDown");
+  assert.equal(h.roots.searchpanel.dataset.zone, "list", "↓ enters the results, not the chooser");
+});
+
+test("G10F-F6 a partial value keeps the chooser open with its suggestions", async () => {
+  const h = findFlow();
+  await typeQuery(h, "type:im");
+  assert.match(h.roots.searchchooser.innerHTML, /role="listbox"/, "one suggestion, not yet chosen");
+});
+
+test("G10F-F6 exactChoice: only the one suggestion that the typed value spells out is chosen", () => {
+  const chats = [{ title: "poller timeout", detail: "" }];
+  assert.deepEqual(find.exactChoice("type:image", 10, { hasOrigin: false, chats }), { key: "type", value: "image" });
+  assert.deepEqual(find.exactChoice("type:FILE", 9, { hasOrigin: false, chats }), { key: "type", value: "file" }, "case does not matter; the option's own spelling is written");
+  assert.deepEqual(find.exactChoice("in:here", 7, { hasOrigin: true, chats }), { key: "in", value: "here" });
+  assert.equal(find.exactChoice("type:im", 7, { hasOrigin: false, chats }), null, "a partial value is still a choice");
+  assert.equal(find.exactChoice("type:", 5, { hasOrigin: false, chats }), null, "every option is still on offer");
+  assert.equal(find.exactChoice("poller", 6, { hasOrigin: false, chats }), null, "no key, no choice");
+  assert.equal(find.exactChoice("type:image", 3, { hasOrigin: false, chats }), null, "the caret is before the colon");
+});
+
+test("G10F-F1 a plain sentence from the shell stops a bookmark jump and is said; Find stays open", async () => {
+  const h = findFlow({ answers: [findAnswerFixture({ sections: [{ name: "this_chat", total: 1, more: 0, next: "", rows: [g10BookmarkRow()] }], rows: [] })],
+    checkTarget: () => "This bookmark was removed." });
+  await typeQuery(h, "retry plan");
+  key(h, "ArrowDown");
+  key(h, "Enter");
+  await settle();
+  assert.equal(h.jumps.length, 0, "the removed bookmark is not handed over");
+  assert.deepEqual(h.effects.toasts, ["This bookmark was removed."]);
+  assert.equal(h.roots.searchoverlay.hidden, false, "Find reopens with its visit");
+});
+
+test("G10F-F2 a duplicate-title candidate shows its time in the viewer's format; the raw UTC stays in its title", () => {
+  const html = find.findSectionsHTML(find.normalizeFindAnswer({ status: "ambiguous_chat", rows: [], sections: [], candidates: [
+    { key: "aaaaaaaaaaaaaaaa", title: "poller timeout", time: "2026-09-20T12:00:00Z", archived: true }] }), { esc });
+  assert.match(html, /class="findcandtime" title="2026-09-20T12:00:00Z">/, "the raw time is the title");
+  assert.equal(html.includes(">2026-09-20T12:00:00Z<"), false, "the visible text is not raw ISO");
+  assert.equal(html.includes(">" + esc(fmtWhen("2026-09-20T12:00:00Z")) + "<"), true, "the visible text is the viewer's format");
+  assert.match(html, /findarchived">Archived</, "an archived candidate says so");
+});
+
+/* G10F-2: a candidate's chat key scopes the query text it was chosen for */
+function g10CandidateAnswer(){
+  return { status: "ambiguous_chat", rows: [], sections: [], candidates: [
+    { key: "aaaaaaaaaaaaaaaa", title: "poller timeout", time: "2026-11-01T08:00:00Z", archived: false, last_activity: "2026-11-07T10:00:00Z" },
+    { key: "bbbbbbbbbbbbbbbb", title: "poller timeout", time: "2026-10-01T08:00:00Z", archived: true, last_activity: "2026-10-02T00:00:00Z" }] };
+}
+
+function g10ScopedRow(){
+  return { kind: "message", id: "message|bbbbbbbbbbbbbbbb|0|2", field: "text", time: "2026-10-02T00:00:00Z",
+    excerpt: { before: "Ben: poller stall, ", match: "retry", after: "" },
+    chat: { kind: "live", node: "poller-timeout-2", uid: "bbbbbbbbbbbbbbbb", title: "poller timeout", archived: true },
+    address: { segment: 0, record: 2 }, bookmarked: false };
+}
+
+function g10ChooseSecond(h){
+  h.roots.searchfeed.dispatch("click", { target: { closest: sel => sel === "[data-key]"
+    ? { dataset: { key: "bbbbbbbbbbbbbbbb", title: "poller timeout", time: "2026-10-01T08:00:00Z", activity: "2026-10-02T00:00:00Z" } } : null } });
+}
+
+test("G10F-F2 the candidate click asks the chosen chat's results and keeps Find open; the query text stays as typed", async () => {
+  const h = findFlow({ answers: [g10CandidateAnswer(), findAnswerFixture({ sections: [], rows: [g10ScopedRow()] })] });
+  await typeQuery(h, "in:\"poller timeout\" retry");
+  g10ChooseSecond(h);
+  await settle();
+  assert.equal(h.jumps.length, 0, "the click scopes Find; it does not open a chat");
+  assert.equal(h.roots.searchoverlay.hidden, false, "Find stays open");
+  assert.match(h.requests[1], /chat=bbbbbbbbbbbbbbbb/, "the request names the chosen chat");
+  assert.match(h.requests[1], /q=in%3A%22poller%20timeout%22%20retry/, "for the text it was chosen for");
+  assert.match(h.roots.searchfeed.innerHTML, /data-row="0"/, "the scoped results are shown");
+  assert.match(h.roots.searchfeed.innerHTML, /Only in/, "the answer says it is bound to a chat");
+  assert.match(h.roots.searchfeed.innerHTML, /poller timeout/);
+  assert.match(h.roots.searchfeed.innerHTML, new RegExp(esc(fmtWhen("2026-10-01T08:00:00Z")).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")), "the chosen chat's time is shown");
+});
+
+test("G10F-F2 the binding ends with the query text: an edit asks by title again", async () => {
+  const h = findFlow({ answers: [g10CandidateAnswer(), findAnswerFixture({ sections: [], rows: [g10ScopedRow()] }), g10CandidateAnswer()] });
+  await typeQuery(h, "in:\"poller timeout\" retry");
+  g10ChooseSecond(h);
+  await settle();
+  await typeQuery(h, "in:\"poller timeout\" retry more");
+  assert.doesNotMatch(h.requests[2], /chat=/, "a changed query is not scoped");
+  assert.match(h.roots.searchfeed.innerHTML, /More than one chat/, "and the title is ambiguous again");
+});
+
+test("G10F-F2 a scoped answer pages on its own cursor, still for the chosen chat", async () => {
+  const flat = { status: "ok", rows: [g10ScopedRow()], sections: [], next: "1.x.2.abc" };
+  const page = { status: "ok", rows: [g10ScopedRow()], sections: [], next: "" };
+  const h = findFlow({ answers: [g10CandidateAnswer(), flat, page] });
+  await typeQuery(h, "in:\"poller timeout\" retry");
+  g10ChooseSecond(h);
+  await settle();
+  key(h, "ArrowDown");
+  key(h, "ArrowDown");
+  await settle();
+  assert.match(h.requests[2], /cursor=1\.x\.2\.abc/);
+  assert.match(h.requests[2], /chat=bbbbbbbbbbbbbbbb/, "the next page is still scoped");
+});
+
+test("G10F-F2 a dismissal ends the binding: the same text typed in a new visit asks by title", async () => {
+  const h = findFlow({ answers: [g10CandidateAnswer(), findAnswerFixture({ sections: [], rows: [g10ScopedRow()] }), g10CandidateAnswer()] });
+  await typeQuery(h, "in:\"poller timeout\" retry");
+  g10ChooseSecond(h);
+  await settle();
+  key(h, "Escape");
+  h.feature.open();
+  await typeQuery(h, "in:\"poller timeout\" retry");
+  assert.doesNotMatch(h.requests[2], /chat=/);
+});
+
+test("G10F-F2 the candidate rows show the chat's time and last activity in the viewer's format, and Archived", () => {
+  const html = find.findSectionsHTML(find.normalizeFindAnswer(g10CandidateAnswer()), { esc });
+  assert.match(html, /data-activity="2026-10-02T00:00:00Z"/);
+  assert.match(html, /data-time="2026-10-01T08:00:00Z"/);
+  assert.match(html, new RegExp("active " + esc(fmtWhen("2026-10-02T00:00:00Z")).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+  assert.match(html, /findarchived">Archived</);
+});
+
+test("G10F-F2 the bound note names the chat and its time, escaped; no note for a failed answer", () => {
+  const bound = { title: "poller <timeout>", time: "2026-10-01T08:00:00Z", activity: "2026-10-02T00:00:00Z" };
+  const html = find.findSectionsHTML(find.normalizeFindAnswer({ status: "ok", rows: [], sections: [] }), { esc, bound });
+  assert.match(html, /Only in <strong>poller &lt;timeout&gt;<\/strong>/);
+  const none = find.findSectionsHTML(find.normalizeFindAnswer({ status: "unknown_chat", rows: [], sections: [] }), { esc, bound });
+  assert.doesNotMatch(none, /Only in/);
+});
+
+test("G10F-F2 a bound note without times names only the chat", () => {
+  const html = find.findSectionsHTML(find.normalizeFindAnswer({ status: "ok", rows: [], sections: [] }), { esc, bound: { title: "harbor sync", time: "", activity: "" } });
+  assert.match(html, /Only in <strong>harbor sync<\/strong><\/div>/);
+  assert.doesNotMatch(html, /created|last activity/);
+});
+
+/* ---------- G10F3-F5b: the composer's caret through a Find visit ----------
+   A DOM with the parts of the Range and Selection contract a browser keeps:
+   a boundary point is checked (an offset past the node's length throws, as
+   IndexSizeError does), a range's text is what lies between its points in
+   document order, and focusing an editable host that does not hold the
+   selection moves the caret to its start (Chromium and WebKit do that for a
+   script's focus()). Focusing the Find input takes the selection out of the
+   composer, as a real page does. */
+function richText(data){
+  return { nodeType: 3, data, childNodes: [], parentNode: null, get length(){ return this.data.length; },
+    get textContent(){ return this.data; } };
+}
+function richEl(tag, { editable = false } = {}){
+  const n = {
+    nodeType: 1, tagName: tag.toUpperCase(), childNodes: [], parentNode: null,
+    isContentEditable: editable, attrs: {},
+    appendChild(c){ c.parentNode = n; n.childNodes.push(c); return c; },
+    setAttribute(k, v){ n.attrs[k] = String(v); },
+    getAttribute(k){ return k in n.attrs ? n.attrs[k] : null; },
+  };
+  return n;
+}
+function lengthOf(n){ return n.nodeType === 3 ? n.data.length : n.childNodes.length; }
+/* before(root, node, offset): the characters of root that come before a boundary point. */
+function before(root, node, offset){
+  let count = 0, done = false;
+  const walk = (n) => {
+    if (done) return;
+    if (n.nodeType === 3){
+      if (n === node){ count += offset; done = true; return; }
+      count += n.data.length;
+      return;
+    }
+    for (let i = 0; i < n.childNodes.length; i++){
+      if (n === node && i === offset){ done = true; return; }
+      walk(n.childNodes[i]);
+      if (done) return;
+    }
+    if (n === node) done = true;
+  };
+  walk(root);
+  return count;
+}
+function richDocument(body){
+  const sel = {
+    rangeCount: 0, _r: null,
+    addRange(r){ this._r = r; this.rangeCount = 1; },
+    removeAllRanges(){ this._r = null; this.rangeCount = 0; },
+    getRangeAt(){ const r = this._r; const c = new RangeFake(doc); c.setStart(r.startContainer, r.startOffset); c.setEnd(r.endContainer, r.endOffset); return c; },
+  };
+  class RangeFake {
+    constructor(d){ this.doc = d; this.startContainer = body; this.startOffset = 0; this.endContainer = body; this.endOffset = 0; }
+    _check(node, offset){
+      if (!node || offset < 0 || offset > lengthOf(node)) throw new RangeError("IndexSizeError");
+    }
+    setStart(node, offset){
+      this._check(node, offset);
+      this.startContainer = node; this.startOffset = offset;
+      if (before(body, node, offset) > before(body, this.endContainer, this.endOffset)){
+        this.endContainer = node; this.endOffset = offset;
+      }
+    }
+    setEnd(node, offset){
+      this._check(node, offset);
+      this.endContainer = node; this.endOffset = offset;
+      if (before(body, node, offset) < before(body, this.startContainer, this.startOffset)){
+        this.startContainer = node; this.startOffset = offset;
+      }
+    }
+    selectNodeContents(node){ this.setStart(node, 0); this.setEnd(node, lengthOf(node)); }
+    get collapsed(){ return this.startContainer === this.endContainer && this.startOffset === this.endOffset; }
+    toString(){
+      const a = before(body, this.startContainer, this.startOffset);
+      const b = before(body, this.endContainer, this.endOffset);
+      return (text(body)).slice(a, b);
+    }
+  }
+  function text(n){ return n.nodeType === 3 ? n.data : n.childNodes.map(text).join(""); }
+  const doc = {
+    body,
+    createRange: () => new RangeFake(doc),
+    getSelection: () => sel,
+    _sel: sel,
+  };
+  return doc;
+}
+function setCaret(doc, node, offset){
+  const r = doc.createRange();
+  r.setStart(node, offset); r.setEnd(node, offset);
+  doc.getSelection().addRange(r);
+}
+function caretOf(doc, host){
+  const r = doc.getSelection().getRangeAt(0);
+  return { node: r.startContainer, offset: r.startOffset, collapsed: r.collapsed, at: before(host, r.startContainer, r.startOffset) };
+}
+/* a composer host the way a browser focuses one: focus() puts the caret at its start
+   when the selection is not already inside it; the Find input takes the selection out. */
+function composerFixture(text){
+  const body = richEl("body");
+  const prompt = richEl("div", { editable: true });
+  prompt.setAttribute("contenteditable", "true");
+  const node = richText(text);
+  prompt.appendChild(node);
+  body.appendChild(prompt);
+  const doc = richDocument(body);
+  const inside = (n) => { for (let p = n; p; p = p.parentNode) if (p === prompt) return true; return false; };
+  prompt.focus = () => {
+    h.document.activeElement = prompt;
+    const sel = doc.getSelection();
+    const r = sel.rangeCount ? sel.getRangeAt(0) : null;
+    if (!r || !inside(r.startContainer)) setCaret(doc, node, 0);
+  };
+  return { body, prompt, node, doc };
+}
+let h = null;
+
+test("G10F3-F5b the composer keeps its caret through a Find visit (a real Range and Selection)", () => {
+  const fx = composerFixture("draft keeps here");
+  h = createFeature({});
+  h.document.body = fx.body;
+  h.document.createRange = fx.doc.createRange;
+  h.document.getSelection = fx.doc.getSelection;
+  h.roots.searchinput.focus = () => { h.document.activeElement = h.roots.searchinput; fx.doc.getSelection().removeAllRanges(); };
+  setCaret(fx.doc, fx.node, 5);
+  h.document.activeElement = fx.prompt;
+  h.feature.bind();
+  h.feature.open();
+  h.flush(0);
+  assert.equal(fx.doc.getSelection().rangeCount, 0, "Find took the selection out of the composer");
+  key(h, "Escape");
+  assert.equal(h.document.activeElement, fx.prompt, "focus returns to the composer");
+  const c = caretOf(fx.doc, fx.body);
+  assert.equal(c.collapsed, true);
+  assert.equal(c.at, 5, "the caret is where it was, after the 5 characters of the draft");
+  assert.equal(fx.prompt.childNodes[0].data, "draft keeps here", "the draft is untouched");
+});
+
+test("G10F3-F5b the caret is restored across several text nodes of one draft", () => {
+  const fx = composerFixture("draft ");
+  fx.prompt.appendChild(richEl("br"));
+  const second = richText("keeps here");
+  fx.prompt.appendChild(second);
+  h = createFeature({});
+  h.document.body = fx.body;
+  h.document.createRange = fx.doc.createRange;
+  h.document.getSelection = fx.doc.getSelection;
+  h.roots.searchinput.focus = () => { h.document.activeElement = h.roots.searchinput; fx.doc.getSelection().removeAllRanges(); };
+  setCaret(fx.doc, second, 6);
+  h.document.activeElement = fx.prompt;
+  h.feature.bind();
+  h.feature.open();
+  h.flush(0);
+  key(h, "Escape");
+  const c = caretOf(fx.doc, fx.body);
+  assert.equal(c.at, 12, "6 + the 6 characters before the second text node");
+  assert.equal(c.node, second, "the caret is back in the same text node");
+});
+
+test("G10F3-F5b guard: with no caret in the composer, no stale offset is put back", () => {
+  const fx = composerFixture("draft");
+  h = createFeature({});
+  h.document.body = fx.body;
+  h.document.createRange = fx.doc.createRange;
+  h.document.getSelection = fx.doc.getSelection;
+  h.roots.searchinput.focus = () => { h.document.activeElement = h.roots.searchinput; };
+  h.document.activeElement = fx.prompt;
+  h.feature.bind();
+  h.feature.open();
+  h.flush(0);
+  key(h, "Escape");
+  assert.equal(h.document.activeElement, fx.prompt);
+  assert.equal(caretOf(fx.doc, fx.body).at, 0, "the focus default stands: no stale offset is restored");
+});
+
+/* ---------- G10F3-F5b: the helpers' own outcomes (coverage of every branch) ---------- */
+test("G10F3-F5b captureEditableCaret is null with no selection API, no range, or no createRange", async () => {
+  const { captureEditableCaret } = find;
+  const fx = composerFixture("draft");
+  assert.equal(captureEditableCaret(fx.prompt, null), null, "no document");
+  assert.equal(captureEditableCaret(fx.prompt, { getSelection: () => null }), null, "no selection object");
+  assert.equal(captureEditableCaret(fx.prompt, fx.doc), null, "no range in the selection");
+  setCaret(fx.doc, fx.node, 2);
+  assert.deepEqual(captureEditableCaret(fx.prompt, fx.doc), { editable: true, start: 2, end: 2 });
+  const noRange = { getSelection: () => fx.doc.getSelection() };
+  assert.equal(captureEditableCaret(fx.prompt, noRange), null, "a document without createRange keeps no caret");
+});
+
+test("G10F3-F5b captureEditableCaret is null when the selection lies outside the host", () => {
+  const fx = composerFixture("draft");
+  const other = richEl("div");
+  const text = richText("elsewhere");
+  other.appendChild(text);
+  fx.body.appendChild(other);
+  setCaret(fx.doc, text, 3);
+  assert.equal(find.captureEditableCaret(fx.prompt, fx.doc), null, "a caret elsewhere is not the composer's");
+});
+
+test("G10F3-F5b restoreEditableCaret puts the caret at the host end for an offset past its text, and does nothing without a selection API", () => {
+  const { restoreEditableCaret } = find;
+  const fx = composerFixture("abc");
+  restoreEditableCaret(fx.prompt, fx.doc, { start: 99, end: 99 });
+  assert.equal(caretOf(fx.doc, fx.body).at, 3, "clamped to the end of the text");
+  assert.doesNotThrow(() => restoreEditableCaret(fx.prompt, { createRange: fx.doc.createRange }, { start: 1, end: 1 }));
+  assert.doesNotThrow(() => restoreEditableCaret(fx.prompt, { getSelection: () => fx.doc.getSelection() }, { start: 1, end: 1 }));
+});
+
+test("G10F3-F5b a host with no text nodes restores its caret after its last child", () => {
+  const { restoreEditableCaret } = find;
+  const fx = composerFixture("");
+  fx.prompt.childNodes.length = 0;
+  fx.prompt.appendChild(richEl("br"));
+  restoreEditableCaret(fx.prompt, fx.doc, { start: 0, end: 0 });
+  const r = fx.doc.getSelection().getRangeAt(0);
+  assert.equal(r.startContainer, fx.prompt, "the host itself holds the caret");
+  assert.equal(r.startOffset, 1, "after its only child");
+});
+
+/* ---------- G10F3-F8: the wide file preview ---------- */
+function g10FileRow(extra = {}){
+  return { kind: "file", id: "file|aaaa|0|4", field: "filename", title: "release-plan.md", time: "2026-11-01T08:05:00Z",
+    excerpt: { before: "", match: "", after: "" },
+    chat: { kind: "live", node: "poller-timeout", uid: "aaaaaaaaaaaaaaaa", title: "poller timeout", archived: false },
+    address: { segment: 0, record: 4 }, file: { asset_id: "cccccccccccccccc", version: "dddd", availability: "present" },
+    bookmarked: false, ...extra };
+}
+function g10FileAnswer(row){
+  return findAnswerFixture({ sections: [{ name: "this_chat", total: 1, more: 0, next: "", rows: [row] }] });
+}
+
+test("G10F3-F8 a file preview is headed by its filename and format, with the chat and local time beneath", () => {
+  const html = find.findPreviewHTML(g10FileRow(), { esc });
+  assert.match(html, /<h3 class="findpreviewtitle">release-plan\.md <span class="findpreviewformat">Markdown<\/span><\/h3>/);
+  assert.match(html, new RegExp('<p class="findpreviewmeta"[^>]*>poller timeout · ' + esc(fmtWhen("2026-11-01T08:05:00Z")).replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "<\\/p>"));
+  assert.doesNotMatch(html, /<h3 class="findpreviewtitle">poller timeout<\/h3>/, "the chat title is not the heading");
+});
+
+test("G10F3-F8 an image is shown through the asset route, with no text preview", () => {
+  const html = find.findPreviewHTML(g10FileRow({ title: "photo.png" }), { esc });
+  assert.match(html, /<img class="findthumb" src="\/api\/nodes\/poller-timeout\/assets\/cccccccccccccccc" alt="photo\.png"/);
+  assert.doesNotMatch(html, /findpreviewtext/);
+  assert.match(html, /data-action="download"/, "a present image still offers Download");
+});
+
+test("G10F3-F8 a text file shows its loaded text, bounded and escaped; while it loads it says so", () => {
+  const loading = find.findPreviewHTML(g10FileRow(), { esc, file: null });
+  assert.match(loading, /Loading preview…/);
+  assert.doesNotMatch(loading, /<pre/);
+  const ready = find.findPreviewHTML(g10FileRow(), { esc, file: { status: "ready", text: "# Plan <b>x</b>", truncated: false } });
+  assert.match(ready, /<pre class="findpreviewtext"># Plan &lt;b&gt;x&lt;\/b&gt;<\/pre>/);
+  assert.doesNotMatch(ready, /shortened/);
+  const cut = find.findPreviewHTML(g10FileRow(), { esc, file: { status: "ready", text: "line", truncated: true } });
+  assert.match(cut, /Preview shortened\./);
+});
+
+test("G10F3-F8 a text file whose preview could not be read says so, and Download stays", () => {
+  const html = find.findPreviewHTML(g10FileRow(), { esc, file: { status: "failed" } });
+  assert.match(html, /The preview could not be loaded\./);
+  assert.match(html, /data-action="download"/);
+});
+
+test("G10F3-F8 unavailable bytes are said so truthfully: no image, no text, no Download", () => {
+  const html = find.findPreviewHTML(g10FileRow({ title: "photo.png", file: { asset_id: "cccccccccccccccc", availability: "missing" } }), { esc });
+  assert.match(html, /The file is not available\./);
+  assert.doesNotMatch(html, /<img|findpreviewtext|data-action="download"/);
+  assert.match(html, /<span class="findassetname">photo\.png<\/span>/, "the name is still shown");
+});
+
+test("G10F3-F8 another file type says it has no preview and still offers Download", () => {
+  const html = find.findPreviewHTML(g10FileRow({ title: "archive.zip" }), { esc, file: null });
+  assert.match(html, /No preview for this file type\./);
+  assert.match(html, /data-action="download"/);
+  assert.doesNotMatch(html, /Loading preview/);
+});
+
+test("G10F3-F8 the text of a text file is read in memory from its asset route, first bytes only", async () => {
+  const calls2 = [];
+  const h = findFlow({
+    answers: [g10FileAnswer(g10FileRow())],
+    assetFn: (url, opts) => { calls2.push({ url, opts }); return { ok: true, status: 206, text: async () => "Plan line one\nline two" }; },
+  });
+  await typeQuery(h, "plan");
+  key(h, "ArrowDown");
+  key(h, "ArrowRight");
+  await settle();
+  assert.equal(calls2.length, 1, "one read of the asset");
+  assert.equal(calls2[0].url, "/api/nodes/poller-timeout/assets/cccccccccccccccc");
+  assert.equal(calls2[0].opts.headers.Range, "bytes=0-4095", "only the first bytes are asked for");
+  assert.match(h.roots.searchpreview.innerHTML, /<pre class="findpreviewtext">Plan line one\nline two<\/pre>/);
+});
+
+test("G10F3-F8 a failed read of a text file's bytes says so in the preview", async () => {
+  const h = findFlow({
+    answers: [g10FileAnswer(g10FileRow())],
+    assetFn: () => ({ ok: false, status: 500 }),
+  });
+  await typeQuery(h, "plan");
+  key(h, "ArrowDown");
+  key(h, "ArrowRight");
+  await settle();
+  assert.match(h.roots.searchpreview.innerHTML, /The preview could not be loaded\./);
+});
+
+test("G10F3-F8 Enter in the preview downloads the file and Find stays open", async () => {
+  const h = findFlow({ answers: [g10FileAnswer(g10FileRow())], assetFn: () => ({ ok: true, status: 200, text: async () => "x" }) });
+  await typeQuery(h, "plan");
+  key(h, "ArrowDown");
+  key(h, "ArrowRight");
+  await settle();
+  key(h, "Enter");
+  assert.equal(h.downloads.length, 1);
+  assert.equal(h.downloads[0].assetId, "cccccccccccccccc");
+  assert.equal(h.roots.searchoverlay.hidden, false, "Find stays open");
+  assert.equal(h.roots.searchpanel.dataset.zone, "preview");
+});
+
+test("G10F3-F8 boundPreviewText keeps a bounded number of lines and characters and says when it cut", () => {
+  const many = Array.from({ length: 80 }, (_, i) => "row " + i).join("\n");
+  const byLines = find.boundPreviewText(many);
+  assert.equal(byLines.text.split("\n").length, find.FILE_PREVIEW_LINES);
+  assert.equal(byLines.truncated, true);
+  const long = "x".repeat(find.FILE_PREVIEW_CHARS + 10);
+  const byChars = find.boundPreviewText(long);
+  assert.equal(byChars.text.length, find.FILE_PREVIEW_CHARS);
+  assert.equal(byChars.truncated, true);
+  assert.deepEqual(find.boundPreviewText("short\ntext"), { text: "short\ntext", truncated: false });
+  assert.deepEqual(find.boundPreviewText(null), { text: "", truncated: false });
+});
+
+/* ---------- G10F3-F9: a file's jump lands on its owning turn ---------- */
+test("G10F3-F9 Enter on a file row jumps to the turn that owns the file, the way a message row does", async () => {
+  const h = findFlow({
+    previewFn: () => ({ ok: true, status: 200, json: async () => ({ turns: [
+      { time: "2026-11-01T08:00:00Z" }, { time: "2026-11-01T08:03:00Z", text: "owner" }, { time: "2026-11-01T08:09:00Z" }],
+    anchor: 1 }) }),
+  });
+  await typeQuery(h, "plan");
+  key(h, "ArrowDown");
+  key(h, "ArrowDown");
+  key(h, "Enter");
+  await settle();
+  assert.equal(h.jumps.length, 1, "the jump happens at once, as a file's jump always did");
+  assert.equal(h.jumps[0].kind, "file");
+  assert.equal(h.owners.length, 1, "then the turn the file belongs to is named");
+  assert.equal(h.owners[0].node, "poller-timeout");
+  assert.equal(h.owners[0].time, "2026-11-01T08:03:00Z", "the owner is the turn the file belongs to");
+  assert.equal(h.owners[0].uid, "", "the file's own record is not used as the turn's address");
+});
+
+test("G10F3-F9 the owning turn is asked for at the file's own address, live", async () => {
+  const h = findFlow({ previewFn: () => ({ ok: false, status: 404 }) });
+  await typeQuery(h, "plan");
+  key(h, "ArrowDown");
+  key(h, "ArrowDown");
+  key(h, "Enter");
+  await settle();
+  const asked = h.calls.find((c) => c.url.startsWith("/api/preview"));
+  assert.ok(asked, "the owner is looked up");
+  assert.match(asked.url, /^\/api\/preview\?uid=aaaaaaaaaaaaaaaa&seg=0&rec=4&at=&live=1$/);
+});
+
+test("G10F3-F9 when the owning turn cannot be read, the jump still goes to the chat at the file's time", async () => {
+  const h = findFlow({ previewFn: () => ({ ok: false, status: 404 }) });
+  await typeQuery(h, "plan");
+  key(h, "ArrowDown");
+  key(h, "ArrowDown");
+  key(h, "Enter");
+  await settle();
+  assert.equal(h.jumps.length, 1, "no dead end");
+  assert.equal(h.jumps[0].time, "2026-11-01T08:05:00Z", "the file's own time stands");
+  assert.equal(h.owners.length, 0, "no owner is named when none is read");
+});
+
+test("G10F3-F9 a tap on a file row names the same owning turn as Enter", async () => {
+  const h = findFlow({
+    previewFn: () => ({ ok: true, status: 200, json: async () => ({ turns: [{ time: "2026-11-01T08:02:00Z" }], anchor: 0 }) }),
+  });
+  await typeQuery(h, "plan");
+  const rowEl = el("div", { dataset: { row: "1" } });
+  rowEl.className = "findrow";
+  h.roots.searchfeed.dispatch("click", { target: rowEl });
+  await settle();
+  assert.equal(h.jumps.length, 1);
+  assert.equal(h.owners.length, 1);
+  assert.equal(h.owners[0].time, "2026-11-01T08:02:00Z");
+});
+
+/* ---------- G10F3-U8: a keyboard jump lands in the message and the prompt ---------- */
+test("G10F3-U8 the keyboard decision: a jump from the keyboard asks for the composer, a note's for its section, a tap for nothing", () => {
+  assert.equal(find.jumpFocusPlan({ via: "key", kind: "message" }), "composer");
+  assert.equal(find.jumpFocusPlan({ via: "key", kind: "file" }), "composer");
+  assert.equal(find.jumpFocusPlan({ via: "key", kind: "bookmark" }), "composer");
+  assert.equal(find.jumpFocusPlan({ via: "key", kind: "chat" }), "composer");
+  assert.equal(find.jumpFocusPlan({ via: "key", kind: "note" }), "section");
+  assert.equal(find.jumpFocusPlan({ via: "tap", kind: "message" }), null, "a tap never focuses the composer");
+  assert.equal(find.jumpFocusPlan({ via: "tap", kind: "note" }), null);
+  assert.equal(find.jumpFocusPlan({ kind: "message" }), null, "no keyboard, no focus");
+});
+
+test("G10F3-U8 Enter in the list asks the shell to focus the prompt for a message row", async () => {
+  const h = findFlow();
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  key(h, "Enter");
+  assert.equal(h.focusJumps.length, 1);
+  assert.equal(h.focusJumps[0].plan, "composer");
+  assert.equal(h.focusJumps[0].kind, "message");
+});
+
+test("G10F3-U8 a tap on a row asks for no focus at all", async () => {
+  const h = findFlow();
+  await typeQuery(h, "poller");
+  h.roots.searchfeed.dispatch("click", { target: { closest: sel => sel === "[data-row]" ? { dataset: { row: "0" } } : null } });
+  assert.equal(h.jumps.length, 1, "the tap still jumps");
+  assert.deepEqual(h.focusJumps, [], "and does not focus the prompt");
+});
+
+test("G10F3-U8 Enter on a note row asks for the note's section, and Enter in the preview's jump action asks for the composer", async () => {
+  const note = findAnswerFixture({ sections: [{ name: "this_chat", total: 1, more: 0, next: "", rows: [
+    { kind: "note", id: "note|n1", field: "text", title: "release notes", time: "2026-11-01T08:00:00Z",
+      excerpt: { before: "", match: "poller", after: "" }, chat: { kind: "note", title: "" },
+      address: { note_id: "nnnnnnnn", section_id: "ssssssss" }, bookmarked: false },
+    { kind: "message", id: "message|aaaa|0|2", field: "text", time: "2026-11-01T08:00:00Z",
+      excerpt: { before: "", match: "poller", after: "" },
+      chat: { kind: "live", node: "poller-timeout", uid: "aaaaaaaaaaaaaaaa", title: "poller timeout", archived: false },
+      address: { segment: 0, record: 2 }, bookmarked: false },
+  ] }] });
+  const h = findFlow({ answers: [note] });
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  key(h, "Enter");
+  assert.equal(h.focusJumps[0].plan, "section");
+  const g = findFlow({ answers: [note] });
+  await typeQuery(g, "poller");
+  key(g, "ArrowDown"); key(g, "ArrowDown");
+  key(g, "ArrowRight");
+  await settle();
+  key(g, "Enter");
+  assert.equal(g.focusJumps.at(-1).plan, "composer", "the preview's jump is a keyboard jump too");
+});
+
+/* ---------- G10F3-U10: the ghost and its keys in Find ---------- */
+function ghostOf(h){
+  const m = /class="findghosttail">([^<]*)</.exec(h.roots.searchghost.innerHTML || "");
+  return m ? m[1] : "";
+}
+function typeRaw(h, text, caret){
+  h.roots.searchinput.value = text;
+  /* a real input puts its caret at the end of new text unless told otherwise */
+  h.roots.searchinput.selectionStart = caret === undefined ? text.length : caret;
+  h.roots.searchinput.dispatch("input", { target: h.roots.searchinput });
+}
+function keyWith(h, k){
+  let prevented = false;
+  key(h, k, { preventDefault(){ prevented = true; } });
+  return prevented;
+}
+
+test("G10F3-U10 the first letter at the start of the field shows its key as ghost text after the typed text", () => {
+  const h = findFlow();
+  typeRaw(h, "f");
+  assert.match(h.roots.searchghost.innerHTML, /class="findghosttyped">f</);
+  assert.equal(ghostOf(h), "iles:");
+  typeRaw(h, "f ");
+  assert.equal(ghostOf(h), "", "after a space there is no word left to complete");
+  typeRaw(h, "poller");
+  assert.equal(ghostOf(h), "", "a word no key starts is not completed");
+});
+
+test("G10F3-U10 Tab and → at the end accept the ghost: the key appears as typed, and its bare list runs", async () => {
+  const h = findFlow();
+  typeRaw(h, "f");
+  assert.equal(keyWith(h, "Tab"), true, "Tab is taken by the ghost");
+  assert.equal(h.roots.searchinput.value, "files:");
+  h.flush(0);
+  await settle();
+  assert.ok(h.requests.some((u) => /q=files%3A/.test(u)), "the bare key lists at once, as if typed");
+  typeRaw(h, "n");
+  assert.equal(keyWith(h, "ArrowRight"), true, "→ at the end takes the ghost");
+  assert.equal(h.roots.searchinput.value, "notes:");
+});
+
+test("G10F3-U10 → away from the end moves the caret and takes no ghost; Tab with no ghost keeps its normal role", () => {
+  const h = findFlow();
+  typeRaw(h, "f", 0);
+  assert.equal(ghostOf(h), "", "a caret away from the end shows no ghost");
+  assert.equal(keyWith(h, "ArrowRight"), false, "→ is left to the caret");
+  typeRaw(h, "poller");
+  assert.equal(keyWith(h, "Tab"), false, "no suggestion: Tab keeps its role");
+});
+
+test("G10F3-U10 Tab takes the chooser's highlighted option before the ghost", () => {
+  const h = findFlow();
+  typeRaw(h, "type:");
+  const opts = fq.chooserOptions("type", { filter: "", hasOrigin: true, chats: [] });
+  assert.equal(h.roots.searchchooser.innerHTML !== "", true, "the chooser is open");
+  assert.equal(keyWith(h, "Tab"), true);
+  assert.match(h.roots.searchtokens.innerHTML, new RegExp(opts[0].value), "the highlighted option becomes a chip (G7-2)");
+  assert.equal(h.roots.searchinput.value, "", "the typed key leaves the field with the chip");
+  assert.equal(h.roots.searchchooser.innerHTML, "", "and the chooser closes");
+});
+
+test("G10F3-U10 a tap on the ghost accepts it (touch)", () => {
+  const h = findFlow();
+  typeRaw(h, "c");
+  h.roots.searchghost.dispatch("click", { target: h.roots.searchghost });
+  assert.equal(h.roots.searchinput.value, "chats:");
+});
+
+test("G10F3-U10 no ghost during IME composition, and none when the text leaves the key", () => {
+  const h = findFlow();
+  h.roots.searchinput.dispatch("compositionstart", { data: "" });
+  typeRaw(h, "f");
+  assert.equal(ghostOf(h), "", "no ghost while composing");
+  h.roots.searchinput.dispatch("compositionend", { data: "f" });
+  typeRaw(h, "fi");
+  assert.equal(ghostOf(h), "les:", "each letter refines the ghost");
+});
+
+test("G10F3-U10 a page without a ghost element gets one in the field, hidden until a suggestion shows", () => {
+  const h = createFeature({});
+  delete h.roots.searchghost;
+  h.feature.bind();
+  const g = h.roots.searchghost;
+  assert.ok(g, "the ghost element is made");
+  assert.equal(g.id, "searchghost");
+  assert.equal(g.hidden, true, "hidden until there is a suggestion");
+  assert.equal(g.parentNode, h.roots.searchoverlay, "beside the input in the field");
+  h.feature.destroy();
+});
+
+test("G10F3-U10 a page whose field is missing gets no ghost element (nothing to attach it to)", () => {
+  const h = createFeature({});
+  delete h.roots.searchghost;
+  delete h.roots.searchinput;
+  h.feature.bind();
+  assert.equal(h.roots.searchghost, undefined, "no field, no ghost");
+  h.feature.destroy();
+});
+
+test("G10F3-U10 the ghost is laid over the input's own place in the field when the input has a place", () => {
+  const h = findFlow();
+  h.roots.searchinput.offsetLeft = 42;
+  h.roots.searchinput.offsetTop = 6;
+  h.roots.searchinput.offsetHeight = 30;
+  typeRaw(h, "f");
+  assert.equal(h.roots.searchghost.style.left, "42px");
+  assert.equal(h.roots.searchghost.style.top, "6px");
+  assert.equal(h.roots.searchghost.style.height, "30px");
+});
+
+test("G10F3-U10 a draft in the composer keeps its text when its caret is placed at the end (draft-preserving)", async () => {
+  const { focusAtEnd } = await import("../js/caret.js");
+  const fx = composerFixture("draft keeps here");
+  fx.prompt.ownerDocument = fx.doc;
+  focusAtEnd(fx.prompt);
+  assert.equal(fx.node.data, "draft keeps here", "the draft is not overwritten");
+  assert.equal(caretOf(fx.doc, fx.body).at, "draft keeps here".length, "the caret is at the end of the draft");
+});
+
+/* ---------- G10F3 coverage fill: the arms of the new code that the flows above do not take ---------- */
+test("G10F3 coverage: the shell's transport seam (assetURL) carries the text read and the image", async () => {
+  const asked = [];
+  const h = findFlow({
+    answers: [g10FileAnswer(g10FileRow())],
+    assetURL: (p) => "https://seam.example" + p,
+    assetFn: (url) => { asked.push(url); return { ok: true, status: 200, text: async () => "plan" }; },
+  });
+  await typeQuery(h, "plan");
+  key(h, "ArrowDown"); key(h, "ArrowRight"); await settle();
+  assert.equal(asked[0], "https://seam.example/api/nodes/poller-timeout/assets/cccccccccccccccc");
+  const img = find.findPreviewHTML(g10FileRow({ title: "p.png" }), { esc, assetHref: (p) => "/seamed" + p });
+  assert.match(img, /src="\/seamed\/api\/nodes\/poller-timeout\/assets\/cccccccccccccccc"/);
+});
+
+test("G10F3 coverage: moving to another row aborts the read in flight, and a superseded read writes nothing", async () => {
+  const pending = [];
+  const one = g10FileRow({ id: "file|one", title: "one.md" });
+  const two = g10FileRow({ id: "file|two", title: "two.md", file: { asset_id: "dddddddddddddddd", version: "e", availability: "present" } });
+  const h = findFlow({
+    answers: [findAnswerFixture({ sections: [{ name: "this_chat", total: 2, more: 0, next: "", rows: [one, two] }] })],
+    assetFn: (url, opts) => new Promise((resolve) => { pending.push({ url, opts, resolve }); }),
+  });
+  await typeQuery(h, "plan");
+  key(h, "ArrowDown"); key(h, "ArrowRight"); await settle();
+  assert.equal(pending.length, 1, "the first read starts");
+  key(h, "ArrowDown"); await settle();
+  assert.equal(pending[0].opts.signal.aborted, true, "moving on aborts the read in flight");
+  pending[1] && pending[1].resolve({ ok: true, status: 200, text: async () => "second" });
+  pending[0].resolve({ ok: true, status: 200, text: async () => "late" });
+  await settle();
+  assert.doesNotMatch(h.roots.searchpreview.innerHTML, /late/, "a superseded read writes nothing");
+});
+
+test("G10F3 coverage: a file that is not text starts no read; leaving a text file's preview ends its read", async () => {
+  const asked = [];
+  const h = findFlow({
+    answers: [g10FileAnswer(g10FileRow({ title: "archive.zip" }))],
+    assetFn: (url) => { asked.push(url); return { ok: true, status: 200, text: async () => "x" }; },
+  });
+  await typeQuery(h, "plan");
+  key(h, "ArrowDown"); key(h, "ArrowRight"); await settle();
+  assert.equal(asked.length, 0, "a non-text file asks for no bytes");
+  assert.match(h.roots.searchpreview.innerHTML, /No preview for this file type\./);
+});
+
+test("G10F3 coverage: a read that fails in transport says so, and an unreadable owner keeps the jump", async () => {
+  const h = findFlow({
+    answers: [g10FileAnswer(g10FileRow())],
+    assetFn: () => Promise.reject(new Error("offline")),
+    previewFn: () => Promise.reject(new Error("offline")),
+  });
+  await typeQuery(h, "plan");
+  key(h, "ArrowDown"); key(h, "ArrowRight"); await settle();
+  assert.match(h.roots.searchpreview.innerHTML, /The preview could not be loaded\./);
+  key(h, "ArrowLeft");
+  key(h, "Enter"); await settle();
+  assert.equal(h.jumps.length, 1, "the jump still happens");
+});
+
+test("G10F3 coverage: a file of a chat without a uid is jumped to with no owner lookup", async () => {
+  const h = findFlow({
+    answers: [g10FileAnswer(g10FileRow({ chat: { kind: "live", node: "poller-timeout", uid: "", title: "poller timeout", archived: false } }))],
+  });
+  await typeQuery(h, "plan");
+  key(h, "ArrowDown"); key(h, "Enter"); await settle();
+  assert.equal(h.jumps.length, 1);
+  assert.equal(h.owners.length, 0);
+  assert.equal(h.calls.filter((c) => c.url.startsWith("/api/preview")).length, 0, "no preview is asked for an uid-less chat");
+});
+
+test("G10F3 coverage: a click on the ghost with nothing to complete changes nothing", () => {
+  const h = findFlow();
+  typeRaw(h, "poller");
+  h.roots.searchghost.dispatch("click", { target: h.roots.searchghost });
+  assert.equal(h.roots.searchinput.value, "poller", "nothing to accept");
+});
+
+test("G10F3 coverage: a page with no ghost element and no field to draw it on still types and navigates", () => {
+  const h = createFeature({});
+  delete h.roots.searchghost;
+  h.roots.searchinput.parentNode = null;
+  h.feature.bind();
+  h.feature.open();
+  h.flush(0);
+  typeRaw(h, "f");
+  assert.equal(h.roots.searchinput.value, "f", "the field still takes the text");
+  assert.equal(h.roots.searchghost, undefined, "no element is drawn");
+  h.feature.destroy();
+});
+
+/* ---------- G10F4: R1 focus, R2 landing, F9 owner, U-11 new:, U-13 recents and modifiers ---------- */
+
+test("G10F4 R1: a result row can take the focus, so a restored visit can land on it", async () => {
+  const h = findFlow();
+  await typeQuery(h, "poller");
+  assert.match(h.roots.searchfeed.innerHTML, /id="find-row-0"[^>]*tabindex="-1"/);
+});
+
+test("G10F4 R1: a restored visit with no row element lands in the field, not outside Find", async () => {
+  const h = findFlow();
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  key(h, "Enter");
+  h.document.activeElement = { outside: true };
+  h.document.getElementById = () => null;
+  h.feature.open();
+  h.flush(0);
+  await settle();
+  assert.equal(h.document.activeElement, h.roots.searchinput, "the field takes the focus");
+});
+
+test("G10F4 R2: a keyboard jump lands on the composer when it takes a message, else on the chat title", () => {
+  assert.equal(find.jumpLanding("composer", { composerEditable: true }), "composer");
+  assert.equal(find.jumpLanding("composer", { composerEditable: false }), "title", "never the body");
+  assert.equal(find.jumpLanding("section", { composerEditable: false }), "section");
+});
+
+test("G10F4 F9: a file row with its owning turn jumps by that turn's address, with no preview fetch", async () => {
+  const row = { ...g10FileRow(), owner: { segment: 0, record: 3 } };
+  const h = findFlow({ answers: [g10FileAnswer(row)] });
+  await typeQuery(h, "release");
+  key(h, "ArrowDown");
+  key(h, "Enter");
+  assert.equal(h.jumps.length, 1);
+  assert.equal(h.jumps[0].record, 3, "the owning turn's record, not the file's own");
+  assert.equal(h.calls.filter(c => c.url.startsWith("/api/preview")).length, 0);
+});
+
+test("G10F4 U-11: ne completes to new:, while n alone stays notes:", () => {
+  const h = findFlow();
+  typeRaw(h, "ne");
+  assert.equal(ghostOf(h), "w:");
+  typeRaw(h, "n");
+  assert.equal(ghostOf(h), "otes:");
+});
+
+test("G10F4 U-11: new: is one command row; no search is sent; Enter opens New Activity with its text", async () => {
+  const h = findFlow();
+  const before = h.requests.length;
+  await typeQuery(h, "new: poller timeout");
+  assert.equal(h.requests.length, before, "the command sends no search request");
+  assert.match(h.roots.searchfeed.innerHTML, /Start a new activity: poller timeout/);
+  key(h, "ArrowDown");
+  key(h, "Enter");
+  assert.deepEqual(h.newActivity, ["poller timeout"]);
+  assert.equal(h.jumps.length, 0);
+});
+
+test("G10F4 U-13a: ↑ in the empty field steps back through recent searches; ↓ past the newest empties it", () => {
+  const h = findFlow();
+  h.storage._map.set("scimux-search-recents", JSON.stringify(["harbor sync", "poller timeout"]));
+  key(h, "ArrowUp");
+  assert.equal(h.roots.searchinput.value, "harbor sync");
+  key(h, "ArrowUp");
+  assert.equal(h.roots.searchinput.value, "poller timeout");
+  key(h, "ArrowDown");
+  assert.equal(h.roots.searchinput.value, "harbor sync");
+  key(h, "ArrowDown");
+  assert.equal(h.roots.searchinput.value, "", "past the newest, the field is empty again");
+});
+
+test("G10F4 U-13b: ⌥Enter copies the selected row's text and confirms it; no jump", async () => {
+  const h = findFlow();
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  key(h, "Enter", { altKey: true });
+  assert.equal(h.copies.length, 1);
+  assert.ok(h.copies[0].length > 0, "the copied text is the row's text");
+  assert.equal(h.effects.toasts.at(-1), "Copied.");
+  assert.equal(h.jumps.length, 0);
+});
+
+test("G10F4 U-13b: ⌘Enter on a file row downloads it and Find stays open", async () => {
+  const h = findFlow({ answers: [g10FileAnswer(g10FileRow())] });
+  await typeQuery(h, "release");
+  key(h, "ArrowDown");
+  key(h, "Enter", { metaKey: true });
+  assert.equal(h.downloads.length, 1);
+  assert.equal(h.roots.searchoverlay.hidden, false);
+  assert.equal(h.jumps.length, 0);
+});
+
+test("G10F4 U-13b: ⇧Enter opens the read-only preview window of the selected row; no jump", async () => {
+  const h = findFlow();
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  key(h, "Enter", { shiftKey: true });
+  assert.equal(h.effects.preview.length, 1);
+  assert.equal(h.jumps.length, 0);
+});
+
+test("G10F4 U-13b: the preview pane lists copy and window with their shortcuts; a file lists download", async () => {
+  const h = findFlow();
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  key(h, "ArrowRight");
+  assert.match(h.roots.searchpreview.innerHTML, /data-action="copy"[\s\S]*⌥Enter/);
+  assert.match(h.roots.searchpreview.innerHTML, /data-action="window"[\s\S]*⇧Enter/);
+  const f = findFlow({ answers: [g10FileAnswer(g10FileRow())] });
+  await typeQuery(f, "release");
+  key(f, "ArrowDown");
+  key(f, "ArrowRight");
+  assert.match(f.roots.searchpreview.innerHTML, /data-action="download"[\s\S]*⌘Enter/);
+});
+
+/* ---------- G10F4 coverage fill: every new arm is taken and named ---------- */
+
+test("G10F4 rowText copies the excerpt it shows, else the title, else nothing", () => {
+  assert.equal(find.rowText({ excerpt: { before: "a ", match: "b", after: " c" } }), "a b c");
+  assert.equal(find.rowText({ excerpt: {}, title: "the title" }), "the title");
+  assert.equal(find.rowText({}), "");
+});
+
+test("G10F4 the command row with no text reads Start a new activity alone", () => {
+  assert.equal(find.newCommandHTML("", esc).includes("Start a new activity</span>"), true);
+  assert.equal(find.newCommandHTML("ben's <b>", esc).includes("ben's &lt;b&gt;"), true, "its text is escaped");
+});
+
+test("G10F4 U-11: Enter in the field starts the command without a ↓ first", async () => {
+  const h = findFlow();
+  await typeQuery(h, "new: poller timeout");
+  key(h, "Enter");
+  assert.deepEqual(h.newActivity, ["poller timeout"]);
+});
+
+test("G10F4 U-11: a command typed over a search in flight aborts that search", async () => {
+  const h = findFlow();
+  typeRaw(h, "poller");
+  h.flush(0);
+  const inFlight = h.controllers.at(-1);
+  typeRaw(h, "new: x");
+  h.flush(0);
+  assert.equal(inFlight.signal.aborted, true);
+  assert.deepEqual(h.newActivity, []);
+});
+
+test("G10F4 U-11: a tap on the command row starts it", async () => {
+  const h = findFlow();
+  await typeQuery(h, "new: poller timeout");
+  h.roots.searchfeed.dispatch("click", { target: { closest: sel => sel === "[data-row]" ? { dataset: { row: "0" } } : null } });
+  assert.deepEqual(h.newActivity, ["poller timeout"]);
+});
+
+test("G10F4 U-11: a bare new: has no text to prefill", async () => {
+  const h = findFlow();
+  await typeQuery(h, "new:");
+  key(h, "Enter");
+  assert.deepEqual(h.newActivity, [""]);
+});
+
+test("G10F4 R1: a row that held the focus keeps it on the rebuilt list", async () => {
+  const h = findFlow();
+  await typeQuery(h, "poller");
+  let focusedRow = "";
+  h.document.activeElement = { id: "find-row-0" };
+  h.document.getElementById = (id) => (id.startsWith("find-row-") ? { focus(){ focusedRow = id; } } : null);
+  key(h, "ArrowDown");
+  assert.equal(focusedRow, "find-row-0", "the list keeps the focus after the rebuild");
+});
+
+test("G10F4 U-13b: with no clipboard the copy key confirms nothing and jumps nowhere", async () => {
+  const h = createFeature();
+  h.feature.bind();
+  h.feature.open();
+  h.feature.close();
+  const bare = findFlow({ copyText: undefined });
+  await typeQuery(bare, "poller");
+  key(bare, "ArrowDown");
+  key(bare, "Enter", { altKey: true });
+  assert.equal(bare.jumps.length, 0);
+});
+
+test("G10F4 U-13b: a copy the clipboard refuses says so; one it accepts confirms", async () => {
+  const refused = findFlow({ copyText: () => Promise.reject(new Error("denied")) });
+  await typeQuery(refused, "poller");
+  key(refused, "ArrowDown");
+  key(refused, "Enter", { altKey: true });
+  await settle();
+  assert.equal(refused.effects.toasts.at(-1), "Could not copy.");
+  const accepted = findFlow({ copyText: () => Promise.resolve() });
+  await typeQuery(accepted, "poller");
+  key(accepted, "ArrowDown");
+  key(accepted, "Enter", { altKey: true });
+  await settle();
+  assert.equal(accepted.effects.toasts.at(-1), "Copied.");
+});
+
+test("G10F4 U-13b: ⇧Enter on a chat or a note says it has no preview; a message opens its turn", async () => {
+  const chatRow = { kind: "chat", id: "chat|aaaa", field: "title", title: "poller timeout", time: "2026-09-20T12:00:00Z",
+    excerpt: { before: "", match: "", after: "" }, chat: { kind: "live", node: "poller-timeout", uid: "aaaaaaaaaaaaaaaa", title: "poller timeout" },
+    address: { segment: 0, record: 0 }, bookmarked: false };
+  const h = findFlow({ answers: [findAnswerFixture({ sections: [{ name: "this_chat", total: 1, more: 0, next: "", rows: [chatRow] }] })] });
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  key(h, "Enter", { shiftKey: true });
+  assert.equal(h.effects.toasts.at(-1), "This item has no preview.");
+  assert.equal(h.effects.preview.length, 0);
+  const noteRow = { kind: "note", id: "note|nnnn", field: "title", title: "poller notes", time: "", excerpt: { before: "", match: "", after: "" },
+    chat: { kind: "live", node: "", uid: "", title: "" }, address: { note_id: "nnnn", section_id: "ssss" }, bookmarked: false };
+  const n = findFlow({ answers: [findAnswerFixture({ sections: [{ name: "other_chats", total: 1, more: 0, next: "", rows: [noteRow] }] })] });
+  await typeQuery(n, "poller");
+  key(n, "ArrowDown");
+  key(n, "Enter", { shiftKey: true });
+  assert.equal(n.effects.toasts.at(-1), "This item has no preview.");
+  const m = findFlow();
+  await typeQuery(m, "poller");
+  key(m, "ArrowDown");
+  key(m, "Enter", { shiftKey: true });
+  assert.equal(m.effects.preview.length, 1, "a message's turn opens in the preview window");
+});
+
+test("G10F4 U-13b: the preview pane's copy and window buttons act on the previewed row", async () => {
+  const h = findFlow();
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  key(h, "ArrowRight");
+  h.roots.searchpreview.dispatch("click", { target: { closest: sel => sel === "[data-action]" ? { dataset: { action: "copy" } } : null } });
+  assert.equal(h.copies.length, 1);
+  h.roots.searchpreview.dispatch("click", { target: { closest: sel => sel === "[data-action]" ? { dataset: { action: "window" } } : null } });
+  assert.equal(h.effects.preview.length, 1);
+});
+
+test("G10F4 U-13b: ⌘Enter in the preview on a message does nothing; plain Enter there still jumps", async () => {
+  const h = findFlow();
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  key(h, "ArrowRight");
+  key(h, "Enter", { metaKey: true });
+  assert.equal(h.downloads.length, 0);
+  assert.equal(h.jumps.length, 0);
+  key(h, "Enter");
+  assert.equal(h.jumps.length, 1);
+});
+
+test("G10F4 F9 a file row without an owner still reads its turn by time", async () => {
+  const h = findFlow({ answers: [g10FileAnswer(g10FileRow())] });
+  await typeQuery(h, "release");
+  key(h, "ArrowDown");
+  key(h, "Enter");
+  assert.equal(h.jumps.length, 1);
+  assert.equal(h.jumps[0].record, 4, "the file's own record, as before");
+});
+
+test("G10F4 R2 jumpLanding reads a missing host as an editable-less chat: the title", () => {
+  assert.equal(find.jumpLanding("composer"), "title");
+});
+
+/* ---------- G10F5: the preview holds the focus (G10F4-2); a binary file is not shown as text (G10F4-3) ---------- */
+
+function inside(host, n){
+  for (let p = n; p; p = p.parentNode) if (p === host) return true;
+  return false;
+}
+
+/* browserFocus gives the fake page the focus rules a browser applies to what these tests assert:
+   the preview region starts hidden and takes the focus only once shown and with a tabindex; a
+   re-rendered element drops a focused descendant (a result row, a control in the pane) to the
+   body, and keeps the element itself; a key reaches Find only from a focused element inside
+   the overlay. The field ends up focused, as it does after Find opens. */
+function browserFocus(h){
+  const { roots, document: doc } = h;
+  const body = { tagName: "BODY" };
+  const pane = roots.searchpreview;
+  pane.hidden = true;
+  roots.searchoverlay.appendChild(pane);
+  doc.activeElement = body;
+  for (const host of [roots.searchfeed, pane]){
+    let html = host.innerHTML;
+    Object.defineProperty(host, "innerHTML", {
+      configurable: true,
+      get(){ return html; },
+      set(v){
+        html = v;
+        const a = doc.activeElement;
+        if (a !== host && inside(host, a)) doc.activeElement = body;
+      },
+    });
+  }
+  doc.getElementById = (id) => {
+    if (id.indexOf("find-row-") !== 0 || roots.searchfeed.innerHTML.indexOf('id="' + id + '"') < 0) return null;
+    return { id, parentNode: roots.searchfeed, focus(){ doc.activeElement = this; } };
+  };
+  pane.focus = () => {
+    if (pane.hidden || pane.attrs.tabindex !== "-1") return;
+    doc.activeElement = pane;
+  };
+  roots.searchinput.focus();
+}
+
+function keyFocused(h, k, extra = {}){
+  if (inside(h.roots.searchoverlay, h.document.activeElement)) key(h, k, extra);
+}
+
+test("G10F5 focus: the preview region is focusable (tabindex -1) once Find is bound", () => {
+  const h = findFlow({ answers: [findAnswerFixture()] });
+  assert.equal(h.roots.searchpreview.attrs.tabindex, "-1");
+});
+
+test("G10F5 focus: → opens the preview with the focus on the preview region, inside Find", async () => {
+  const h = findFlow({ answers: [findAnswerFixture()] });
+  browserFocus(h);
+  await typeQuery(h, "poller");
+  keyFocused(h, "ArrowDown");
+  keyFocused(h, "ArrowRight");
+  await settle();
+  assert.equal(h.roots.searchpreview.hidden, false, "the preview is shown");
+  assert.equal(h.document.activeElement, h.roots.searchpreview, "the preview region holds the focus");
+});
+
+test("G10F5 focus: ↓ in the open preview moves the selection, and the window's arrival keeps the focus", async () => {
+  const h = findFlow({ answers: [findAnswerFixture()] });
+  browserFocus(h);
+  await typeQuery(h, "poller");
+  keyFocused(h, "ArrowDown");
+  keyFocused(h, "ArrowRight");
+  await settle();
+  keyFocused(h, "ArrowDown");
+  await settle();
+  assert.match(h.roots.searchfeed.innerHTML, /id="find-row-1"[^>]*aria-selected="true"/, "the selection followed ↓");
+  assert.equal(h.document.activeElement, h.roots.searchpreview, "the focus stayed in the preview");
+});
+
+test("G10F5 focus: ← closes the preview and the focus returns to the row it came from", async () => {
+  const h = findFlow({ answers: [findAnswerFixture()] });
+  browserFocus(h);
+  await typeQuery(h, "poller");
+  keyFocused(h, "ArrowDown");
+  keyFocused(h, "ArrowRight");
+  await settle();
+  keyFocused(h, "ArrowLeft");
+  await settle();
+  assert.equal(h.roots.searchpanel.dataset.zone, "list");
+  assert.equal(h.roots.searchpreview.hidden, true, "the preview is hidden");
+  assert.equal(h.document.activeElement.id, "find-row-0", "the focus is on the row");
+});
+
+test("G10F5 focus: ⌘Enter on a file row downloads it after the preview is closed with ←", async () => {
+  const h = findFlow({ answers: [g10FileAnswer(g10FileRow())], assetFn: () => ({ ok: true, status: 200, text: async () => "x" }) });
+  browserFocus(h);
+  await typeQuery(h, "plan");
+  keyFocused(h, "ArrowDown");
+  keyFocused(h, "ArrowRight");
+  await settle();
+  keyFocused(h, "ArrowLeft");
+  keyFocused(h, "Enter", { metaKey: true });
+  assert.equal(h.downloads.length, 1, "the file downloads from the list");
+  assert.equal(h.roots.searchoverlay.hidden, false, "Find stays open");
+});
+
+test("G10F5 focus: Enter in the open preview downloads the file, from the focused preview", async () => {
+  const h = findFlow({ answers: [g10FileAnswer(g10FileRow())], assetFn: () => ({ ok: true, status: 200, text: async () => "x" }) });
+  browserFocus(h);
+  await typeQuery(h, "plan");
+  keyFocused(h, "ArrowDown");
+  keyFocused(h, "ArrowRight");
+  await settle();
+  keyFocused(h, "Enter");
+  assert.equal(h.downloads.length, 1);
+});
+
+test("G10F5 focus: a focused control in the pane that a re-render removes hands the focus to the pane, not the body", async () => {
+  const h = findFlow({ answers: [findAnswerFixture()] });
+  browserFocus(h);
+  await typeQuery(h, "poller");
+  keyFocused(h, "ArrowDown");
+  keyFocused(h, "ArrowRight");
+  await settle();
+  const control = el("button");
+  h.roots.searchpreview.appendChild(control);
+  h.document.activeElement = control;
+  keyFocused(h, "ArrowDown");
+  await settle();
+  assert.equal(h.document.activeElement, h.roots.searchpreview, "the pane is re-drawn and keeps the focus");
+});
+
+function textFileFlow(text){
+  return findFlow({
+    answers: [g10FileAnswer(g10FileRow())],
+    assetFn: () => ({ ok: true, status: 206, text: async () => text }),
+  });
+}
+async function openTextPreview(h){
+  await typeQuery(h, "plan");
+  key(h, "ArrowDown");
+  key(h, "ArrowRight");
+  await settle();
+}
+
+test("G10F5 text: a file whose first bytes hold a control character says there is no text preview", async () => {
+  const h = textFileFlow("\u0000\u0001PK\u0003\u0004 binary");
+  await openTextPreview(h);
+  assert.match(h.roots.searchpreview.innerHTML, /No text preview for this file/);
+  assert.doesNotMatch(h.roots.searchpreview.innerHTML, /findpreviewtext/, "no mojibake is drawn");
+});
+
+test("G10F5 text: an invalid UTF-8 byte (a replacement character inside the text) says there is no text preview", async () => {
+  const h = textFileFlow("Caf� au lait\nsecond line");
+  await openTextPreview(h);
+  assert.match(h.roots.searchpreview.innerHTML, /No text preview for this file/);
+  assert.doesNotMatch(h.roots.searchpreview.innerHTML, /findpreviewtext/);
+});
+
+test("G10F5 text: tab, newline and carriage return are text", async () => {
+  const h = textFileFlow("name\tvalue\r\nAda\tBen\n");
+  await openTextPreview(h);
+  assert.ok(h.roots.searchpreview.innerHTML.includes('<pre class="findpreviewtext">name\tvalue\r\nAda\tBen\n</pre>'));
+  assert.doesNotMatch(h.roots.searchpreview.innerHTML, /No text preview for this file/);
+});
+
+test("G10F5 text: a range that ends inside a multi-byte character is still text, without its cut character", async () => {
+  const h = textFileFlow("plain text ok�");
+  await openTextPreview(h);
+  assert.ok(h.roots.searchpreview.innerHTML.includes('<pre class="findpreviewtext">plain text ok</pre>'));
+});
+
+test("G10F5 coverage: a page with no preview element still binds Find and takes text", () => {
+  const h = createFeature({});
+  delete h.roots.searchpreview;
+  h.feature.bind();
+  h.feature.open();
+  h.flush(0);
+  typeRaw(h, "f");
+  assert.equal(h.roots.searchinput.value, "f", "the field still takes the text");
+  h.feature.destroy();
+});
+
+test("G10F5 focus: a file's text that arrives after ⇧Enter has closed Find does not take the focus back", async () => {
+  let arrive = null;
+  const h = findFlow({ answers: [g10FileAnswer(g10FileRow())], assetFn: () => new Promise(r => { arrive = r; }) });
+  browserFocus(h);
+  await typeQuery(h, "plan");
+  keyFocused(h, "ArrowDown");
+  keyFocused(h, "ArrowRight");
+  await settle();
+  keyFocused(h, "Enter", { shiftKey: true });
+  assert.equal(h.roots.searchoverlay.hidden, true, "Find is closed");
+  assert.equal(h.effects.preview.length, 1, "the preview window opened");
+  arrive({ ok: true, status: 206, text: async () => "late text" });
+  await settle();
+  assert.notEqual(h.document.activeElement, h.roots.searchpreview, "a closed Find takes no focus");
+});
+
+/* ---------- G13c S6: People rows in Find (U-9, U-15, U-8) ---------- */
+const PEOPLE_IDS = { server: "1".repeat(32), owner: "3".repeat(32), chat: "4".repeat(16), generation: "6".repeat(16) };
+const PEOPLE_INSTANCE = "e".repeat(32);
+const PEOPLE_UID = "team:" + [PEOPLE_IDS.server, PEOPLE_IDS.owner, PEOPLE_IDS.chat, PEOPLE_IDS.generation].join("/");
+const PEOPLE_ATTACH = "/api/team/subscriptions/" + [PEOPLE_IDS.server, PEOPLE_IDS.owner, PEOPLE_IDS.chat, PEOPLE_IDS.generation].join("/");
+
+/* peopleRow is a comment row as /api/search carries it: its copy identity, address and writer. */
+function peopleRow(extra = {}) {
+  return {
+    kind: "comment", id: "comment|" + "1".repeat(8) + "|0|1", field: "text", time: "2026-11-14T09:01:00Z",
+    excerpt: { before: "Ada: ", match: "quarry", after: " merged" },
+    chat: { kind: "people", uid: PEOPLE_UID, title: "poller timeout", archived: false },
+    address: { log: "comments", seq: 1 },
+    people: { scope: "shared", server: PEOPLE_IDS.server, owner: PEOPLE_IDS.owner, chat: PEOPLE_IDS.chat,
+      generation: PEOPLE_IDS.generation, copy_instance: PEOPLE_INSTANCE, author: "a".repeat(32), author_name: "Ada", provenance: "" },
+    ...extra,
+  };
+}
+
+/* peopleFileRow is a file a People comment carries: its name, asset id and availability. */
+function peopleFileRow(name = "photo.png") {
+  return peopleRow({
+    kind: "file", id: "file|" + "1".repeat(8) + "|0|1", field: "filename", title: name,
+    excerpt: { before: "", match: name, after: "" },
+    file: { asset_id: "b".repeat(16), version: "c".repeat(64), availability: "present" },
+  });
+}
+
+test("S6: a People comment reads as a Comment by its author in its chat at its local time", () => {
+  const html = find.findRowHTML(peopleRow(), { esc });
+  assert.match(html, /<span class="findkind">Comment<\/span>/);
+  assert.match(html, /<span class="findchat">poller timeout<\/span>/);
+  assert.match(html, /Ada<\/span><span class="findsep"[^>]*> · <\/span><span class="findchat">poller timeout/, "author · chat · time");
+  assert.match(html, /<time class="findwhen" datetime="2026-11-14T09:01:00Z"/);
+});
+
+test("S6: a room reads as a Room and a shared chat as a People chat, both with the chat's icon", () => {
+  const room = find.findRowHTML({ kind: "chat", id: "chat|r", field: "title", time: "", excerpt: {},
+    chat: { kind: "people", uid: PEOPLE_UID, title: "seminar" }, people: { scope: "group" } }, { esc });
+  assert.match(room, /<span class="findkind">Group<\/span>/);
+  assert.match(room, /data-icon="rectangle-list"/);
+  const shared = find.findRowHTML({ kind: "chat", id: "chat|s", field: "title", time: "", excerpt: {},
+    chat: { kind: "people", uid: PEOPLE_UID, title: "poller timeout" }, people: { scope: "shared" } }, { esc });
+  assert.match(shared, /<span class="findkind">People chat<\/span>/);
+});
+
+test("S6: forwarded AI text is never a person's words; agent output names its agent", () => {
+  const plain = { excerpt: { before: "", match: "quarry", after: "" } };
+  const forwarded = find.findRowHTML(peopleRow({ ...plain, kind: "message",
+    people: { ...peopleRow().people, provenance: "forwarded" } }), { esc });
+  assert.match(forwarded, /Forwarded AI text/);
+  assert.doesNotMatch(forwarded, /Ada/, "the forwarder is not the text's author");
+  const named = find.findRowHTML(peopleRow({ kind: "message",
+    people: { ...peopleRow().people, provenance: "agent", agent: "Carla" } }), { esc });
+  assert.match(named, /Carla · agent/);
+  const unnamed = find.findRowHTML(peopleRow({ kind: "message",
+    people: { ...peopleRow().people, provenance: "agent", agent: "" } }), { esc });
+  assert.match(unnamed, /Agent · agent/);
+});
+
+test("S6: a People row with no writer names no one; a writer the roster does not name is an unknown person", () => {
+  const plain = { excerpt: { before: "", match: "quarry", after: "" } };
+  const none = find.findRowHTML(peopleRow({ ...plain, people: { ...peopleRow().people, author: "", author_name: "" } }), { esc });
+  assert.match(none, /<span class="findmeta"><span class="findchat">poller timeout<\/span>/, "the meta starts at the chat");
+  const unknown = find.findRowHTML(peopleRow({ ...plain, people: { ...peopleRow().people, author_name: "" } }), { esc });
+  assert.match(unknown, /Unknown person/);
+});
+
+test("S6: a comment's kind icon is the comments glyph; a missing kind has none", () => {
+  assert.match(find.findIconSVG("comment"), /data-icon="comments"/);
+  assert.equal(find.findIconSVG("nothing"), "");
+});
+
+test("P2: people: and groups: show the users and user-group glyphs, the users glyph shared with the app", () => {
+  const users = FA_ICONS.solid_users, group = FA_ICONS["solid_user-group"];
+  const people = find.findIconSVG("people");
+  assert.match(people, /data-icon="users"/);
+  assert.ok(people.includes(`viewBox="${users[0]}"`), "people viewBox");
+  assert.ok(people.includes(`d="${users[1]}"`), "people path is the app's own users glyph, verbatim");
+  const groups = find.findIconSVG("groups");
+  assert.match(groups, /data-icon="user-group"/);
+  assert.ok(groups.includes(`viewBox="${group[0]}"`), "groups viewBox");
+  assert.ok(groups.includes(`d="${group[1]}"`), "groups path is Font Awesome Free user-group, verbatim");
+  assert.ok(find.FA_USERS && find.FA_USERS.d === users[1], "the app's ICON_USERS reads the same exported glyph");
+});
+
+test("S6: a People row's target carries its copy identity, its address and, for a file, its attachment path and name", () => {
+  const t = find.findTarget(peopleRow());
+  assert.deepEqual(t.people, { server: PEOPLE_IDS.server, owner: PEOPLE_IDS.owner, chat: PEOPLE_IDS.chat,
+    generation: PEOPLE_IDS.generation, copy_instance: PEOPLE_INSTANCE, log: "comments", seq: 1 });
+  const f = find.findTarget(peopleFileRow("photo.png"));
+  assert.equal(f.path, PEOPLE_ATTACH + "/attachments/1/" + "b".repeat(16) + "?copy_instance=" + PEOPLE_INSTANCE);
+  assert.equal(f.name, "photo.png");
+  const local = find.findTarget({ kind: "file", title: "plan.md", file: { asset_id: "9".repeat(16), availability: "present" },
+    chat: { node: "poller-timeout" }, address: {} });
+  assert.equal(local.path, "/api/nodes/poller-timeout/assets/" + "9".repeat(16));
+  assert.equal(local.name, "plan.md");
+});
+
+test("S6 (U-8): a keyboard jump to a People row asks the composer; a tap asks nothing", () => {
+  assert.equal(find.jumpFocusPlan({ ...find.findTarget(peopleRow()), via: "key" }), "composer");
+  assert.equal(find.jumpFocusPlan({ ...find.findTarget(peopleRow()), via: "tap" }), null);
+});
+
+test("S6: a People message's preview asks no turn window: it shows the excerpt and offers Open", async () => {
+  const row = peopleRow({ kind: "message", id: "message|" + "1".repeat(8) + "|0|2", address: { log: "mirror", seq: 2 } });
+  const h = findFlow({ wide: true, answers: [findAnswerFixture({ sections: [{ name: "other_chats", total: 1, more: 0, next: "", rows: [row] }] })] });
+  await typeQuery(h, "quarry");
+  key(h, "ArrowDown");
+  key(h, "ArrowRight");
+  await settle();
+  assert.equal(h.calls.filter(c => c.url.startsWith("/api/preview")).length, 0, "no /api/preview for a team uid");
+  assert.match(h.roots.searchpreview.innerHTML, /Ada/);
+  assert.match(h.roots.searchpreview.innerHTML, /<mark>quarry<\/mark>/);
+  assert.match(h.roots.searchpreview.innerHTML, /data-action="jump"/);
+});
+
+test("S6: a People file's preview shows the image through its attachment route and says its real name", async () => {
+  const h = routeFlow(peopleFileRow("photo.png"), { wide: true });
+  await typeQuery(h, "photo");
+  key(h, "ArrowDown");
+  key(h, "ArrowRight");
+  await settle();
+  assert.match(h.roots.searchpreview.innerHTML, /photo\.png/);
+  assert.match(h.roots.searchpreview.innerHTML, /src="\/api\/team\/subscriptions\/.*\/attachments\/1\/b+\?copy_instance=e+/);
+  assert.equal(h.calls.filter(c => c.url.includes("/api/nodes/")).length, 0, "no local asset route for a People file");
+});
+
+test("S6: Enter in a People file's preview downloads it through the attachment route under its real name", async () => {
+  const h = routeFlow(peopleFileRow("photo.png"), { wide: true });
+  await typeQuery(h, "photo");
+  key(h, "ArrowDown");
+  key(h, "ArrowRight");
+  key(h, "Enter");
+  assert.equal(h.downloads.length, 1);
+  assert.equal(h.downloads[0].name, "photo.png");
+  assert.match(h.downloads[0].path, /\/attachments\/1\/b+\?copy_instance=/);
+  assert.equal(h.roots.searchoverlay.hidden, false, "Find stays open");
+});
+
+test("S6: Enter on a People comment jumps to it by key, with its copy identity and address", async () => {
+  const h = routeFlow(peopleRow(), { wide: true });
+  await typeQuery(h, "quarry");
+  key(h, "ArrowDown");
+  key(h, "Enter");
+  assert.equal(h.jumps.length, 1);
+  assert.equal(h.jumps[0].people.log, "comments");
+  assert.equal(h.jumps[0].people.seq, 1);
+  assert.equal(h.roots.searchoverlay.hidden, true);
+});
+
+/* G13c S6 coverage: a People row with no address, copy instance or title names empty parts,
+   never "undefined" (each fallback is one branch arm of the People target and path). */
+test("S6 coverage: a People file with no address, asset, copy instance or title, and a People chat with no address, names empty parts", () => {
+  const noAddr = { ...peopleFileRow("photo.png"), address: undefined };
+  const a = find.findTarget(noAddr);
+  assert.equal(a.path, PEOPLE_ATTACH + "/attachments/0/" + "b".repeat(16) + "?copy_instance=" + PEOPLE_INSTANCE);
+  const noAsset = peopleFileRow("photo.png");
+  noAsset.file = { availability: "present" };
+  assert.equal(find.findTarget(noAsset).path, PEOPLE_ATTACH + "/attachments/1/?copy_instance=" + PEOPLE_INSTANCE);
+  const noInstance = peopleFileRow("photo.png");
+  noInstance.people = { ...noInstance.people, copy_instance: undefined };
+  const b = find.findTarget(noInstance);
+  assert.equal(b.people.copy_instance, "");
+  assert.match(b.path, /copy_instance=$/);
+  const untitled = find.findTarget(peopleFileRow(""));
+  assert.equal(untitled.name, "");
+  const chat = find.findTarget({ kind: "chat", id: "chat|r", chat: { kind: "people", uid: PEOPLE_UID, title: "seminar" },
+    people: { scope: "group", server: PEOPLE_IDS.server, owner: PEOPLE_IDS.owner, chat: PEOPLE_IDS.chat, generation: PEOPLE_IDS.generation } });
+  assert.deepEqual(chat.people, { server: PEOPLE_IDS.server, owner: PEOPLE_IDS.owner, chat: PEOPLE_IDS.chat,
+    generation: PEOPLE_IDS.generation, copy_instance: "", log: "", seq: 0 });
+  assert.equal(chat.path, undefined, "a chat has no attachment path");
+});
+
+/* ---------- G13c F11: a typed query is sent in the next animation frame ---------- */
+test("F11: a typed query is sent in the next frame; the 180 ms debounce is gone", async () => {
+  assert.equal("SEARCH_DEBOUNCE_MS" in find, false, "no typed-query debounce constant");
+  const h = findFlow();
+  h.roots.searchinput.value = "poller";
+  h.roots.searchinput.dispatch("input", { target: h.roots.searchinput });
+  h.flush(0);
+  await settle();
+  assert.equal(h.requests.length, 1, "one request after the frame, with no delay");
+  assert.match(h.requests[0], /q=poller/);
+});
+
+test("F11: keystrokes within one frame send one request, for the text as it is at the frame", async () => {
+  const h = findFlow();
+  for (const v of ["poll", "poller", "poller t"]) {
+    h.roots.searchinput.value = v;
+    h.roots.searchinput.dispatch("input", { target: h.roots.searchinput });
+  }
+  h.flush(0);
+  await settle();
+  assert.equal(h.requests.length, 1, "coalesced into one request");
+  assert.match(decodeURIComponent(h.requests[0]), /q=poller t/);
+});
+
+test("F11: a newer typed query aborts the request in flight, and only the newer answer shows", async () => {
+  const signals = [];
+  const answer = { ok: true, json: async () => ({ query: "", groups: [], partial: false, find: findAnswerFixture() }) };
+  const h = createFeature({
+    fetch: (url, opts) => {
+      signals.push(opts.signal);
+      if (signals.length > 1) return Promise.resolve(answer);
+      return new Promise((_, reject) => opts.signal.addEventListener("abort", () =>
+        reject(Object.assign(new Error("aborted"), { name: "AbortError" }))));
+    },
+    extraDeps: { origin: () => null, wide: () => true, zone: "UTC" },
+  });
+  h.feature.bind();
+  h.feature.open();
+  h.roots.searchinput.value = "poller";
+  h.roots.searchinput.dispatch("input", { target: h.roots.searchinput });
+  h.flush(0);
+  h.roots.searchinput.value = "poller t";
+  h.roots.searchinput.dispatch("input", { target: h.roots.searchinput });
+  h.flush(0);
+  await settle();
+  assert.equal(signals.length, 2, "one request per query");
+  assert.equal(signals[0].aborted, true, "the older request is aborted");
+  assert.match(h.roots.searchfeed.innerHTML, /findrow/, "the newer answer shows");
+});
+
+/* ---------- G13c F13: shortcut labels per platform (⌘ and ⌥ on Apple, Ctrl and Alt elsewhere) ---------- */
+test("F13: a file's preview names ⌘ and ⇧ on Apple platforms, and Ctrl and Shift elsewhere", () => {
+  const file = { kind: "file", id: "file|1", field: "filename", title: "photo.png", time: "", excerpt: { match: "photo.png" },
+    chat: { node: "poller-timeout", title: "poller timeout" }, file: { asset_id: "9".repeat(16), availability: "present" } };
+  const elsewhere = find.findPreviewHTML(file, { esc, apple: false });
+  assert.match(elsewhere, /Download <kbd>Ctrl\+Enter<\/kbd>/);
+  assert.match(elsewhere, /Preview <kbd>Shift\+Enter<\/kbd>/);
+  assert.doesNotMatch(elsewhere, /⌘|⇧/, "no Apple modifier glyph off Apple");
+  const apple = find.findPreviewHTML(file, { esc, apple: true });
+  assert.match(apple, /Download <kbd>⌘Enter<\/kbd>/);
+  assert.match(apple, /Preview <kbd>⇧Enter<\/kbd>/);
+});
+
+test("F13: a message's preview names Alt for Copy elsewhere and ⌥ on Apple platforms", () => {
+  const msg = { kind: "message", id: "message|1", field: "text", time: "", excerpt: { before: "x ", match: "poller", after: "" },
+    chat: { node: "poller-timeout", title: "poller timeout" }, address: { segment: 0, record: 2 } };
+  assert.match(find.findPreviewHTML(msg, { esc, apple: false }), /Copy text <kbd>Alt\+Enter<\/kbd>/);
+  assert.match(find.findPreviewHTML(msg, { esc, apple: true }), /Copy text <kbd>⌥Enter<\/kbd>/);
+});
+
+test("F13: the feature asks its shell for the platform, so a file's preview off Apple says Ctrl+Enter", async () => {
+  const row = { kind: "file", id: "file|aaaa|0|4", field: "filename", time: "2026-11-01T08:05:00Z", title: "photo.png",
+    excerpt: { before: "", match: "photo.png", after: "" },
+    chat: { kind: "live", node: "poller-timeout", uid: "aaaaaaaaaaaaaaaa", title: "poller timeout", archived: false },
+    address: { segment: 0, record: 4 }, file: { asset_id: "9".repeat(16), availability: "present" }, bookmarked: false };
+  const h = routeFlow(row, { wide: true, isApple: () => false });
+  await typeQuery(h, "photo");
+  key(h, "ArrowDown");
+  key(h, "ArrowRight");
+  await settle();
+  assert.match(h.roots.searchpreview.innerHTML, /Download <kbd>Ctrl\+Enter<\/kbd>/);
+});
+
+/* ---------- G13c F12: Enter in a file's preview downloads it under the file's real name ---------- */
+test("F12: Enter in a local file's preview downloads it under its real name (one path with ⌘Enter from the list)", async () => {
+  const row = { kind: "file", id: "file|aaaa|0|4", field: "filename", time: "2026-11-01T08:05:00Z", title: "photo.png",
+    excerpt: { before: "", match: "photo.png", after: "" },
+    chat: { kind: "live", node: "poller-timeout", uid: "aaaaaaaaaaaaaaaa", title: "poller timeout", archived: false },
+    address: { segment: 0, record: 4 }, file: { asset_id: "9".repeat(16), availability: "present" }, bookmarked: false };
+  const h = routeFlow(row, { wide: true });
+  await typeQuery(h, "photo");
+  key(h, "ArrowDown");
+  key(h, "ArrowRight");
+  key(h, "Enter");
+  assert.equal(h.downloads.length, 1);
+  assert.equal(h.downloads[0].name, "photo.png", "the file's own name, not the server's generated name");
+  assert.equal(h.downloads[0].path, "/api/nodes/poller-timeout/assets/" + "9".repeat(16));
+  key(h, "ArrowLeft");
+  key(h, "ArrowDown");
+  key(h, "Enter", { metaKey: true });
+  assert.equal(h.downloads.length, 2, "⌘Enter from the list downloads the same way");
+  assert.equal(h.downloads[1].name, "photo.png");
 });

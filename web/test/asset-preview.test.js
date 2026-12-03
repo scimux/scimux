@@ -144,3 +144,46 @@ test("preview default no-op revoker safely handles an owned URL", () => {
   preview.close();
   preview.destroy();
 });
+
+/* ---------- G7: the inline file preview of the Find pane (no overlay) ---------- */
+
+import * as ap from "../js/asset-preview.js";
+
+test("assetInlineHTML: an image shows its bytes; any other file shows its name and no image", () => {
+  const img = ap.assetInlineHTML({ name: "shot.png", src: "/api/nodes/poller-timeout/assets/a_2", availability: "present" });
+  assert.match(img, /<img class="findthumb" src="\/api\/nodes\/poller-timeout\/assets\/a_2" alt="shot\.png"/);
+  const doc = ap.assetInlineHTML({ name: "plan.md", src: "/api/nodes/poller-timeout/assets/a_1", availability: "present" });
+  assert.doesNotMatch(doc, /<img/);
+  assert.match(doc, /plan\.md/);
+});
+
+test("assetInlineHTML: unavailable bytes say so, show no image and no source; names are escaped", () => {
+  const gone = ap.assetInlineHTML({ name: "<b>x</b>.png", src: "/api/nodes/n/assets/a", availability: "archived" });
+  assert.doesNotMatch(gone, /<img/);
+  assert.match(gone, /not available/);
+  assert.match(gone, /&lt;b&gt;x&lt;\/b&gt;/);
+});
+
+test("assetDownload: a transient link with the resolved URL is appended, clicked, then removed", () => {
+  const log = [];
+  const doc = {
+    createElement: () => ({
+      click(){ log.push(["click", this.href, this.download]); },
+      remove(){ log.push(["remove"]); },
+    }),
+    body: { appendChild(link){ log.push(["append", link.href]); } },
+  };
+  ap.assetDownload(doc, "/transport/api/nodes/poller-timeout/assets/a_1", "");
+  assert.deepEqual(log, [
+    ["append", "/transport/api/nodes/poller-timeout/assets/a_1"],
+    ["click", "/transport/api/nodes/poller-timeout/assets/a_1", ""],
+    ["remove"],
+  ]);
+});
+
+test("setAssetLink names the download and points at the resolved URL", () => {
+  const link = {};
+  ap.setAssetLink(link, "/transport/api/nodes/n/assets/a_2", "plan.md");
+  assert.equal(link.href, "/transport/api/nodes/n/assets/a_2");
+  assert.equal(link.download, "plan.md");
+});

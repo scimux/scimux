@@ -189,7 +189,8 @@ func TestHandleSearchGroupsAndOrdering(t *testing.T) {
 	}
 }
 
-// Archived logs join the corpus; a header-less log becomes legacy: and non-forkable.
+// Deleted chats (sessions/archive), with or without a meta header, are left out
+// of the legacy groups as well as of Find (U-5).
 func TestHandleSearchIncludesArchivedAndLegacy(t *testing.T) {
 	f := &fakeTmux{}
 	a := newTestApp(t, f)
@@ -198,46 +199,13 @@ func TestHandleSearchIncludesArchivedAndLegacy(t *testing.T) {
 		sessionlog.NewMeta("dead", "claude", "", "", a.home),
 		sessionlog.Event{T: "user", Text: "the frobnicate ritual", Time: "2026-07-10T00:00:00Z"},
 	)
-	// No meta header → legacy identity, non-forkable.
 	appendLog(t, a, filepath.Join("archive", "ancient.jsonl"),
 		sessionlog.Event{T: "user", Text: "frobnicate again", Time: "2026-07-11T00:00:00Z"},
 	)
 
 	out := doSearch(t, a, "frobnicate")
-	if len(out.Groups) != 2 {
-		t.Fatalf("groups = %d, want 2: %+v", len(out.Groups), out.Groups)
-	}
-	var dead, legacy bool
-	for _, g := range out.Groups {
-		if g.Kind != "archived" {
-			t.Errorf("group kind = %q, want archived", g.Kind)
-		}
-		switch {
-		case g.UID != "" && g.UID[:7] == "legacy:":
-			legacy = true
-			if g.Forkable {
-				t.Errorf("legacy (no-uid) group must not be forkable")
-			}
-			// The legacy uid must be a path relative to the archive dir, never the
-			// absolute on-disk path (that would leak the local data directory).
-			if g.UID != "legacy:ancient.jsonl" {
-				t.Errorf("legacy uid = %q, want relative %q", g.UID, "legacy:ancient.jsonl")
-			}
-			if strings.Contains(g.UID, a.sessionsDir) {
-				t.Errorf("legacy uid %q leaks the absolute data dir", g.UID)
-			}
-		case g.Title == "dead":
-			dead = true
-			if g.UID == "" || g.UID[:7] == "legacy:" {
-				t.Errorf("dead group should have a real uid, got %q", g.UID)
-			}
-			if !g.Forkable {
-				t.Errorf("archived log with meta + existing dir should be forkable")
-			}
-		}
-	}
-	if !dead || !legacy {
-		t.Errorf("expected both dead and legacy groups, got dead=%v legacy=%v", dead, legacy)
+	if len(out.Groups) != 0 {
+		t.Fatalf("groups = %+v, want no deleted chat", out.Groups)
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"sync"
 
 	"github.com/scimux/scimux/internal/backend"
+	"github.com/scimux/scimux/internal/findindex"
 )
 
 // splitRuntime is the process boundary in one place: the muxer, its private
@@ -16,6 +17,8 @@ type splitRuntime struct {
 	core        *backend.Server
 	web         *webSupervisor
 	stopRecover context.CancelFunc
+	find        *findindex.Runner
+	stopFind    func()
 	command     *Command
 	closeOnce   sync.Once
 	closeErr    error
@@ -98,6 +101,12 @@ func startSplitRuntime(ctx context.Context, a *app, cmd *Command, executable str
 		return nil, err
 	}
 
+	// The index starts after the listener and ownership are published, and its
+	// first pass runs in the background, so Listen is never delayed by it.
+	r.find = findindex.NewRunner(a.findSources())
+	a.setFindRunner(r.find)
+	r.stopFind = r.find.Start(ctx)
+
 	recoverCtx, stopRecover := context.WithCancel(ctx)
 	r.stopRecover = stopRecover
 	go web.Recover(recoverCtx, executable, opts.report)
@@ -124,6 +133,9 @@ func (r *splitRuntime) QuiesceForExec() error {
 	r.closeOnce.Do(func() {
 		if r.stopRecover != nil {
 			r.stopRecover()
+		}
+		if r.stopFind != nil {
+			r.stopFind()
 		}
 		if r.muxer != nil && r.muxer.app != nil {
 			r.muxer.app.prepareWebUpdate = nil
@@ -158,6 +170,9 @@ func (r *splitRuntime) Close() error {
 	r.closeOnce.Do(func() {
 		if r.stopRecover != nil {
 			r.stopRecover()
+		}
+		if r.stopFind != nil {
+			r.stopFind()
 		}
 		if err := r.web.Close(); err != nil {
 			r.closeErr = err

@@ -2,6 +2,7 @@ package app
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"net/http"
 	"os"
@@ -10,6 +11,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/scimux/scimux/internal/findindex"
+	"github.com/scimux/scimux/internal/findquery"
 	"github.com/scimux/scimux/internal/sessionlog"
 )
 
@@ -61,75 +64,112 @@ type searchGroupJSON struct {
 	Forkable bool            `json:"forkable"`
 	Hits     []searchHitJSON `json:"hits"`
 
-	newest time.Time // ordering key, not serialized
+	newest   time.Time // ordering key, not serialized
+	archived bool      // live: the Activities Archived tab holds the chat; not serialized
 }
 
 type searchResponseJSON struct {
 	Query   string            `json:"query"`
 	Groups  []searchGroupJSON `json:"groups"`
 	Partial bool              `json:"partial"`
+	Find    *findAnswerJSON   `json:"find,omitempty"`
 }
 
-// searchSource is one log to scan plus the group header it produces. It is
-// assembled per request from three places (the searchCatalog): live nodes from
-// memory, archived logs from their on-disk meta header, and — separately — bookmarks
-// from ui.json.
+// searchSource is one live log to scan plus the group header it produces. It is
+// assembled per request by searchCatalog from the live nodes held in memory;
+// bookmarks come from ui.json (handleSearch). A deleted chat's log is never a source
+// (U-5), so there is no archived kind.
 type searchSource struct {
-	kind      string // "live" | "archived"
-	id        string // live node id ("" for archived)
-	path      string
-	legacyRef string // archived-only: path relative to sessions/archive, the "legacy:" uid for a header-less log (never the absolute path — that would leak the local data dir)
-	title     string
-	laneID    string
-	agent     string
-	forkable  bool
+	id       string // live node id
+	path     string
+	title    string
+	laneID   string
+	agent    string
+	forkable bool
+	created  string // creation stamp: the node's CreatedAt
+	archived bool   // the Activities Archived tab holds the chat (U-5)
 }
 
 // searchCatalog enumerates every log the corpus can match this request: the live
-// nodes held in memory and the archived logs on disk. Bookmarks (ui.json) are folded
-// in later, in handleSearch. It does not touch nodes.jsonl — dead nodes live as
-// their archived log file, self-described by its meta header.
+// nodes held in memory, each flagged when the Activities Archived tab holds it.
+// A deleted chat's log (sessions/archive) is never catalogued (U-5). Bookmarks
+// (ui.json) are folded in later, in handleSearch.
 func (a *app) searchCatalog() []searchSource {
-	var out []searchSource
+	cat := a.liveCatalog()
+	arch := a.activityArchived()
+	for i := range cat {
+		cat[i].archived = arch[cat[i].id]
+	}
+	return cat
+}
 
+// activityArchived is the set of live node ids in ui.json's "archived" list: the
+// Activities Archived tab. Such a chat is still a live node (U-5); only its row
+// flag says it is archived. Any read or parse failure yields the empty set.
+func (a *app) activityArchived() map[string]bool {
+	out := map[string]bool{}
+	if a.uiPath == "" {
+		return out
+	}
+	b, err := os.ReadFile(a.uiPath)
+	if err != nil {
+		return out
+	}
+	var doc struct {
+		Archived []string `json:"archived"`
+	}
+	if json.Unmarshal(b, &doc) != nil {
+		return out
+	}
+	for _, id := range doc.Archived {
+		out[id] = true
+	}
+	return out
+}
+
+// liveCatalog lists the live nodes held in memory: no disk access.
+func (a *app) liveCatalog() []searchSource {
 	a.mu.Lock()
+	defer a.mu.Unlock()
+	var out []searchSource
 	for _, n := range a.nodes {
 		out = append(out, searchSource{
-			kind:     "live",
 			id:       n.ID,
 			path:     a.sessionLogPath(n.ID),
 			title:    n.Title,
 			laneID:   n.LaneID,
 			agent:    n.Agent,
 			forkable: n.Dir != "" && dirExists(n.Dir),
+			created:  n.CreatedAt,
 		})
 	}
-	a.mu.Unlock()
+	return out
+}
 
-	if a.sessionsDir == "" {
-		return out
+// findSources is the catalogue the index maintainer reads. The live readers are
+// the ones /api/search scans, so the index and the legacy scan name the same logs.
+// There is no archived reader: a deleted chat's log is never indexed (U-5).
+func (a *app) findSources() findindex.Sources {
+	dataDir := filepath.Dir(a.uiPath) // the data directory holds ui.json and the team files
+	subs := subsReader(dataDir)
+	return findindex.Sources{
+		DataDir:     dataDir,
+		Notes:       a.notes,
+		UI:          a.uiPath,
+		ReadUI:      a.searchBookmarks,
+		Live:        func() []findindex.ChatSource { return a.findChats(a.liveCatalog()) },
+		People:      func() []findindex.PeopleSource { return peopleSources(subs()) },
+		Subs:        subs,
+		PeopleFiles: peopleFilesOf,
 	}
-	archiveDir := filepath.Join(a.sessionsDir, "archive")
-	entries, err := os.ReadDir(archiveDir)
-	if err != nil {
-		return out
-	}
-	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".jsonl") {
-			continue
-		}
-		path := filepath.Join(archiveDir, e.Name())
-		meta := readLogMeta(path)
-		src := searchSource{kind: "archived", path: path, legacyRef: e.Name()}
-		if meta != nil && meta.UID != "" {
-			src.title = meta.Node
-			src.agent = meta.Agent
-			src.forkable = meta.Agent != "" && meta.Dir != "" && dirExists(meta.Dir)
-		}
-		if src.title == "" {
-			src.title = strings.TrimSuffix(e.Name(), ".jsonl")
-		}
-		out = append(out, src)
+}
+
+// findChats converts catalogue sources into the chat sources the index reads.
+func (a *app) findChats(srcs []searchSource) []findindex.ChatSource {
+	out := make([]findindex.ChatSource, 0, len(srcs))
+	for _, s := range srcs {
+		out = append(out, findindex.ChatSource{Path: s.path, Title: s.title, Created: s.created,
+			Node: s.id, AssetsRoot: a.assetsDir})
 	}
 	return out
 }
@@ -171,41 +211,65 @@ func dirExists(path string) bool {
 	return err == nil && st.IsDir()
 }
 
-// searchBookmark is the narrow, defensive projection of a ui.json bookmark the server is
-// willing to read: the client owns ui.json's shape, so the reader takes only
-// these fields and ignores everything else. The bookmark id is `t` (its ISO
-// creation stamp); node/turnTime tie it back to a chat; text is the corpus.
-type searchBookmark struct {
-	T        string `json:"t"`
-	Text     string `json:"text"`
-	Node     string `json:"node"`
-	Lane     string `json:"lane"`
-	TurnTime string `json:"turnTime"`
-	Anchor   string `json:"anchor"`
-	// The durable source address stamped at capture time (Phase 0c). Present
-	// only on bookmarks captured from a chat turn after the address existed; legacy
-	// bookmarks leave them zero and fall back to the node+turnTime live hints.
-	UID     string `json:"uid"`
-	Segment int    `json:"segment"`
-	Record  int    `json:"record"`
-}
-
 // handleSearch answers GET /api/search?q= with the corpus matches grouped by
 // chat and ordered by recency. A query shorter than minSearchQuery returns an
 // empty result (the field is searched live as the user types), never an error;
 // everything downstream is defensive — a missing log, a torn line, an
 // unparseable ui.json all degrade to fewer hits, never a 500.
 func (a *app) handleSearch(w http.ResponseWriter, r *http.Request) {
-	q := strings.TrimSpace(r.URL.Query().Get("q"))
-	// Query-length caps, in order: a too-short query returns empty (the field is
-	// searched live as it's typed); a too-long one is clamped so its cost is bounded.
+	w.Header().Set("Cache-Control", "no-store")
+	raw := r.URL.Query().Get("q")
+	q := strings.TrimSpace(raw)
+	// Legacy groups keep the 128-rune clamp; find parses the whole input.
 	if qr := []rune(q); len(qr) > maxSearchQuery {
 		q = string(qr[:maxSearchQuery])
 	}
-	resp := searchResponseJSON{Query: q, Groups: []searchGroupJSON{}}
-	if len([]rune(q)) < minSearchQuery {
+	ctx := r.Context()
+	vis := findVisitOf(r, time.Now())
+	query := findquery.Parse(raw, vis.env)
+	run := a.findRunner()
+	if run == nil || run.Status() != findindex.StatusOK {
+		resp := a.searchScan(ctx, q)
+		resp.Find = findColdAnswer(query, vis, resp.Groups, resp.Partial)
 		writeJSON(w, resp)
 		return
+	}
+	chats := run.Chats()
+	if vis.opt.HasOrigin {
+		vis.opt.Origin = resolveOrigin(vis.opt.Origin, chats)
+	}
+	if p := originLog(vis.opt.Origin, chats); vis.opt.HasOrigin && p != "" {
+		_, _ = run.TopUp(vis.env.Now, p) // the origin's newest turn, before the query
+	}
+	res, err := run.Search(ctx, query, vis.opt)
+	if err != nil {
+		return // cancelled: nothing is published
+	}
+	heads := chatHeads(a.searchCatalog())
+	addPeopleHeads(heads, filepath.Dir(a.uiPath))
+	markArchivedCandidates(res.Candidates, chats, heads)
+	page := res.Rows
+	for _, sec := range res.Sections {
+		page = append(page, sec.Rows...)
+	}
+	resp := searchResponseJSON{Query: q, Groups: []searchGroupJSON{}, Partial: res.Partial}
+	if n := len([]rune(strings.TrimSpace(raw))); n >= minSearchQuery && n <= maxSearchQuery {
+		var capped bool
+		resp.Groups, capped = legacyGroups(page, heads)
+		resp.Partial = resp.Partial || capped
+	}
+	resp.Find = findWarmAnswer(res, query, vis, heads)
+	applyPeopleFields(resp.Find, filepath.Dir(a.uiPath))
+	writeJSON(w, resp)
+}
+
+// searchScan answers q from a scan of every log, as the search did before the
+// index: the legacy groups and their partial flag. It serves until the first
+// generation is published.
+func (a *app) searchScan(ctx context.Context, q string) searchResponseJSON {
+	resp := searchResponseJSON{Query: q, Groups: []searchGroupJSON{}}
+	if len([]rune(q)) < minSearchQuery {
+		return resp
 	}
 
 	opt := sessionlog.ScanOptions{
@@ -228,11 +292,8 @@ func (a *app) handleSearch(w http.ResponseWriter, r *http.Request) {
 
 	catalog := a.searchCatalog()
 	for _, src := range catalog {
-		if src.kind == "live" {
-			liveSrc[src.id] = src
-		}
+		liveSrc[src.id] = src
 	}
-	ctx := r.Context()
 	filesScanned, totalHits := 0, 0
 	for _, src := range catalog {
 		// Stop scanning once a global cap is met — the discipline that keeps the
@@ -267,26 +328,14 @@ func (a *app) handleSearch(w http.ResponseWriter, r *http.Request) {
 			partial = true
 		}
 		totalHits += len(res.Hits)
-		key, uid := src.id, res.UID
-		if src.kind == "archived" {
-			if uid == "" {
-				uid = "legacy:" + src.legacyRef
-			}
-			key = uid
-		}
-		// Forkability: a live group forks the in-memory node (src.forkable is the
+		// Forkability: a group forks the in-memory node (src.forkable is the
 		// authoritative dir-exists affordance), so it must NOT be gated on the log's
 		// on-disk UID — a header-less/UID-less log would otherwise report the same
-		// live node non-forkable here yet forkable via a folded bookmark (below). The
-		// UID gate is meaningful only for archived groups, which fork from the log.
-		forkable := src.forkable
-		if src.kind == "archived" {
-			forkable = forkable && uid != "" && !strings.HasPrefix(uid, "legacy:")
-		}
+		// live node non-forkable here yet forkable via a folded bookmark (below).
 		g := &searchGroupJSON{
-			Kind: src.kind, ID: src.id, UID: uid,
+			Kind: "live", ID: src.id, UID: res.UID,
 			Title: src.title, LaneID: src.laneID, Agent: src.agent,
-			Forkable: forkable,
+			Forkable: src.forkable, archived: src.archived,
 		}
 		for _, h := range res.Hits {
 			g.Hits = append(g.Hits, searchHitJSON{
@@ -295,7 +344,7 @@ func (a *app) handleSearch(w http.ResponseWriter, r *http.Request) {
 			})
 			order(g, parseSearchTime(h.Time))
 		}
-		groups[key] = g
+		groups[src.id] = g
 	}
 
 	// Bookmarks: fold into the owning live chat when it matched or exists; otherwise
@@ -353,13 +402,53 @@ func (a *app) handleSearch(w http.ResponseWriter, r *http.Request) {
 		partial = true
 	}
 	resp.Partial = partial
-	writeJSON(w, resp)
+	return resp
+}
+
+// resolveOrigin names the frozen origin among a generation's chats (G6-5). A
+// "node:<id>" origin is that live node, headed or not. A bare origin is the chat's
+// uid when a chat has it; otherwise it is the id of a header-less live node.
+func resolveOrigin(ref findindex.ChatRef, chats []findindex.ChatInfo) findindex.ChatRef {
+	if _, ok := ref.PeopleCopy(); ok {
+		return ref // a People origin names its copy; no log stands behind it
+	}
+	for _, c := range chats {
+		if ref.UID != "" && c.Ref.UID == ref.UID || ref.Node != "" && c.Ref.Node == ref.Node {
+			return c.Ref
+		}
+	}
+	if ref.UID != "" {
+		return findindex.ChatRef{Node: ref.UID}
+	}
+	return ref
+}
+
+// markArchivedCandidates flags each candidate of an ambiguous title whose live
+// node is in the Activities Archived tab, the same flag the rows carry.
+func markArchivedCandidates(cands []findindex.Candidate, chats []findindex.ChatInfo, heads map[string]searchSource) {
+	for i := range cands {
+		for _, c := range chats {
+			if c.Ref.Key() == cands[i].Key && heads[chatRefKey(c.Ref)].archived {
+				cands[i].Archived = true
+			}
+		}
+	}
+}
+
+// chatHeads indexes the catalogue by chatRefKey: the chat header of a find row
+// or a legacy group.
+func chatHeads(cat []searchSource) map[string]searchSource {
+	heads := make(map[string]searchSource, len(cat))
+	for _, s := range cat {
+		heads["node:"+s.id] = s
+	}
+	return heads
 }
 
 // searchBookmarks reads ui.json through the narrow defensive reader. Any failure —
 // missing file, invalid JSON, bookmarks not an array — yields no bookmarks, never an
 // error: the server treats the client-owned document as untrusted input.
-func (a *app) searchBookmarks() []searchBookmark {
+func (a *app) searchBookmarks() []findindex.Bookmark {
 	if a.uiPath == "" {
 		return nil
 	}
@@ -368,7 +457,7 @@ func (a *app) searchBookmarks() []searchBookmark {
 		return nil
 	}
 	var doc struct {
-		Bookmarks []searchBookmark `json:"bookmarks"`
+		Bookmarks []findindex.Bookmark `json:"bookmarks"`
 	}
 	if json.Unmarshal(b, &doc) != nil {
 		return nil

@@ -54,6 +54,7 @@ type previewResponse struct {
 // fallback for a caller that has only the time. Every failure degrades to 404,
 // never a 500 or a leak.
 func (a *app) handlePreview(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store") // a preview is history: never cached (R-cache)
 	uid := r.URL.Query().Get("uid")
 	at := r.URL.Query().Get("at")
 	seg, haveSeg := atoiOK(r.URL.Query().Get("seg"))
@@ -65,6 +66,12 @@ func (a *app) handlePreview(w http.ResponseWriter, r *http.Request) {
 	path, meta, nodeID, title, ok := a.resolvePreview(uid)
 	if !ok {
 		http.Error(w, "not found", 404)
+		return
+	}
+	// U-6: Find opts in with live=1, and only then is a deleted chat refused. Every
+	// other caller (notes, bookmarks, the chat-preview modal) keeps the base window.
+	if nodeID == "" && r.URL.Query().Get("live") == "1" {
+		http.Error(w, "This chat was deleted", http.StatusGone)
 		return
 	}
 

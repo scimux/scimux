@@ -1,0 +1,145 @@
+{
+  "query": "widget",
+  "groups": [
+    {
+      "kind": "live",
+      "id": "beta",
+      "title": "Beta",
+      "agent": "codex",
+      "forkable": true,
+      "hits": [
+        {
+          "role": "user",
+          "record": 1,
+          "time": "2026-07-15T09:00:00Z",
+          "before": "no",
+          "match": "widget",
+          "after": "here at all"
+        }
+      ]
+    },
+    {
+      "kind": "live",
+      "id": "alpha",
+      "title": "Alpha",
+      "agent": "claude",
+      "forkable": true,
+      "hits": [
+        {
+          "role": "assistant",
+          "record": 2,
+          "time": "2026-07-14T02:00:00Z",
+          "before": "",
+          "match": "widget",
+          "after": "s are simple"
+        },
+        {
+          "role": "user",
+          "record": 1,
+          "time": "2026-07-14T01:00:00Z",
+          "before": "how do",
+          "match": "WIDGET",
+          "after": "S work"
+        }
+      ]
+    }
+  ],
+  "partial": false,
+  "find": {
+    "status": "ok",
+    "generation": 1,
+    "zone": "UTC",
+    "zone_invalid": false,
+    "tokens": [],
+    "corrections": [],
+    "total": 3,
+    "sections": [
+      {
+        "name": "this_chat",
+        "total": 2,
+        "more": 0,
+        "rows": [
+          {
+            "kind": "message",
+            "id": "message|1f640840203b87ad|0|2",
+            "field": "text",
+            "excerpt": {
+              "before": "",
+              "match": "widget",
+              "after": "s are simple"
+            },
+            "chat": {
+              "kind": "live",
+              "node": "alpha",
+              "uid": "1f640840203b87ad",
+              "title": "Alpha",
+              "archived": false
+            },
+            "address": {
+              "segment": 0,
+              "record": 2
+            },
+            "time": "2026-07-14T02:00:00Z",
+            "bookmarked": false
+          },
+          {
+            "kind": "message",
+            "id": "message|1f640840203b87ad|0|1",
+            "field": "text",
+            "excerpt": {
+              "before": "how do",
+              "match": "WIDGET",
+              "after": "S work"
+            },
+            "chat": {
+              "kind": "live",
+              "node": "alpha",
+              "uid": "1f640840203b87ad",
+              "title": "Alpha",
+              "archived": false
+            },
+            "address": {
+              "segment": 0,
+              "record": 1
+            },
+            "time": "2026-07-14T01:00:00Z",
+            "bookmarked": false
+          }
+        ]
+      },
+      {
+        "name": "other_chats",
+        "total": 1,
+        "more": 0,
+        "rows": [
+          {
+            "kind": "message",
+            "id": "message|91d8f4e0ce0de474|0|1",
+            "field": "text",
+            "excerpt": {
+              "before": "no",
+              "match": "widget",
+              "after": "here at all"
+            },
+            "chat": {
+              "kind": "live",
+              "node": "beta",
+              "uid": "91d8f4e0ce0de474",
+              "title": "Beta",
+              "archived": false
+            },
+            "address": {
+              "segment": 0,
+              "record": 1
+            },
+            "time": "2026-07-15T09:00:00Z",
+            "bookmarked": false
+          }
+        ]
+      }
+    ],
+    "rows": [],
+    "partial": false
+  }
+}
+

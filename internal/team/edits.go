@@ -37,13 +37,23 @@ type editBody struct {
 // Only the target's author may edit it. Blank text is valid only when the
 // target still has files (D6); the files themselves are never changed here.
 func ParseEditEvent(record, target MirrorRecord) (EditEvent, bool) {
-	if record.Seq == 0 || !validEventKey(record.Key, "e/") || record.Author == "" || target.Seq == 0 || target.Seq >= record.Seq || !ValidPeopleCommentRecord(target) || target.Author != record.Author || !utf8.Valid(record.Body) {
+	if target.Seq == 0 || !ValidPeopleCommentRecord(target) {
+		return EditEvent{}, false
+	}
+	return parseEditAgainst(record, target.Seq, target.Author, peopleCommentHasFiles(target.Body))
+}
+
+// parseEditAgainst applies the edit rules to a target known only by its
+// sequence, its author and whether it stores files. A read-only fold uses it
+// without keeping the target's original body.
+func parseEditAgainst(record MirrorRecord, targetSeq uint64, targetAuthor string, targetHasFiles bool) (EditEvent, bool) {
+	if record.Seq == 0 || !validEventKey(record.Key, "e/") || record.Author == "" || targetSeq == 0 || targetSeq >= record.Seq || targetAuthor != record.Author || !utf8.Valid(record.Body) {
 		return EditEvent{}, false
 	}
 	var body editBody
 	dec := json.NewDecoder(bytes.NewReader(record.Body))
 	dec.DisallowUnknownFields()
-	if dec.Decode(&body) != nil || body.Version == nil || *body.Version != 1 || body.Type == nil || *body.Type != "edit" || body.Target == nil || *body.Target != target.Seq || body.Text == nil {
+	if dec.Decode(&body) != nil || body.Version == nil || *body.Version != 1 || body.Type == nil || *body.Type != "edit" || body.Target == nil || *body.Target != targetSeq || body.Text == nil {
 		return EditEvent{}, false
 	}
 	var extra json.RawMessage
@@ -51,10 +61,10 @@ func ParseEditEvent(record, target MirrorRecord) (EditEvent, bool) {
 		return EditEvent{}, false
 	}
 	text := *body.Text
-	if len(text) > maxEditTextBytes || (strings.TrimSpace(text) == "" && !peopleCommentHasFiles(target.Body)) {
+	if len(text) > maxEditTextBytes || (strings.TrimSpace(text) == "" && !targetHasFiles) {
 		return EditEvent{}, false
 	}
-	return EditEvent{Version: 1, Type: "edit", Seq: record.Seq, Key: record.Key, Target: target.Seq, Text: text, At: record.At, Author: record.Author}, true
+	return EditEvent{Version: 1, Type: "edit", Seq: record.Seq, Key: record.Key, Target: targetSeq, Text: text, At: record.At, Author: record.Author}, true
 }
 
 // ReplayEdits returns the current text of each edited People comment: the

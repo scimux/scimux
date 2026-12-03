@@ -136,6 +136,30 @@ can exceed the platform socket-path limit and produce unrelated failures.
   `internal/sessionlog/testdata/fare/`. Keep them that way; never paste real
   transcript or wire content into them.
 
+## Find corpus switches
+
+The Universal Find corpus and measurement tests (`internal/app/find_*corpus*_test.go`,
+`find_perf_test.go`) are environment-gated and skip in every normal run. They
+generate synthetic data only, write only under the directory they are given, and
+never write into an existing corpus (they open a scratch copy).
+
+- `SCIMUX_FIND_CORPUS=<dir>` enables the corpus tests. `TestFindCorpusGenerate`
+  writes `<dir>/data`, `<dir>/home`, `<dir>/truth.jsonl` and
+  `<dir>/corpus-stats.txt`.
+- `SCIMUX_FIND_CORPUS_SIZE` selects the generated profile: `acceptance` (the
+  default), `bulk` (the large profile used for timing and build cost), `people`
+  (the acceptance corpus plus synthetic People copies: a shared chat with its
+  comments and an edit, and a room) or `small`.
+- `SCIMUX_FIND_PEOPLE_CORPUS=<dir>` names a `people` corpus for the People parity
+  test, which reads it through a scratch copy and compares the handler with an
+  independent oracle over its People truth lines.
+- `SCIMUX_FIND_INDEX_CORPUS=<dir>` names an existing corpus for the index parity
+  and speed checkpoint; `SCIMUX_FIND_BUILD_CORPUS=<dir>` names one for the
+  projection build-cost measurement, which only reads it.
+- `SCIMUX_FIND_CPU_MINUTES=<n>` sets how long the write-cost test runs the real
+  schedule. `SCIMUX_FIND_GOLDEN_WRITE=1` rewrites the committed golden answer fixture
+  that `TestFindAnswerGoldenFixture` compares against; a normal run only reads it.
+
 ## Team server interoperability
 
 `TestTeamServerWorkflow` exercises the seat handlers and outbox against a

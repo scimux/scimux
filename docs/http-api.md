@@ -419,44 +419,167 @@ Historical external nodes with `adopted:true` return `409`; their panes are
 no longer accessed. Saved conversation history remains available through
 `GET /api/nodes/{id}/chat` and its `?history=1` view.
 
-### `GET /api/search?q=<query>`
+### `GET /api/search?q=<query>[&origin=<chat>][&chat=<key>][&cursor=<c>][&tz=<zone>][&now=<time>]`
 
-Full-text search across every conversation in the session-log store — live
-nodes, deleted (archived) logs, and bookmarks — grouped by chat. Returns:
+Find (plan D5). One request answers two shapes in the same JSON object. The
+`groups` field keeps the pre-find shape for a page that predates Find: full-text
+search across the live conversations (live nodes, including those in the
+Activities Archived tab) and the saved bookmarks, grouped by chat, with each hit's
+`role` and `(segment, record)` ordinal, and `before`/`match`/`after` as the
+excerpt. A deleted chat is in neither shape (U-5). The `find` field is
+new and additive; an old page ignores it and a new page falls back to `groups`
+when `find` is missing. Both are read only from the index's first page, so they
+agree with each other.
+
+People copies (G13b) are findable from the same answer. A `find` row from a
+People copy has `chat` `{"kind":"people","uid":"team:<server>/<owner>/<chat>/<generation>","title":…}`
+and a `people` object: `scope` (`shared`, `group` or `own`; `group` only for a
+server's group chats, never its general channel or its direct chats), the copy identity
+(`server`, `owner`, `chat`, `generation`), `author` (the writer's installation
+id), `author_name` (read from the seats' names at answer time; absent when
+unknown, never stored), `provenance` (`forwarded` or `agent`; absent for a
+person's own words) and `agent` (the agent's name for agent text), and `copy_instance` (the copy's
+identity the People attachment routes require; read from the persisted copy
+record, never established by a search, so it is absent until the copy is
+listed). Its `address`
+is `{"log":"comments","seq":n}` for a comment or `{"log":"mirror","seq":n}` for a
+shared-chat turn. Kinds: `comment` (a seat's comment, its current text after an
+edit) and `file` (an attachment of a comment, `file` with `availability`
+`present` while the seat may read the copy or the attachment's bytes are retained in
+it and verify (the attachment route serves them without the server), and `missing`
+otherwise; `owner` the comment's address). The filter keys `people:` (human-written People messages,
+comments and files) and `groups:` (group messages only; it wins over `people:`; `group:` is accepted as an alias)
+narrow the answer; `type:` and `kind:` accept `comment`. An `origin` that is a
+People chat uid is the frozen origin: its rows form "This chat" and its copy is
+topped up like a log. Legacy `groups` leaves People rows out. An ended share's
+rows stay findable; a copy whose subscription left the list is not searched.
 
 ```json
 {
-  "query": "timeout",
-  "groups": [
-    {
-      "kind": "live", "id": "my-node", "uid": "a1b2c3",
-      "title": "Fix the poller", "lane_id": "infra", "agent": "claude",
-      "forkable": true,
-      "hits": [
-        { "role": "assistant", "segment": 2, "record": 14,
-          "time": "2026-07-24T09:12:00Z",
-          "before": "…raised the ", "match": "timeout", "after": " to 10s…" }
-      ]
-    }
-  ],
-  "partial": false
+  "query": "widget",
+  "groups": [ { "kind": "live", "id": "alpha", "title": "Alpha", "hits": [ … ] } ],
+  "partial": false,
+  "find": {
+    "status": "ok", "generation": 3,
+    "zone": "UTC", "zone_invalid": false,
+    "tokens": [ { "key": "in", "value": "here", "start": 0, "end": 7, "status": "ok" } ],
+    "corrections": [ { "code": "no_current_chat", "start": 0, "end": 7 } ],
+    "total": 3, "partial": false,
+    "sections": [
+      { "name": "this_chat", "total": 2, "more": 0, "rows": [ … ] },
+      { "name": "other_chats", "total": 1, "more": 0, "rows": [ … ] }
+    ],
+    "rows": [],
+    "next": ""
+  }
 }
 ```
 
-`kind` is `live | archived | bookmarks`. A `live` group carries the node `id`
-(open the normal chat, or fork it); an `archived` group carries only `uid` —
-the deleted log's on-disk identity (a meta UID, or `legacy:<path>` for a
-header-less log) — read via `GET /api/preview`. `forkable` reports whether the
-chat can seed a fork (a live node, or an archived one whose recorded dir still
-exists). Each hit's `role` is `user | assistant | asset | bookmark`; log hits
-carry the stable `(segment, record)` ordinal pair that anchors a preview read,
-bookmark hits carry `bookmark_id` and the referenced `turn_time`;
-`before`/`match`/`after` are the excerpt around the match.
+Parameters (all optional):
+
+- `q`: the query, parsed by the find grammar (`type:`, `files:`, `in:`, `from:`,
+  `until:`, quotes; see the query grammar in `findquery`). A plain query is
+  searched as its literal text. Find accepts the whole input; only the legacy
+  `groups` clamp it to 128 runes.
+- `origin`: the frozen origin chat of the visit. A live node is `node:<id>`; a
+  chat that has a log header is named by its `uid` (a row's `chat.uid`). A bare
+  value is the chat's `uid` when a chat has it; otherwise it is the id of a
+  header-less live node. A value that names no chat is an origin with no
+  This chat section. Without an origin, `in:here` is a `no_current_chat`
+  correction.
+- `chat` (G10F-2, additive, read-only): a chat's key, as a candidate of an
+  `ambiguous_chat` answer names it (its `uid`, or `node:<id>` for a header-less
+  live node). The answer is scoped to that chat, as `in:here` is to the origin,
+  and it overrides any `in:` title in `q`. The answer is flat (`rows`, no
+  sections). A key that no chat has is `status: "unknown_chat"`. The cursor
+  names the chat, so a scoped cursor is not valid for an unscoped query. A cold
+  answer (before the first generation) has no chat identity and ignores `chat`.
+- `cursor`: opaque; it names the generation, the section and the position, and
+  must come from the same query, origin and chat. A cursor of another query is
+  `status: "invalid"`.
+- `tz`: an IANA zone for calendar keywords and `HH:MM`. An unknown zone is not an
+  error: the answer uses UTC and sets `zone_invalid: true`. Absent means UTC.
+- `now`: the visit's clock snapshot (RFC 3339). Used only within 24 h of the
+  server clock; otherwise the server's clock applies.
+
+`find` fields:
+
+- `status`: `ok` (zero matches is `ok` with no rows), `partial` (a scan or page
+  cap tripped), `indexing` (no generation is published yet; see below),
+  `invalid` (a bad cursor), `no_current_chat`, `unknown_chat` (an `in:` title no
+  chat has, or a `chat` key no chat has), `ambiguous_chat` (with `candidates`), or
+  `results_changed` (the cursor's generation was evicted).
+- `candidates` (with `ambiguous_chat`): one per chat that has the title. Each
+  names its `key` (pass it back as `chat`), `title`, `time` (the chat's creation
+  time, RFC 3339 UTC), `archived` (the Activities Archived tab) and
+  `last_activity` (the chat's newest message time, RFC 3339 UTC; `""` when the
+  chat has no message). The duplicates are told apart by these.
+- `generation`: the index generation that answered.
+- `tokens` and `corrections`: rune spans into `q`, as the grammar reports them.
+  An unsupported or contradictory token is a correction, never a zero result.
+- `sections`: with a frozen origin and no explicit scope, `this_chat` (its three
+  strongest rows, `more` counts the rest, `next` pages on) then `other_chats`.
+  Empty sections are omitted. Otherwise the answer is the flat `rows`.
+- Deleted chats are never returned. A deleted chat's log stays in
+  `sessions/archive/` and is neither indexed nor scanned; its title, its
+  messages and its files find nothing. A bookmark of a deleted chat still
+  answers with its own text and no chat (the source-gone fallback). A chat in the
+  Activities Archived tab is a live node: it is returned like any other, and its
+  `chat.archived` (and a candidate's `archived`) is true.
+- Bare categories. A category key with nothing else typed lists at once:
+  `chats:` by last activity (the newest message, else the creation stamp), flat;
+  `messages:` and `files:` as This chat (all rows) then Other chats, each newest
+  first; `bookmarks:` by stored time, flat; `notes:` one row per note by edit
+  time, flat. `type:<kind>` alone is the same query as its shortcut. Typed text
+  keeps the grouping and ranking above.
+- Each row: `kind` (`chat | message | note | bookmark | file`), a stable `id`, the
+  evidence `field` (`title`, `filename`, `text`, `source`), an `excerpt`
+  (`before`, `match`, `after` as raw text, never HTML), the owning `chat` (`kind`,
+  `node` or `uid`, `title`, `archived`), the `address` (`segment`, `record`;
+  `note_id` and `section_id` for notes; `source_uid` and `source_node` for
+  bookmarks), `file` (`asset_id`, `version`, `availability`) for files, `time` (the
+  per-kind time), and `bookmarked`. Additive (G7): `title` (the chat's, note's or
+  file's own name; a bare browse of a message shows its text in `excerpt`
+  instead), `section` (a note section's title), and `activity` (a chat row's
+  newest message time, RFC 3339 UTC, when it has one). Additive (G10F4, F9): `owner`
+  (`segment`, `record`) on a file row, the address of the visible turn that owns the file
+  (the owner rule of the transcript view); absent while no turn owns the file yet. The
+  file's own `address` is unchanged. `excerpt` keeps the
+  spaces that face the match: `before` ends with a space when a word precedes the
+  match, `after` starts with one when a word follows it.
+- `next`: the cursor of the next flat page; a section's own `next` pages it.
+  A page is at most 50 rows (default 20).
+
+Indexing. Until the first generation is published, `status` is `indexing`. Its
+rows are the scan's first page (message, file and bookmark hits, no cursor) and
+the legacy `groups` come from the scan as before. Nothing waits for the index.
+
+Read safety. Every row comes from an identity the caller can already open. A
+find row never grants access: previews and bytes are read again through
+`GET /api/preview` and `GET /api/nodes/{id}/assets/{assetID}`, which validate
+their own ids. A client that goes away during a query gets no find answer
+(the index is not published to anyone else). A note or bookmark removed after an
+answer is not re-checked by `/api/search`: the browser asks `GET /api/notes/{id}`
+(and its saved bookmarks) before it opens or previews the row, and says that the
+target was removed; Find stays open.
+
+Legacy `groups` (temporary, U-1). Once the index is ready, `groups` is regrouped
+from the same first-page rows, with the pre-find kinds (`live | archived |
+bookmarks`), roles and caps (20 hits per group, 50 groups). Chat-title and note
+rows are left out of `groups`, which an old page cannot render. Deleted chats are
+left out too. The new page
+never reads `groups`. This field is removed in a follow-up (see `FINAL.md`) once
+open pages have reloaded or one release has passed.
 
 A query shorter than 2 runes returns empty `groups` (the field is searched live
-as it is typed); longer queries are clamped to 128 runes. The scan is bounded
-(per-file, per-group, total-hit, and group-count caps); tripping any cap sets
-`partial: true`. There is no cache and no `ETag` — each call rescans.
+as it is typed); the scan path keeps the 128-rune clamp and its per-file and
+total caps, and tripping any cap sets `partial: true`. Find has no cache and no
+`ETag`.
+
+Every response of this endpoint carries `Cache-Control: no-store`: search
+results are history, and no browser or shared cache may keep them (R-cache). The
+same holds for `/api/preview` and the asset routes. The browser keeps results in
+page memory only; the only persisted search state is the recents list of queries.
 
 Cross-site and same-site browser GETs are rejected at the common request
 boundary (`Sec-Fetch-Site`); this endpoint is otherwise unchanged.
@@ -464,7 +587,11 @@ boundary (`Sec-Fetch-Site`); this endpoint is otherwise unchanged.
 ### `GET /api/preview?uid=<uid>&seg=<n>&rec=<n>&at=<time>`
 
 The read-only turn window a search hit (or bookmark) opens onto its surrounding
-conversation — for **every** hit, live or deleted. It is deliberately not
+conversation — for **every** hit, live or deleted, on the base surface (notes,
+bookmarks and the chat-preview modal). Universal Find asks with the opt-in
+`live=1`: then a deleted chat is refused with `410 Gone` and the body
+`This chat was deleted` (no turn text is returned). Without `live=1` a deleted
+chat's window is served as it always was. It is deliberately not
 `GET /api/nodes/{id}/chat`: no composer, no polling, no history, no mechanics —
 just a photo of the turns around the hit. `uid` is required (the log's on-disk
 identity from a search group or bookmark address). The hit is anchored by its
@@ -488,7 +615,10 @@ either side. Live nodes project assets the same way chat does; a deleted node's
 blobs were archived away, so asset markers render as inert "unavailable" chips.
 This surface does not describe forkability (`forkable`, `dir`, and `effort` are
 not returned). Missing `uid` is `400`; every other failure (unknown uid,
-unreadable log, traversal attempt) degrades to `404`.
+unreadable log, traversal attempt) degrades to `404`. `live=1` is the only
+parameter Find adds (U-6); with it a deleted chat is `410`.
+
+The response carries `Cache-Control: no-store` (R-cache): a preview is history.
 
 ### `POST /api/reference-media`
 
@@ -902,6 +1032,8 @@ Chat and preview responses list each referenced asset with the canonical
 path `/api/nodes/{id}/assets/{assetID}` and never embed inline `data:`
 URI content. The browser builds `href`/`src` from encoded node and asset
 ids only; recorded MIME is not interpolated into HTML.
+
+The session-asset route above sends `Cache-Control: no-store`.
 
 ### `POST /api/nodes/{id}/asset-imports/retry`
 

@@ -595,3 +595,25 @@ func TestSearchOwnershipUnchangedWithProvenance(t *testing.T) {
 		t.Error("asset record 3 is in segment 0; segment 1 must not resolve it as an owner search across the seam")
 	}
 }
+
+// ExcerptSpaced keeps the space that faces the match on its piece (G7-1); the
+// plain Excerpt keeps trimming it, as the legacy groups read it.
+func TestExcerptSpacedKeepsTheSpaceFacingTheMatch(t *testing.T) {
+	text := "Agent: Frame render batch poller signal retry lane anchor buffer."
+	b, m, a, ok := ExcerptSpaced(text, []rune("retry"), 60, 60)
+	if !ok || b != "Agent: Frame render batch poller signal " || m != "retry" || a != " lane anchor buffer." {
+		t.Errorf("spaced = %q %q %q %v, want the spaces facing the match", b, m, a, ok)
+	}
+	b, m, a, _ = Excerpt(text, []rune("retry"), 60, 60)
+	if b != "Agent: Frame render batch poller signal" || a != "lane anchor buffer." || m != "retry" {
+		t.Errorf("plain = %q %q %q, want the trimmed pieces", b, m, a)
+	}
+	b, _, a, _ = ExcerptSpaced("retry.", []rune("retry"), 60, 60)
+	if b != "" || a != "." {
+		t.Errorf("punctuation touching the match stays glued: %q %q", b, a)
+	}
+	_, _, a, _ = ExcerptSpaced("upload retry    ", []rune("retry"), 60, 60)
+	if a != "" {
+		t.Errorf("trailing space at the end of the text: after %q, want empty", a)
+	}
+}

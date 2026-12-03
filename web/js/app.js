@@ -117,8 +117,8 @@ import {
   updateCopilotInspectControl, clearCopilotInspectChoice, placeCopilotRow,
 } from "./harness.js";
 import { createMenuReleaseView } from "./burger-menu.js";
-import { createAssetPreview, bindAssetPreviewLinks } from "./asset-preview.js";
-import { createSearchFeature, buildPendingJump } from "./search.js";
+import { createAssetPreview, bindAssetPreviewLinks, assetDownload } from "./asset-preview.js";
+import { createSearchFeature, buildPendingJump, bookmarkGoneMessage, noteGoneMessage, jumpLanding, FA_USERS } from "./search.js";
 import {
   makeReturnContext, returnAfterSelection, chatBackState, returnPillState,
   mapJumpReturnKind,
@@ -333,7 +333,7 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, document, win
      Inlined like every other glyph (no webfont dependency); filled, so these use
      fill="currentColor" over the project's usual stroke icons. */
   /* Font Awesome Free 6.7.2 classic solid users, CC BY 4.0; see legal/font-awesome.LICENSE. */
-  const ICON_USERS = `<svg viewBox="0 0 640 512" fill="currentColor" data-icon="users" aria-hidden="true"><path d="M144 0a80 80 0 1 1 0 160A80 80 0 1 1 144 0zM512 0a80 80 0 1 1 0 160A80 80 0 1 1 512 0zM0 298.7C0 239.8 47.8 192 106.7 192l42.7 0c15.9 0 31 3.5 44.6 9.7c-1.3 7.2-1.9 14.7-1.9 22.3c0 38.2 16.8 72.5 43.3 96c-.2 0-.4 0-.7 0L21.3 320C9.6 320 0 310.4 0 298.7zM405.3 320c-.2 0-.4 0-.7 0c26.6-23.5 43.3-57.8 43.3-96c0-7.6-.7-15-1.9-22.3c13.6-6.3 28.7-9.7 44.6-9.7l42.7 0C592.2 192 640 239.8 640 298.7c0 11.8-9.6 21.3-21.3 21.3l-213.3 0zM224 224a96 96 0 1 1 192 0 96 96 0 1 1 -192 0zM128 485.3C128 411.7 187.7 352 261.3 352l117.3 0C452.3 352 512 411.7 512 485.3c0 14.7-11.9 26.7-26.7 26.7l-330.7 0c-14.7 0-26.7-11.9-26.7-26.7z"/></svg>`;
+  const ICON_USERS = `<svg viewBox="${FA_USERS.viewBox}" fill="currentColor" data-icon="users" aria-hidden="true"><path d="${FA_USERS.d}"/></svg>`;
   const ICON_PERSON = `<svg viewBox="0 0 448 512" fill="currentColor" data-icon="person" aria-hidden="true"><path d="M224 256A128 128 0 1 0 224 0a128 128 0 1 0 0 256zm-45.7 48C79.8 304 0 383.8 0 482.3C0 498.7 13.3 512 29.7 512H418.3c16.4 0 29.7-13.3 29.7-29.7C448 383.8 368.2 304 269.7 304H178.3z"/></svg>`;
   const ICON_PIN = `<svg width="13" height="13" viewBox="0 0 640 640" fill="currentColor" aria-hidden="true">
     <path d="M160 96C160 78.3 174.3 64 192 64L448 64C465.7 64 480 78.3 480 96C480 113.7 465.7 128 448 128L418.5 128L428.8 262.1C465.9 283.3 494.6 318.5 507 361.8L510.8 375.2C513.6 384.9 511.6 395.2 505.6 403.3C499.6 411.4 490 416 480 416L160 416C150 416 140.5 411.3 134.5 403.3C128.5 395.3 126.5 384.9 129.3 375.2L133 361.8C145.4 318.5 174 283.3 211.2 262.1L221.5 128L192 128C174.3 128 160 113.7 160 96zM288 464L352 464L352 576C352 593.7 337.7 608 320 608C302.3 608 288 593.7 288 576L288 464z"/></svg>`;
@@ -1210,7 +1210,91 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, document, win
     toast: msg => toast(msg),
     prompt: msg => prompt(msg),
     isDesktop: () => isDesktop(),
+    /* Find (G7): the visit's origin, the layout, the zone, the chat titles, and the
+       one open path per result kind. */
+    zone: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC",
+    origin: () => (sel && !sel.startsWith("team/") ? { uid: localLogIdentity.node === sel ? localLogIdentity.uid : "", node: sel } : null),
+    wide: () => matchMedia("(min-width: 900px)").matches,
+    /* F13: the shortcut labels name ⌘ on Apple platforms and Ctrl elsewhere (the same test as the tooltip) */
+    isApple: () => isApplePlatform(),
+    chats: () => nodes.map(n => ({ title: n.title || "", node: n.id, detail: n.agent || "" })),
+    onJump: t => findJump(t),
+    /* G9 (G8-4): a note or bookmark removed since the answer is said so, not opened */
+    checkTarget: t => findTargetGone(t),
+    download: t => findDownload(t),
+    onOwnerTurn: o => findOwnerTurn(o),
+    assetURL: p => assetURL(p),
+    focusJump: (plan, t) => findFocusJump(plan, t),
+    /* U-13b: copy a row's text through the app's clipboard path; U-11: the `new:` command opens
+       the existing New Activity dialog with the text as its first message (nothing starts there) */
+    copyText: s => copyText(s),
+    startNewActivity: t => sheetsFeature.openNewActivity({ prompt: t }),
   }));
+  /* isApplePlatform is the platform test the shortcut labels and the Return tooltip share (F13). */
+  function isApplePlatform(){ return /Mac|iPhone|iPad|iPod/.test(navigator.platform || ""); }
+  /* findFocusJump puts the keyboard where a keyboard jump leaves it (U-8, R2): the chat's
+     composer at the end of its draft when it is editable, else the chat title; a note's matching
+     section. The choice is search.js's jumpLanding; the body never takes the keyboard. A tap
+     never gets here (search.js decides). */
+  function findFocusJump(plan, t){
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      const prompt = $("#prompt");
+      const where = jumpLanding(plan, { composerEditable: !!prompt && prompt.getAttribute("contenteditable") === "true" });
+      if (where === "composer") return focusAtEnd(prompt);
+      const sec = where === "section" ? [...document.querySelectorAll("#wssections .wssec")].find(x => x.dataset.sec === t.sectionId) : null;
+      if (sec){ sec.setAttribute("tabindex", "-1"); sec.focus({ preventScroll: true }); return; }
+      const title = $("#chattitle");
+      if (title) title.focus({ preventScroll: true });
+    }));
+  }
+  /* findOwnerTurn moves a chat opened from a file to the turn that owns the file, once the
+     owner is read (F9): the pending jump a message row makes, if the chat is still that one. */
+  function findOwnerTurn(o){
+    if (!pendingJump || pendingJump.node !== o.node) return;
+    pendingJump = buildPendingJump(o.node, o.time, {}, Date.now());
+    chatFeature.invalidate();
+    refreshChat();
+  }
+  /* findJump opens a Find result: its chat, its turn (a pending jump), its note
+     section, its bookmark's source, or a chat by uid. G8 completes open-and-return. */
+  function findJump(t){
+    if (t.people) return findJumpPeople(t);
+    if (t.kind === "note") return void notesFeature.openAt({ note_id: t.noteId, section_id: t.sectionId });
+    if (t.kind === "bookmark" && t.sourceUid) return void openPreview(t.sourceUid, t.segment, t.record, t.time, RETURN_SEARCH);
+    if (t.node){
+      /* the chat was removed after the answer: Find stays open with its visit (item 5) */
+      if (!nodeById(t.node)){ toast("That chat is no longer here."); return false; }
+      if (t.kind !== "chat"){ pendingJump = buildPendingJump(t.node, t.time, { uid: t.uid, segment: t.segment, record: t.record }, Date.now()); chatFeature.invalidate(); }
+      setReturnContext(RETURN_SEARCH); select(t.node, "jump");
+      return;
+    }
+    if (t.uid) return void openPreview(t.uid, t.segment, t.record, t.time, RETURN_SEARCH);
+    if (t.kind === "bookmark") return void setBookmarksOpen(true);
+    toast("This chat is unavailable.");
+  }
+  /* findJumpPeople opens a People row (U-9): a People chat opens its activity; a comment, a message
+     or a file opens its shared chat at its bubble, flashed as a shared jump does. A copy that is no
+     longer listed says so, and Find stays open with its visit. */
+  function findJumpPeople(t){
+    const p = t.people, key = [p.server, p.owner, p.chat, p.generation].join("/");
+    setReturnContext(RETURN_SEARCH);
+    if (!p.log){ select("team/" + key, "jump"); return; }
+    if (guestFeature.jumpToSource({ server: p.server, owner: p.owner, chat: p.chat, generation: p.generation, log: p.log, seq: p.seq })) return;
+    returnCtx = null;
+    renderChatBack();
+    toast("This shared message is unavailable.");
+    return false;
+  }
+  /* findTargetGone answers a Promise of "" while a note or a bookmark that Find lists
+     is still there, else the sentence to say (G9, G8-4; the rules are search.js's). */
+  function findTargetGone(t){
+    if (t.kind === "note") return api("/api/notes/" + encodeURIComponent(t.noteId)).then(() => "", err => noteGoneMessage(err && err.status));
+    return Promise.resolve(bookmarkGoneMessage(t, getUI().bookmarks));
+  }
+  /* findDownload saves a present file's bytes as a link, through the route the row names (its chat's asset, or a People attachment) under the file's real name. */
+  function findDownload(t){
+    assetDownload(document, assetURL(t.path), t.name || "");
+  }
   function searchOpen(){ return searchFeature.isOpen(); }
   function openSearch(opts){ searchFeature.open(opts); }
   function closeSearch(){ searchFeature.close(); }
@@ -1465,9 +1549,11 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, document, win
   function renderChatBack(){
     const btn = $("#chatback");
     if (!btn) return;
-    const st = chatBackState(returnCtx);
+    const st = chatBackState(returnCtx, { mac: isApplePlatform() });
     btn.innerHTML = st.html;
     btn.setAttribute("aria-label", st.ariaLabel);
+    if (st.title) btn.setAttribute("title", st.title);
+    else btn.removeAttribute("title");
     btn.classList.toggle("hasreturn", st.hasReturn);
   }
   function returnFromChat(){
@@ -1483,6 +1569,8 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, document, win
 
   function select(id, how){
     returnCtx = returnAfterSelection(returnCtx, how);
+    /* U-7: only a jump keeps Find's visit; any other chat chosen ends it */
+    if (how !== "jump" && searchFeature) searchFeature.dropVisit();
     renderChatBack();
     const changed = sel !== id;
     if (changed){ chatFeature.onSelectChange(); mapFeature.invalidate(); selGen = bubbleController.selectVisit(id); }   /* history is per-visit, reloaded on demand */
@@ -1838,11 +1926,14 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, document, win
     try {
       /* anchor by the hit's stable (seg, rec) ordinal — duplicate/empty timestamps
          can't mis-anchor the window; `at` rides along only as a server-side fallback */
+      /* Find's own window asks with live=1 (U-6): a deleted chat is refused there */
       renderPreview(await api("/api/preview?uid=" + encodeURIComponent(uid) +
         "&seg=" + encodeURIComponent(seg || 0) + "&rec=" + encodeURIComponent(rec || 0) +
-        "&at=" + encodeURIComponent(at || "")));
-    } catch {
-      $("#previewbody").innerHTML = `<div class="previewtrunc">This chat could not be loaded.</div>`;
+        "&at=" + encodeURIComponent(at || "") + (from === RETURN_SEARCH ? "&live=1" : "")));
+    } catch (err) {
+      /* U-5: a deleted chat is named as deleted, never as a failed load */
+      const why = err && err.status === 410 ? "This chat was deleted." : "This chat could not be loaded.";
+      $("#previewbody").innerHTML = `<div class="previewtrunc">${why}</div>`;
     }
   }
   function renderPreview(d){

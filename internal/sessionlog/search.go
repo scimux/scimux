@@ -3,6 +3,7 @@ package sessionlog
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"os"
 	"strings"
 	"unicode"
@@ -123,9 +124,9 @@ func ScanLogCtx(ctx context.Context, path, query string, opt ScanOptions) ScanRe
 		}
 
 		// This is parsed record `rec`, in segment `seg`.
-		role, text := searchable(ev)
+		role, text := Searchable(ev)
 		if role != "" {
-			if b, m, a, ok := excerpt(text, q, opt.Before, opt.After); ok {
+			if b, m, a, ok := Excerpt(text, q, opt.Before, opt.After); ok {
 				// An asset hit reports the owning turn's time (the turn it belongs
 				// to), never the asset record's own time — that is a private,
 				// unrendered record; anchoring on it would never match a turn.
@@ -161,13 +162,9 @@ func ScanLogCtx(ctx context.Context, path, query string, opt ScanOptions) ScanRe
 			}
 			pendingAssetHits = nil
 		}
-		if ev.T == "meta" && ev.Meta != nil {
-			if res.UID == "" {
-				res.UID = ev.Meta.UID
-			}
-			if ev.Meta.Agent != "" {
-				agent = ev.Meta.Agent
-			}
+		res.UID = NoteHeaderUID(res.UID, ev)
+		if ev.T == "meta" && ev.Meta != nil && ev.Meta.Agent != "" {
+			agent = ev.Meta.Agent
 		}
 		if ev.T == "source" {
 			seg++
@@ -221,66 +218,49 @@ func ReadTurnWindow(path string, segment, record, before, after int) (window []t
 	dropped := 0                                 // turns evicted from the ring front → beforeTrunc
 	var afterTurns []transcript.Turn
 
-	rec, seg, turnCount, lastInSeg := 0, 0, 0, -1
+	rec, seg := 0, 0
 	var agent string
-	pendingNext := false // owner is the next turn in this segment
-	resolved := false    // the (segment, record) ordinal has been located
-	anchorOrd := -1      // absolute turn index of the owning turn, once known
-	collecting := false  // past the anchor: filling afterTurns
+	var rule OwnerRule
+	anchored := false   // the target's owning turn is known
+	collecting := false // the anchor turn is in the ring: fill afterTurns
 
 	forEachRecord(f, func(line []byte, _ int64) bool {
 		var ev Event
 		if json.Unmarshal(line, &ev) != nil {
 			return true // malformed/torn/oversized: skipped, no ordinal shift
 		}
-		isTurn := (ev.T == "user" || ev.T == "assistant") && strings.TrimSpace(ev.Text) != ""
-
-		if !pendingNext && !resolved && seg == segment && rec == record {
-			resolved = true
-			switch {
-			case isTurn:
-				anchorOrd = turnCount // this record is the owning turn itself
-			case lastInSeg >= 0:
-				anchorOrd = lastInSeg // owner is the nearest preceding turn — already the ring's newest
-				collecting = true
-			default:
-				pendingNext = true // owner is the next turn in this segment
-			}
-		}
-
 		if ev.T == "meta" && ev.Meta != nil && ev.Meta.Agent != "" {
 			agent = ev.Meta.Agent
 		}
-		if isTurn {
-			if pendingNext {
-				anchorOrd = turnCount
-				pendingNext = false
-			}
+		var targets []int
+		if seg == segment && rec == record {
+			targets = []int{0}
+		}
+		resolved, _ := rule.Step(ev, targets)
+		if len(resolved) > 0 {
+			anchored = true
+		}
+		if isTurn := (ev.T == "user" || ev.T == "assistant") && strings.TrimSpace(ev.Text) != ""; isTurn {
 			turn := chatTurn(ev, "", agent, 0, 0)
-			switch {
-			case collecting:
+			if collecting {
 				if len(afterTurns) < after {
 					afterTurns = append(afterTurns, turn)
 				} else {
 					afterTrunc = true
 				}
-			default:
+			} else {
 				ring = append(ring, turn)
 				if len(ring) > before+1 {
 					ring = ring[1:]
 					dropped++
 				}
-				if anchorOrd == turnCount { // this turn is the anchor (own-record or next-turn owner)
-					collecting = true
-				}
 			}
-			lastInSeg = turnCount
-			turnCount++
 		}
+		// The anchor's turn is in the ring once this record is done, so the
+		// window collects from the next record on.
+		collecting = anchored
 		if ev.T == "source" {
 			seg++
-			lastInSeg = -1
-			pendingNext = false // a seam terminates the owner search — never cross it
 		}
 		rec++
 		// The window is complete once the ring, a full after-window and one
@@ -288,7 +268,7 @@ func ReadTurnWindow(path string, segment, record, before, after int) (window []t
 		return !(collecting && afterTrunc)
 	})
 
-	if anchorOrd < 0 {
+	if !anchored {
 		return nil, 0, false, false, false
 	}
 	window = append(ring, afterTurns...)
@@ -315,15 +295,15 @@ func ScanString(text, query string, before, after int) StringMatch {
 	for i, r := range q {
 		q[i] = unicode.ToLower(r)
 	}
-	b, m, a, ok := excerpt(text, q, before, after)
+	b, m, a, ok := Excerpt(text, q, before, after)
 	return StringMatch{Before: b, Match: m, After: a, OK: ok}
 }
 
-// searchable returns the role and text a record contributes to the corpus, or
+// Searchable returns the role and text a record contributes to the corpus, or
 // ("", "") for record types that are counted in the ordinal but never matched
 // (meta, source, tool, usage, mark, stop, error). Asset records contribute their
 // filename only — never SourcePath (a private local path).
-func searchable(ev Event) (role, text string) {
+func Searchable(ev Event) (role, text string) {
 	switch ev.T {
 	case "user", "assistant":
 		if strings.TrimSpace(ev.Text) != "" {
@@ -337,19 +317,30 @@ func searchable(ev Event) (role, text string) {
 	return "", ""
 }
 
-// excerpt finds the first case-insensitive occurrence of the already-lowered
+// Excerpt finds the first case-insensitive occurrence of the already-lowered
 // query in text and returns a bounded rune window around it. Case folding is
 // per-rune on the original rune slice so indices stay 1:1 (ToLower on the whole
 // string can change rune counts, e.g. 'İ'). Match preserves the original casing;
 // context is trimmed to a word boundary when it was cut mid-word and whitespace
 // is collapsed for display. Spans are raw — the caller escapes them.
-func excerpt(text string, qLower []rune, before, after int) (b, m, a string, ok bool) {
+func Excerpt(text string, qLower []rune, before, after int) (b, m, a string, ok bool) {
+	return excerpt(text, qLower, before, after, false)
+}
+
+// ExcerptSpaced is Excerpt for a client that joins the pieces as they are: the
+// space that faces the match stays on its piece, so "signal retry lane" keeps
+// its word breaks (G7-1). The match and the partial-word trimming are the same.
+func ExcerptSpaced(text string, qLower []rune, before, after int) (b, m, a string, ok bool) {
+	return excerpt(text, qLower, before, after, true)
+}
+
+func excerpt(text string, qLower []rune, before, after int, facing bool) (b, m, a string, ok bool) {
 	orig := []rune(text)
 	low := make([]rune, len(orig))
 	for i, r := range orig {
 		low[i] = unicode.ToLower(r)
 	}
-	idx := indexRunes(low, qLower)
+	idx := IndexRunes(low, qLower)
 	if idx < 0 {
 		return "", "", "", false
 	}
@@ -371,11 +362,20 @@ func excerpt(text string, qLower []rune, before, after int) (b, m, a string, ok 
 	if as < len(orig) {
 		aRunes = trimTrailingPartialWord(aRunes)
 	}
-	return collapseWS(bRunes), collapseWS(orig[idx:end]), collapseWS(aRunes), true
+	b, a = CollapseWS(bRunes), CollapseWS(aRunes)
+	if facing {
+		if n := len(bRunes); b != "" && n > 0 && unicode.IsSpace(bRunes[n-1]) {
+			b += " "
+		}
+		if n := len(aRunes); a != "" && n > 0 && unicode.IsSpace(aRunes[0]) {
+			a = " " + a
+		}
+	}
+	return b, CollapseWS(orig[idx:end]), a, true
 }
 
-// indexRunes returns the index of the first occurrence of needle in hay, or -1.
-func indexRunes(hay, needle []rune) int {
+// IndexRunes returns the index of the first occurrence of needle in hay, or -1.
+func IndexRunes(hay, needle []rune) int {
 	if len(needle) == 0 || len(needle) > len(hay) {
 		return -1
 	}
@@ -416,9 +416,9 @@ func trimTrailingPartialWord(r []rune) []rune {
 	return r
 }
 
-// collapseWS collapses runs of whitespace to a single space and trims the ends,
+// CollapseWS collapses runs of whitespace to a single space and trims the ends,
 // so a multi-line excerpt reads as one line.
-func collapseWS(r []rune) string {
+func CollapseWS(r []rune) string {
 	var sb strings.Builder
 	space := false
 	for _, c := range r {
@@ -433,4 +433,114 @@ func collapseWS(r []rune) string {
 		sb.WriteRune(c)
 	}
 	return sb.String()
+}
+
+// Owner is the turn that owns a record: its ordinal among the log's visible
+// turns, and its text.
+type Owner struct {
+	Turn    int
+	Text    string
+	Segment int // the owning turn's segment and record (F9); zero unless At named them
+	Record  int
+}
+
+// OwnerRule is the owner rule of ReadTurnWindow as a state machine, fed one
+// parsed record at a time in log order. A record owned by a turn is one that
+// follows a visible turn in its segment (the nearest preceding turn), or, when
+// none precedes it, the next visible turn of that segment. A seam ends every
+// wait it interrupts: the waiting record is unowned. The zero value is the
+// state at the start of a log.
+type OwnerRule struct {
+	turns    int   // visible turns seen so far
+	last     Owner // newest visible turn of the current segment, when haveLast
+	haveLast bool
+	waiting  []int // keys waiting for the segment's next visible turn
+	seg, rec int   // the address of the record Step is about to take (see At)
+}
+
+// At names the segment and record of the record the next Step takes, so an owner
+// turn carries its own address (F9). It is not persisted: a caller that needs
+// owner addresses names each record before its Step.
+func (r *OwnerRule) At(seg, rec int) { r.seg, r.rec = seg, rec }
+
+// RuleState is the owner rule's state as a persisted snapshot carries it.
+type RuleState struct {
+	Turns    int
+	Last     Owner
+	HaveLast bool
+	Waiting  []int
+}
+
+// State returns the rule's state; RuleFrom restores it.
+func (r OwnerRule) State() RuleState {
+	return RuleState{Turns: r.turns, Last: r.last, HaveLast: r.haveLast, Waiting: r.waiting}
+}
+
+// RuleFrom returns the owner rule in state s.
+func RuleFrom(s RuleState) OwnerRule {
+	return OwnerRule{turns: s.Turns, last: s.Last, haveLast: s.HaveLast, waiting: s.Waiting}
+}
+
+// Resolved reports that the target identified by Key is owned by Owner.
+type Resolved struct {
+	Key   int
+	Owner Owner
+}
+
+// Step advances the rule past one parsed record. Each key in targets names a
+// target that is this record. Step returns the targets this record resolves
+// (the record itself, or the waiting targets a visible turn now owns), and the
+// keys a seam dropped unresolved.
+func (r *OwnerRule) Step(ev Event, targets []int) (resolved []Resolved, dropped []int) {
+	turn := (ev.T == "user" || ev.T == "assistant") && strings.TrimSpace(ev.Text) != ""
+	for _, key := range targets {
+		if r.haveLast && !turn {
+			resolved = append(resolved, Resolved{Key: key, Owner: r.last})
+		} else {
+			r.waiting = append(r.waiting, key) // a turn owns itself, below
+		}
+	}
+	if turn {
+		owner := Owner{Turn: r.turns, Text: ev.Text, Segment: r.seg, Record: r.rec}
+		for _, k := range r.waiting {
+			resolved = append(resolved, Resolved{Key: k, Owner: owner})
+		}
+		r.waiting = nil
+		r.turns++
+		r.last, r.haveLast = owner, true
+	}
+	if ev.T == "source" {
+		dropped = r.waiting
+		r.waiting = nil
+		r.last, r.haveLast = Owner{}, false
+	}
+	return resolved, dropped
+}
+
+// ReadEventsFrom replays the complete parseable records of r, the log from its
+// byte offset off onward, the way ReadEvents does: a malformed, blank or
+// over-cap line is skipped and a torn final line is never yielded. fn receives
+// each parsed event with the absolute offset just past its newline; returning
+// false stops the read. The result is the absolute offset just past the last
+// complete line read, so a caller resumes there and a torn tail is re-read once
+// it is complete.
+func ReadEventsFrom(r io.Reader, off int64, fn func(ev Event, end int64) bool) (int64, error) {
+	consumed, err := forEachRecord(r, func(rec []byte, end int64) bool {
+		var ev Event
+		if json.Unmarshal(rec, &ev) != nil {
+			return true
+		}
+		ev.Prov = copyRaw(ev.Prov)
+		return fn(ev, off+end)
+	})
+	return off + consumed, err
+}
+
+// NoteHeaderUID folds one record into the log identity ScanLog reports: the UID
+// of the first meta record that carries one. Later headers do not change it.
+func NoteHeaderUID(uid string, ev Event) string {
+	if uid == "" && ev.T == "meta" && ev.Meta != nil {
+		return ev.Meta.UID
+	}
+	return uid
 }
