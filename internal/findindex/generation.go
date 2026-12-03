@@ -97,6 +97,8 @@ type Report struct {
 	// PeopleChanged says a People copy's items changed (text, rows or files), so
 	// the persisted state is stale.
 	PeopleChanged bool
+	// PeopleExamined names the People copies a pass read, by chat key.
+	PeopleExamined []string
 }
 
 // Sweep says which logs one pass examines. Due names the logs to examine; a
