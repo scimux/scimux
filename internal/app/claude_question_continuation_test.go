@@ -317,6 +317,44 @@ func jsonContainsEpoch(raw []byte, epoch string) bool {
 	return json.Unmarshal(raw, &doc) == nil && doc["epoch"] == epoch
 }
 
+func TestContinueClaudeQuestionOnKeyBlockedByStructuredInteraction(t *testing.T) {
+	f, a, n, perm := contClaude(t)
+	contPane(f, contFirstPart, "")
+	ep := contMintQuestion(t, perm)
+	if a.continueClaudeQuestionOnKey(nil, ep.Epoch) {
+		t.Fatal("nil node continued an epoch")
+	}
+	if a.continueClaudeQuestionOnKey(n, "") {
+		t.Fatal("empty epoch continued")
+	}
+	before, err := os.ReadFile(claudeVisibleEpochPath(perm))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !jsonContainsEpoch(before, ep.Epoch) {
+		t.Fatalf("visible.json = %s, want the minted epoch", before)
+	}
+	publishSyntheticInteraction(t, filepath.Dir(perm), "req-fruit", "AskUserQuestion", letterQuestionRaw(), hookSIDOwn)
+	standing, err := interactionChild(filepath.Dir(perm), "standing")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(standing); err != nil {
+		t.Fatal(err)
+	}
+	outstanding, explicit := standingQuestionsForSession(filepath.Dir(perm), hookSIDOwn)
+	if len(outstanding) != 0 || len(explicit) != 0 {
+		t.Fatalf("standing = %d outstanding %d explicit, want none so only the interaction block can refuse", len(outstanding), len(explicit))
+	}
+	if a.continueClaudeQuestionOnKey(n, ep.Epoch) {
+		t.Fatal("structured interaction continued the epoch")
+	}
+	after, err := os.ReadFile(claudeVisibleEpochPath(perm))
+	if err != nil || string(after) != string(before) {
+		t.Fatalf("visible.json = %s, want the original epoch untouched", after)
+	}
+}
+
 func TestQuestionCardOtherRetireCallersClear(t *testing.T) {
 	t.Run("worker harness", func(t *testing.T) {
 		f, a, n, perm := contClaude(t)

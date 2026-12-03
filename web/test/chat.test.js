@@ -10934,3 +10934,162 @@ test("question card J4: a folded peek is the last non-empty line plus Show termi
   assert.match(folded, /Size swatch line/, "the folded row shows the dialog's last non-empty line");
   assert.doesNotMatch(folded, /Colour swatch line/);
 });
+
+/* The fake DOM's innerHTML write drops children. Materialise #termfull so the
+   folded Show-terminal click reaches the handler inside createChatFeature. */
+function peekDocument(){
+  return {
+    createElement(tag){
+      const node = el(tag);
+      let html = "";
+      Object.defineProperty(node, "innerHTML", {
+        configurable: true,
+        get(){ return html; },
+        set(v){
+          html = String(v);
+          node._html = html;
+          node.children = [];
+          const at = html.indexOf('id="termfull"');
+          if (at < 0) return;
+          const btn = el("button", { id: "termfull" });
+          const close = html.indexOf(">", at);
+          const end = html.indexOf("<", close + 1);
+          btn.textContent = close >= 0 && end > close ? html.slice(close + 1, end) : "";
+          node.appendChild(btn);
+        },
+      });
+      return node;
+    },
+    querySelector(){ return null; },
+  };
+}
+
+async function settleChat(){
+  for (let i = 0; i < 8; i++) await new Promise(resolve => setImmediate(resolve));
+}
+
+function foldedPeekPayload(extra = {}){
+  return {
+    turns: [{ role: "user", text: "hello", time: "2026-01-01T00:00:00Z" }],
+    live: "quiet",
+    delivery: "ok",
+    source: "tmux",
+    supervision: "claude_strict",
+    chat_started: "2026-01-01T00:00:00Z",
+    prior_turns: 0,
+    assets: {},
+    ...extra,
+  };
+}
+
+test("question card fold: Show terminal opens one epoch and a new epoch folds again", async () => {
+  const peekText = "Colour swatch line\nSize swatch line\n";
+  const permQuestion = {
+    text: "Which size should the sample box use?",
+    headers: [{ name: "Size", answered: false }],
+    options: [
+      { key: "1", label: "Small", description: "narrow" },
+      { key: "2", label: "Large", description: "wide" },
+    ],
+  };
+  const payload = foldedPeekPayload({
+    perm_dialog_id: "epoch-size",
+    perm_question: permQuestion,
+  });
+  const ctx = makeFeature({
+    chatPayload: payload,
+    peekText,
+    nodes: [{
+      id: "n1", title: "Alpha", agent: "claude", model: "sonnet",
+      live: "quiet", attention: "", lane_id: "L1", description: "d",
+      supervision: "claude_strict",
+    }],
+    deps: { document: peekDocument() },
+  });
+  ctx.feature.bind();
+  await ctx.feature.render();
+  await settleChat();
+  const host = () => ctx.roots.msgs.querySelector("#peekhost");
+  const html = () => host().innerHTML;
+  assert.match(html(), /class="peekblock folded"/);
+  assert.match(html(), /Size swatch line/);
+  assert.doesNotMatch(html(), /Colour swatch line/);
+  assert.match(html(), /Show terminal/);
+  firstListener(host().querySelector("#termfull"), "click")();
+  await settleChat();
+  assert.doesNotMatch(html(), /class="peekblock folded"/);
+  assert.match(html(), /Colour swatch line/);
+  assert.match(html(), /Size swatch line/);
+  assert.doesNotMatch(html(), /Show terminal/);
+  firstListener(host().querySelector("#termfull"), "click")();
+  await settleChat();
+  assert.match(html(), /class="peek full"/);
+  payload.perm_dialog_id = "epoch-next";
+  await ctx.feature.render();
+  await settleChat();
+  assert.match(html(), /class="peekblock folded"/);
+  assert.match(html(), /Show terminal/);
+  assert.doesNotMatch(html(), /Colour swatch line/);
+  ctx.feature.destroy();
+
+  const interaction = foldedPeekPayload({
+    perm_dialog_id: "epoch-pane",
+    claude_interaction: {
+      request_id: "req-fruit",
+      phase: "pending",
+      native_keys: false,
+      tool: "AskUserQuestion",
+      questions: [{
+        id: "q1",
+        text: "Which fruit should the sample bowl hold?",
+        header: "Fruit",
+        options: [
+          { id: "q1o1", label: "Pear", description: "sweet" },
+          { id: "q1o2", label: "Fig", description: "small" },
+        ],
+      }],
+    },
+  });
+  const card = makeFeature({
+    chatPayload: interaction,
+    peekText,
+    nodes: [{
+      id: "n1", title: "Alpha", agent: "claude", model: "sonnet",
+      live: "quiet", attention: "", lane_id: "L1", description: "d",
+      supervision: "claude_strict",
+    }],
+    deps: { document: peekDocument() },
+  });
+  card.feature.bind();
+  await card.feature.render();
+  await settleChat();
+  const ihost = () => card.roots.msgs.querySelector("#peekhost");
+  assert.match(ihost().innerHTML, /class="peekblock folded"/);
+  assert.match(ihost().innerHTML, /Size swatch line/);
+  assert.doesNotMatch(ihost().innerHTML, /Colour swatch line/);
+  firstListener(ihost().querySelector("#termfull"), "click")();
+  await settleChat();
+  assert.doesNotMatch(ihost().innerHTML, /class="peekblock folded"/);
+  assert.match(ihost().innerHTML, /Colour swatch line/);
+  interaction.claude_interaction = { ...interaction.claude_interaction, request_id: "req-next" };
+  await card.feature.render();
+  await settleChat();
+  assert.match(ihost().innerHTML, /class="peekblock folded"/);
+  assert.doesNotMatch(ihost().innerHTML, /Colour swatch line/);
+  card.feature.destroy();
+});
+
+test("native question card: missing dialog id and non-array fields", () => {
+  const html = keyRowHTML({
+    attention: "question",
+    source: "acp",
+    permOptions: [{ key: "1", name: "Yes" }],
+    permDialogId: "",
+    permQuestion: { text: "Which sample?", headers: null, options: "nope" },
+  });
+  assert.match(html, /class="qc-card"/);
+  assert.match(html, /Which sample\?/);
+  assert.doesNotMatch(html, /data-dialog-id/);
+  assert.doesNotMatch(html, /class="qc-chip"/);
+  assert.doesNotMatch(html, /data-key=/);
+});

@@ -2,6 +2,7 @@ package app
 
 import (
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -138,6 +139,31 @@ func TestPermQuestionInConversation(t *testing.T) {
 		}
 		if _, ok := body["perm_question"]; ok {
 			t.Fatalf("perm_question = %#v, want it absent for a permission dialog", body["perm_question"])
+		}
+	})
+
+	// A Bash epoch is not a question even when the pane has the AX question
+	// shape. The dlg.Question gate is what keeps perm_question off.
+	t.Run("bash dialog with a question-shaped pane", func(t *testing.T) {
+		pane := "> rm -rf build\n1. Yes\n2. No\nEscape to cancel"
+		f := &fakeTmux{list: []string{"n1"}, alive: map[string]bool{"n1": true}, capture: pane}
+		a := newTestApp(t, f)
+		n, bundle := seedPermClaude(t, a, "n1", hookSIDOwn)
+		perm := filepath.Join(bundle, "perm")
+		note := claudeAskedNotice{At: time.Now().UTC().Format(time.RFC3339Nano), Session: hookSIDOwn, Tool: "Bash", Digest: "bash-shaped"}
+		if err := writeClaudePermFile(claudeAskedPath(perm, "bash-shaped"), note); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := mintClaudeVisibleEpoch(perm, hookSIDOwn); err != nil {
+			t.Fatal(err)
+		}
+		body := chatBody(t, a, n.ID)
+		if _, ok := body["perm_question"]; ok {
+			t.Fatalf("perm_question = %#v, want it absent for a Bash dialog", body["perm_question"])
+		}
+		names := contOptionNames(t, body)
+		if !contNamesEqual(names, []string{"Yes", "No"}) {
+			t.Fatalf("perm_options = %v, want Yes and No", names)
 		}
 	})
 
@@ -285,6 +311,56 @@ func TestOptionPreviewClassifiesStructured(t *testing.T) {
 			t.Fatalf("native=%v reason=%q, want unknown member", model.Native, model.NativeReason)
 		}
 	})
+}
+
+func TestNativeReasonGuardAndMissingPermDir(t *testing.T) {
+	perm := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(perm, claudeAskedDirName), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := claudeAskedPath(perm, "ask-guard")
+	note := []byte(`{"tool":"AskUserQuestion","digest":"abcd"}`)
+	if err := os.WriteFile(path, note, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	noteClaudeAskedNativeReason("", "ask-guard", "ambiguous labels")
+	noteClaudeAskedNativeReason(perm, "", "ambiguous labels")
+	noteClaudeAskedNativeReason(perm, "ask-guard", "")
+	noteClaudeAskedNativeReason(perm, "..", "ambiguous labels")
+	got, err := os.ReadFile(path)
+	if err != nil || string(got) != string(note) {
+		t.Fatalf("notice = %q, want the guard to leave it untouched", got)
+	}
+	if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	noteClaudeAskedNativeReason(perm, "ask-guard", "ambiguous labels")
+	got, err = os.ReadFile(path)
+	if err != nil || string(got) != "{" {
+		t.Fatalf("corrupt notice = %q, want it left unread", got)
+	}
+
+	bundle := interactionBundle(t)
+	if err := os.RemoveAll(filepath.Join(bundle, "perm", "req")); err != nil {
+		t.Fatal(err)
+	}
+	asked := claudeAskedPath(filepath.Join(bundle, "perm"), "ask-native")
+	if err := os.MkdirAll(filepath.Dir(asked), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(asked, note, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	raw := []byte(`{"questions":[{"question":"Which colours?","header":"Colour","multiSelect":true,"options":[{"label":"Red","description":"warm"},{"label":"Blue","description":"cool"},{"label":"Red, Blue","description":"both"}]}]}`)
+	ev := claudePermissionEvent{SessionID: hookSIDOwn, ToolName: "AskUserQuestion", ToolInput: raw}
+	handled, serr := serveClaudeInteraction(bundle, ev, "ask-native", io.Discard, time.Second, time.Millisecond, time.Now, time.Sleep)
+	if handled || serr != nil {
+		t.Fatalf("native ask with no perm dir: handled=%v err=%v", handled, serr)
+	}
+	got, err = os.ReadFile(asked)
+	if err != nil || strings.Contains(string(got), "native_reason") {
+		t.Fatalf("notice = %s, want no stamp when the perm dir cannot be read", got)
+	}
 }
 
 func previewOf(model claudeInteractionModel) string {

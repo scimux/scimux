@@ -168,4 +168,40 @@ func TestAXQuestion(t *testing.T) {
 			t.Fatalf("options = %+v, want the dialog's numbered run", got.Options)
 		}
 	})
+
+	t.Run("line above the question is not a Questions header", func(t *testing.T) {
+		pane := "Sample note.\n> Which size should the sample box use?\n1. Small\n2. Large\nEscape to cancel"
+		got, ok := AXQuestion(pane)
+		if !ok {
+			t.Fatal("a note directly above the question still leaves a parseable dialog")
+		}
+		if got.Text != "Which size should the sample box use?" {
+			t.Fatalf("text = %q", got.Text)
+		}
+		if len(got.Headers) != 0 {
+			t.Fatalf("headers = %+v, want none when the line above is not Questions:", got.Headers)
+		}
+	})
+
+	t.Run("Questions line with no names", func(t *testing.T) {
+		pane := "Questions:\n> Which size should the sample box use?\n1. Small\n2. Large\nEscape to cancel"
+		got, ok := AXQuestion(pane)
+		if !ok {
+			t.Fatal("an empty Questions line still leaves a parseable dialog")
+		}
+		if len(got.Headers) != 0 {
+			t.Fatalf("headers = %+v, want none", got.Headers)
+		}
+	})
+
+	t.Run("empty header chunk is skipped", func(t *testing.T) {
+		pane := "Questions: Colour,\n> Which size should the sample box use?\n1. Small\n2. Large\nEscape to cancel"
+		got, ok := AXQuestion(pane)
+		if !ok {
+			t.Fatal("a trailing comma still leaves a parseable dialog")
+		}
+		if len(got.Headers) != 1 || got.Headers[0].Name != "Colour" || got.Headers[0].Answered {
+			t.Fatalf("headers = %+v, want only Colour", got.Headers)
+		}
+	})
 }
