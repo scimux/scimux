@@ -3,6 +3,8 @@ package findindex
 import (
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 
 	"github.com/scimux/scimux/internal/team"
 )
@@ -29,13 +31,72 @@ func peopleScope(src PeopleSource) string {
 // replays its comments, and its items. A copy this seat owns is read for its
 // comments only: its transcript is already a session log.
 type peopleState struct {
-	src      PeopleSource
-	ref      ChatRef
-	scope    string
-	mirror   *team.CopyCursor // nil for an own share
-	comments *team.CopyCursor
-	fold     *team.CopyFold
-	set      itemSet
+	src          PeopleSource
+	ref          ChatRef
+	scope        string
+	mirror       *team.CopyCursor // nil for an own share
+	comments     *team.CopyCursor
+	mirrorMark   cursorMark // the mirror cursor's position as the last pass left it
+	commentsMark cursorMark // the comments cursor's position as the last pass left it
+	fold         *team.CopyFold
+	set          itemSet
+}
+
+// cursorMark is a copy cursor's stored position: the offset after its last
+// accepted record, that record's sequence number and the head and tail
+// fingerprints of the bytes before the offset. A restart resumes a cursor only
+// where the file still holds those bytes.
+type cursorMark struct {
+	Offset int64  `json:"offset"`
+	Last   uint64 `json:"last"`
+	Head   uint64 `json:"head"`
+	Tail   uint64 `json:"tail"`
+}
+
+// errStale says a stored position no longer matches its copy file.
+var errStale = errors.New("findindex: a stored People position no longer matches its copy")
+
+// fingerprintAt fingerprints the copy log's bytes before off and reports the
+// file's size. A log that does not exist yet has size 0 and zero fingerprints.
+func fingerprintAt(dir string, id team.CopyID, log string, off int64) (head, tail uint64, size int64, err error) {
+	path, err := team.CopyLogFile(dir, id, log)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	f, err := os.Open(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return 0, 0, 0, nil
+	}
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	head, tail, _, err = fingerprint(f, off)
+	return head, tail, fi.Size(), err
+}
+
+// markCursor is the stored position of a cursor as it stands now.
+func markCursor(dir string, id team.CopyID, log string, cur *team.CopyCursor) (cursorMark, error) {
+	off, last := cur.Position()
+	head, tail, _, err := fingerprintAt(dir, id, log, off)
+	return cursorMark{Offset: off, Last: last, Head: head, Tail: tail}, err
+}
+
+// resumeCursor reopens a stored position. The file must still reach the offset
+// and hold the same head and tail bytes; otherwise the copy is read again.
+func resumeCursor(dir string, subs []team.Subscription, id team.CopyID, log string, m cursorMark) (*team.CopyCursor, error) {
+	head, tail, size, err := fingerprintAt(dir, id, log, m.Offset)
+	if err != nil {
+		return nil, err
+	}
+	if size < m.Offset || head != m.Head || tail != m.Tail {
+		return nil, errStale
+	}
+	return team.ResumeCopyCursor(dir, id, log, subs, m.Offset, m.Last)
 }
 
 // openPeople starts a copy's projection at the beginning of its files.
@@ -110,7 +171,85 @@ func syncPeople(dir string, subs []team.Subscription, src PeopleSource, admit fu
 	if err := read(team.CommentsLog, st.comments); err != nil {
 		return nil, false, err
 	}
+	if err := st.mark(dir); err != nil {
+		return nil, false, err
+	}
 	return st, changed, nil
+}
+
+// mark records each cursor's position for the snapshot.
+func (st *peopleState) mark(dir string) error {
+	var err error
+	if st.mirror != nil {
+		if st.mirrorMark, err = markCursor(dir, st.src.ID, team.MirrorLog, st.mirror); err != nil {
+			return err
+		}
+	}
+	st.commentsMark, err = markCursor(dir, st.src.ID, team.CommentsLog, st.comments)
+	return err
+}
+
+// snapPeople is one People copy as the snapshot holds it: its facts, its cursor
+// positions, the fold's comment targets and its items, text included.
+type snapPeople struct {
+	Src      PeopleSource      `json:"src"`
+	Mirror   *cursorMark       `json:"mirror,omitempty"`
+	Comments cursorMark        `json:"comments"`
+	Targets  []team.FoldTarget `json:"targets,omitempty"`
+	Items    []Item            `json:"items"`
+}
+
+// snap returns the copy's persisted state.
+func (st *peopleState) snap() snapPeople {
+	d := snapPeople{Src: st.src, Comments: st.commentsMark, Targets: st.fold.Targets(), Items: st.set.items}
+	if st.mirror != nil {
+		m := st.mirrorMark
+		d.Mirror = &m
+	}
+	return d
+}
+
+// resumePeople rebuilds one copy's projection from its snapshot. It fails when
+// a stored position does not match its file, or the copy's shape (mirror or own
+// share) differs; the copy is then read from its start.
+func resumePeople(dir string, subs []team.Subscription, src PeopleSource, d snapPeople) (*peopleState, error) {
+	st := &peopleState{src: src, ref: peopleRef(src.ID), scope: peopleScope(src), fold: team.NewCopyFoldFrom(d.Targets), set: newItemSet()}
+	for _, it := range d.Items {
+		st.set.upsert(it)
+	}
+	var err error
+	switch {
+	case src.Access == "owner" && d.Mirror == nil:
+	case src.Access != "owner" && d.Mirror != nil:
+		if st.mirror, err = resumeCursor(dir, subs, src.ID, team.MirrorLog, *d.Mirror); err != nil {
+			return nil, err
+		}
+		st.mirrorMark = *d.Mirror
+	default:
+		return nil, errStale
+	}
+	if st.comments, err = resumeCursor(dir, subs, src.ID, team.CommentsLog, d.Comments); err != nil {
+		return nil, err
+	}
+	st.commentsMark = d.Comments
+	return st, nil
+}
+
+// restoredCopy takes the snapshot's projection of one copy, once. It is used
+// only when the snapshot described the same facts and its positions still hold.
+func (m *Maintainer) restoredCopy(in Input, key string, src PeopleSource) *peopleState {
+	d, ok := m.restored[key]
+	if !ok {
+		return nil
+	}
+	if d.Src != src {
+		return nil
+	}
+	st, err := resumePeople(in.PeopleDir, in.Subs, src, d)
+	if err != nil {
+		return nil
+	}
+	return st
 }
 
 // apply folds one searchable record into the projection. An edit replaces the
@@ -177,8 +316,10 @@ func peopleStale(err error) bool {
 }
 
 // syncAllPeople brings every People copy of in up to date. A copy that has left
-// the subscription list drops out; a copy that cannot be read is kept as it
-// was and reported in Skipped. The returned states are in input order.
+// the subscription list drops out and its text is purged at once (rep.Purged); a
+// copy that cannot be read is kept as it was and reported in Skipped. A copy
+// whose facts changed is read again from its start. The returned states are in
+// input order.
 func (m *Maintainer) syncAllPeople(in Input, rep *Report) (map[string]*peopleState, []*peopleState, bool) {
 	next := make(map[string]*peopleState, len(in.People))
 	var out []*peopleState
@@ -186,6 +327,12 @@ func (m *Maintainer) syncAllPeople(in Input, rep *Report) (map[string]*peopleSta
 	for _, src := range in.People {
 		key := peopleRef(src.ID).Key()
 		old := m.people[key]
+		switch {
+		case old == nil:
+			old = m.restoredCopy(in, key, src)
+		case old.src != src:
+			old = nil // the copy's facts changed: read it again
+		}
 		st, moved, err := syncPeople(in.PeopleDir, in.Subs, src, in.PeopleFiles, old)
 		switch {
 		case peopleStale(err):
@@ -206,7 +353,15 @@ func (m *Maintainer) syncAllPeople(in Input, rep *Report) (map[string]*peopleSta
 	for key := range m.people {
 		if next[key] == nil {
 			changed = true // the copy left the input
+			rep.Purged = true
 		}
 	}
+	for key := range m.restored {
+		if next[key] == nil {
+			changed = true // a snapshot copy that no longer stands: its text leaves disk now
+			rep.Purged = true
+		}
+	}
+	m.restored = nil
 	return next, out, changed
 }

@@ -94,6 +94,9 @@ type Report struct {
 	// Purged says the pass may have removed text: a log left the input or was
 	// rebuilt. The snapshot is then written at once (G4b-2 step 2).
 	Purged bool
+	// PeopleChanged says a People copy's items changed (text, rows or files), so
+	// the persisted state is stale.
+	PeopleChanged bool
 }
 
 // Sweep says which logs one pass examines. Due names the logs to examine; a
@@ -122,6 +125,7 @@ type Maintainer struct {
 	states   []*logState             // the logs' states in input order, as of the last update
 	people   map[string]*peopleState // the People copies by chat key, as of the last update
 	peopleSt []*peopleState          // the same copies in input order
+	restored map[string]snapPeople   // the snapshot's People copies, until the first pass meets them
 	notes    map[string]noteFile     // each note as last read, by ID (the stat gate)
 	central  []Item                  // the notes and bookmarks of the current generation
 	marked   map[string]bool         // bookmark IDs as of the last successful update
@@ -205,6 +209,7 @@ func (m *Maintainer) Sweep(in Input, sw Sweep) (Report, error) {
 	}
 	central := centralItems(states, in.Bookmarks, notes)
 	peopleNext, peopleStates, peopleChanged := m.syncAllPeople(in, &rep)
+	rep.PeopleChanged = peopleChanged
 	changed = changed || peopleChanged
 	partial := len(rep.Skipped) > 0
 	changed = changed || partial != m.partial || !reflect.DeepEqual(central, m.central)

@@ -98,7 +98,7 @@ func (r *Runner) Tick(now time.Time) (Report, error) {
 	bms := r.bookmarks(verify)
 	chats, live := r.catalogue()
 	due := r.due(now, chats, live, verify || r.allDue)
-	rep, err := r.m.Sweep(Input{Chats: chats, Notes: r.src.Notes, Bookmarks: bms},
+	rep, err := r.m.Sweep(r.input(chats, bms),
 		Sweep{Due: func(p string) bool { return due[p] }, Verify: verify, Strict: r.strict})
 	r.note(now, rep, due)
 	r.allDue = false
@@ -130,7 +130,7 @@ func (r *Runner) TopUp(now time.Time, origin string) (Report, error) {
 	bms := r.bookmarks(false)
 	chats, _ := r.catalogue()
 	due := map[string]bool{origin: true}
-	rep, err := r.m.Sweep(Input{Chats: chats, Notes: r.src.Notes, Bookmarks: bms},
+	rep, err := r.m.Sweep(r.input(chats, bms),
 		Sweep{Due: func(p string) bool { return due[p] }, Bound: TopUpBytes})
 	r.note(now, rep, due)
 	var job *snapshotJob
@@ -140,6 +140,22 @@ func (r *Runner) TopUp(now time.Time, origin string) (Report, error) {
 	r.mu.Unlock()
 	r.flush(job)
 	return rep, err
+}
+
+// input is one pass's input: the catalogue, the notes, the bookmarks and the
+// People copies under the data directory. Every pass names the copies, since a
+// pass without them would purge them.
+func (r *Runner) input(chats []ChatSource, bms []Bookmark) Input {
+	in := Input{Chats: chats, Notes: r.src.Notes, Bookmarks: bms, PeopleDir: r.src.DataDir, PeopleFiles: r.src.PeopleFiles}
+	if r.src.DataDir != "" {
+		if r.src.People != nil {
+			in.People = r.src.People()
+		}
+		if r.src.Subs != nil {
+			in.Subs = r.src.Subs()
+		}
+	}
+	return in
 }
 
 // catalogue returns the live chats and their paths. A deleted chat's log is never

@@ -26,7 +26,7 @@ import (
 // never reaches the disk.
 const (
 	snapFormat = 1
-	snapSchema = 2 // 2: items carry the owning turn's address (F9)
+	snapSchema = 3 // 2: items carry the owning turn's address (F9); 3: People copies persist their projection
 	snapName   = "snapshot.json.gz"
 	// FlushEvery bounds how often a dirty index is written (plan D2, G4b2-3): a
 	// write costs about 1.3 s CPU, so an active chat is saved every 5 min. The
@@ -62,10 +62,11 @@ func snapFile(dataDir string) string { return filepath.Join(snapDir(dataDir), sn
 
 // snapDoc is the snapshot document.
 type snapDoc struct {
-	Format int       `json:"format"`
-	Schema int       `json:"schema"`
-	Marked []string  `json:"marked,omitempty"`
-	Logs   []snapLog `json:"logs"`
+	Format int          `json:"format"`
+	Schema int          `json:"schema"`
+	Marked []string     `json:"marked,omitempty"`
+	Logs   []snapLog    `json:"logs"`
+	People []snapPeople `json:"people,omitempty"`
 }
 
 // snapLog is one log's state.
@@ -138,7 +139,7 @@ func (d snapLog) state() *logState {
 
 // encodeSnapshot is the snapshot file's bytes: a gzip stream over the JSON
 // document. The bookmark IDs are sorted, so equal states give equal bytes.
-func encodeSnapshot(states []*logState, marked map[string]bool) []byte {
+func encodeSnapshot(states []*logState, people []*peopleState, marked map[string]bool) []byte {
 	doc := snapDoc{Format: snapFormat, Schema: snapSchema}
 	for id := range marked {
 		doc.Marked = append(doc.Marked, id)
@@ -148,6 +149,9 @@ func encodeSnapshot(states []*logState, marked map[string]bool) []byte {
 		if st.snapshotable() {
 			doc.Logs = append(doc.Logs, st.snap())
 		}
+	}
+	for _, st := range people {
+		doc.People = append(doc.People, st.snap())
 	}
 	raw, _ := json.Marshal(doc) // every field is plain data: Marshal cannot fail
 	var buf bytes.Buffer
@@ -159,21 +163,21 @@ func encodeSnapshot(states []*logState, marked map[string]bool) []byte {
 
 // decodeSnapshot reads a snapshot's bytes. A torn, corrupt or foreign stream, or
 // another format or schema, is an error, and the caller rebuilds from the logs.
-func decodeSnapshot(raw []byte) (map[string]*logState, map[string]bool, error) {
+func decodeSnapshot(raw []byte) (map[string]*logState, []snapPeople, map[string]bool, error) {
 	zr, err := gzip.NewReader(bytes.NewReader(raw))
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	body, err := io.ReadAll(zr)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	var doc snapDoc
 	if err := json.Unmarshal(body, &doc); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if doc.Format != snapFormat || doc.Schema != snapSchema {
-		return nil, nil, fmt.Errorf("findindex: snapshot format %d schema %d is not this build's", doc.Format, doc.Schema)
+		return nil, nil, nil, fmt.Errorf("findindex: snapshot format %d schema %d is not this build's", doc.Format, doc.Schema)
 	}
 	logs := make(map[string]*logState, len(doc.Logs))
 	for _, d := range doc.Logs {
@@ -183,26 +187,26 @@ func decodeSnapshot(raw []byte) (map[string]*logState, map[string]bool, error) {
 	for _, id := range doc.Marked {
 		marked[id] = true
 	}
-	return logs, marked, nil
+	return logs, doc.People, marked, nil
 }
 
 // readSnapshot loads the snapshot of dataDir. A missing file is no snapshot. A
 // file that is not an owner-only regular file is refused, never repaired.
-func readSnapshot(dataDir string) (map[string]*logState, map[string]bool, error) {
+func readSnapshot(dataDir string) (map[string]*logState, []snapPeople, map[string]bool, error) {
 	path := snapFile(dataDir)
 	fi, err := os.Stat(path)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	case err != nil:
-		return nil, nil, err
+		return nil, nil, nil, err
 	case !fi.Mode().IsRegular() || fi.Mode().Perm()&0o077 != 0:
-		return nil, nil, errNotPrivate
+		return nil, nil, nil, errNotPrivate
 	}
 	var raw []byte
 	err = snapStep("read", func() (err error) { raw, err = os.ReadFile(path); return err })
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	return decodeSnapshot(raw)
 }
@@ -262,10 +266,14 @@ func (r *Runner) restore() {
 	if r.src.DataDir == "" {
 		return
 	}
-	logs, marked, err := readSnapshot(r.src.DataDir)
+	logs, people, marked, err := readSnapshot(r.src.DataDir)
 	r.status = err
 	if logs != nil {
 		r.m.logs, r.m.marked, r.strict = logs, marked, true
+		r.m.restored = make(map[string]snapPeople, len(people))
+		for _, d := range people {
+			r.m.restored[peopleRef(d.Src.ID).Key()] = d
+		}
 	}
 }
 
@@ -275,6 +283,7 @@ func (r *Runner) restore() {
 type snapshotJob struct {
 	seq    uint64
 	states []*logState
+	people []*peopleState
 	marked map[string]bool
 	purge  bool
 }
@@ -284,13 +293,13 @@ type snapshotJob struct {
 func (r *Runner) capture(now time.Time, rep Report, shutdown bool) *snapshotJob {
 	// A pass that changed no log leaves the persisted state as it was, so the
 	// first publish after a restart does not rewrite an unchanged snapshot.
-	r.dirty = r.dirty || len(rep.Changed) > 0 || rep.Purged
+	r.dirty = r.dirty || len(rep.Changed) > 0 || rep.Purged || rep.PeopleChanged
 	if !r.dirty || r.src.DataDir == "" || !(shutdown || rep.Purged || now.Sub(r.flushed) >= FlushEvery) {
 		return nil
 	}
 	r.seq++
 	r.dirty, r.flushed = false, now
-	return &snapshotJob{seq: r.seq, states: r.m.states, marked: r.m.marked, purge: rep.Purged}
+	return &snapshotJob{seq: r.seq, states: r.m.states, people: r.m.peopleSt, marked: r.m.marked, purge: rep.Purged}
 }
 
 // flush writes a captured snapshot outside the lock. A failed write keeps the
@@ -306,7 +315,7 @@ func (r *Runner) flush(j *snapshotJob) {
 	if j.seq < r.written {
 		return
 	}
-	err := writeSnapshot(r.src.DataDir, encodeSnapshot(j.states, j.marked))
+	err := writeSnapshot(r.src.DataDir, encodeSnapshot(j.states, j.people, j.marked))
 	if err != nil && j.purge {
 		_ = os.Remove(snapFile(r.src.DataDir))
 	}

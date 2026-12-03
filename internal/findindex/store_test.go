@@ -219,7 +219,7 @@ func TestSnapshotWritesAtMostEveryFiveMinutesWhileDirty(t *testing.T) {
 // rewritten every few minutes while a chat is active, so compression time is
 // the cost that matters, not the size of the file.
 func TestSnapshotUsesTheFastestGzipLevel(t *testing.T) {
-	raw := encodeSnapshot(nil, nil)
+	raw := encodeSnapshot(nil, nil, nil)
 	if len(raw) < 10 || raw[8] != 4 {
 		t.Fatalf("snapshot gzip header XFL = %d, want 4 (BestSpeed)", raw[8])
 	}

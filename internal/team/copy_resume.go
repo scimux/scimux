@@ -6,9 +6,9 @@ import "sort"
 // its author and whether it stores files. It is everything the fold keeps about
 // a comment, so a fold can be resumed without the comment's text.
 type FoldTarget struct {
-	Seq      uint64
-	Author   string
-	HasFiles bool
+	Seq      uint64 `json:"seq"`
+	Author   string `json:"author"`
+	HasFiles bool   `json:"has_files,omitempty"`
 }
 
 // Targets returns the fold's comment targets in sequence order.
