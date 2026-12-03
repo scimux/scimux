@@ -4866,7 +4866,9 @@ test("Enter sends exactly the field text to the selected Genie and locks while b
   const asks = calls.filter(([path]) => path.endsWith("/ask"));
   assert.equal(asks.length, 1);
   assert.deepEqual(JSON.parse(asks[0][1].body), { text: "count files" });
-  assert.equal(h.roots.searchinput.disabled, true);
+  assert.equal(h.roots.searchinput.disabled, false);
+  assert.equal(h.roots.searchinput.readOnly, true);
+  assert.equal(h.roots.searchinput.attrs["aria-busy"], "true");
   h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
   assert.equal(calls.filter(([path]) => path.endsWith("/ask")).length, 1, "busy Enter cannot send a second prompt");
 });
@@ -4892,7 +4894,8 @@ test("Escape stops an active Genie before closing the bar, then resets it", asyn
   await inputSearch(h, "Ada: count files");
   h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
   await settle();
-  assert.equal(h.roots.searchinput.disabled, true);
+  assert.equal(h.roots.searchinput.disabled, false);
+  assert.equal(h.roots.searchinput.readOnly, true);
   h.roots.searchoverlay.dispatch("keydown", { key: "Escape", preventDefault(){}, stopPropagation(){} });
   h.roots.searchoverlay.dispatch("keydown", { key: "Escape", preventDefault(){}, stopPropagation(){} });
   rejectAsk(new Error("synthetic refusal after Escape"));
@@ -4961,6 +4964,7 @@ test("answer polling appends follow-ups in memory and keyboard, shortcut, and ta
   await settle();
   assert.match(h.roots.searchfeed.innerHTML, /First answer/);
   assert.match(h.roots.searchfeed.innerHTML, /Follow-up answer/);
+  assert.match(h.roots.searchfeed.innerHTML, /class="geniequestion">count files<\/div>/);
   let rowFocuses = 0;
   h.roots.searchfeed.querySelector = () => ({ focus(){ rowFocuses++; } });
   h.roots.searchoverlay.dispatch("keydown", { key: "ArrowDown", preventDefault(){}, stopPropagation(){} });
@@ -5010,6 +5014,29 @@ test("copy reports an asynchronous clipboard refusal and tolerates a missing cli
   noClipboard.feature.bind(); noClipboard.feature.open(); await settle();
   await inputSearch(noClipboard, "Ada: count files"); await settle();
   noClipboard.roots.searchoverlay.dispatch("keydown", { key: "c", metaKey: true, preventDefault(){}, stopPropagation(){} });
+});
+
+test("Enter on a selected Genie answer produces one transient Copied confirmation", async () => {
+  const toasts = [];
+  let asked = false;
+  const h = createFeature({ extraDeps: {
+    copyText: () => undefined, toast: message => toasts.push(message),
+    api: async path => {
+      if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+      if (path.endsWith("/ask")) { asked = true; return {}; }
+      if (path.includes("/answers?")) return asked
+        ? { answers: [{ seq: 1, text: "Synthetic answer" }], next: 1, busy: false }
+        : { answers: [], next: 0, busy: false };
+      return {};
+    },
+  } });
+  h.feature.bind(); h.feature.open(); await settle();
+  await inputSearch(h, "Ada: count files");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  await settle();
+  h.roots.searchoverlay.dispatch("keydown", { key: "ArrowDown", preventDefault(){}, stopPropagation(){} });
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  assert.deepEqual(toasts, ["Copied."]);
 });
 
 test("permission and trust requests are inline rows with keyboard and tap actions", async () => {

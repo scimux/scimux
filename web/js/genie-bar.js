@@ -86,7 +86,9 @@ export function genieFeedHTML(state = {}, escape) {
   const actionRows = [];
   let row = answers.map((answer, i) => {
     const selected = state.zone === "list" && state.selected === i;
-    return `<button type="button" class="genieanswer${selected ? " selected" : ""}" data-genie-row="${i}" aria-pressed="${selected}">${e(answer?.text || "")}</button>`;
+    const question = answer?.question
+      ? `<div class="geniequestion">${e(answer.question)}</div>` : "";
+    return `<div class="genieanswergroup">${question}<button type="button" class="genieanswer${selected ? " selected" : ""}" data-genie-row="${i}" aria-pressed="${selected}">${e(answer?.text || "")}</button></div>`;
   }).join("");
   if (Number(state.steps) > 0) {
     const steps = Array.isArray(state.step_list) ? state.step_list : [];

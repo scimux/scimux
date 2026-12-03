@@ -970,6 +970,7 @@ export function createSearchFeature(deps){
     localTokens = [];
     command = null;
     genieState = { name: g.name, genie: g, via: parsed.via, question: parsed.question,
+      defaultPlaceholder: input.dataset?.defaultPlaceholder || input.placeholder || "Search, or type type: in: from:",
       answers: [], steps: 0, step_list: [], next: 0, pending_permission: null, trust_needed: false,
       busy: false, accepted: false, status: "", zone: nav.ZONE_FIELD, selected: 0 };
     fnav = { ...fnav, zone: nav.ZONE_FIELD, chooser: null, rows: [], selected: 0, cursor: "", pending: 0 };
@@ -1027,7 +1028,10 @@ export function createSearchFeature(deps){
       if (genieState !== mode || seq !== geniePollSeq) return;
       const existing = new Set(mode.answers.map((answer) => answer.seq));
       for (const answer of Array.isArray(data?.answers) ? data.answers : []) {
-        if (!existing.has(answer.seq)) mode.answers.push(answer);
+        if (!existing.has(answer.seq)) mode.answers.push({
+          ...answer,
+          question: answer.question || mode.pendingQuestion || "",
+        });
       }
       mode.next = Number.isInteger(data?.next) ? data.next : mode.next;
       mode.steps = Number(data?.steps) || 0;
@@ -1039,6 +1043,7 @@ export function createSearchFeature(deps){
       if (wasBusy && !mode.busy && mode.accepted) {
         mode.accepted = false;
         mode.question = "";
+        mode.pendingQuestion = "";
         root("searchinput").value = "";
       }
       mode.status = "";
@@ -1054,6 +1059,7 @@ export function createSearchFeature(deps){
 
   async function sendGenieQuestion(){
     const mode = genieState;
+    mode.pendingQuestion = mode.question;
     mode.busy = true;
     mode.status = "";
     renderAll();
@@ -1811,13 +1817,25 @@ export function createSearchFeature(deps){
     const input = root("searchinput");
     if (genieState) {
       if (panel) panel.dataset.mode = "genie";
-      if (input) input.disabled = !!genieState.busy;
+      if (input) {
+        if (input.dataset && !input.dataset.defaultPlaceholder)
+          input.dataset.defaultPlaceholder = genieState.defaultPlaceholder;
+        input.disabled = false;
+        input.readOnly = !!genieState.busy;
+        if (input.setAttribute) input.setAttribute("aria-busy", String(!!genieState.busy));
+        input.placeholder = `Ask ${genieState.name}…`;
+      }
       renderGenieFeed();
       renderPreview();
       return;
     }
     if (panel) panel.dataset.mode = "";
-    if (input) input.disabled = false;
+    if (input) {
+      input.disabled = false;
+      input.readOnly = false;
+      if (input.setAttribute) input.setAttribute("aria-busy", "false");
+      if (input.dataset?.defaultPlaceholder) input.placeholder = input.dataset.defaultPlaceholder;
+    }
     const feed = root("searchfeed");
     if (feed && command) feed.innerHTML = newCommandHTML(command.text, esc);
     else if (feed && model){
