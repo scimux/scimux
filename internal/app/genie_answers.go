@@ -115,7 +115,7 @@ func (a *app) handleGenieAnswers(w http.ResponseWriter, r *http.Request) {
 		a.genieEndTurn(g.ID)
 		busy = false
 	}
-	resp := map[string]any{"answers": rows, "steps": steps, "busy": busy, "next": next}
+	resp := map[string]any{"answers": rows, "steps": steps, "busy": busy, "next": next, "trust_needed": a.genieTrustNeeded(n)}
 	if perm := a.geniePendingPermission(n); perm != nil {
 		resp["pending_permission"] = perm
 	}

@@ -1405,7 +1405,7 @@ alternatives. Tool steps are a collapsed `steps` count; `steps=1` adds
 `step_list` with each step's `seq`, `title` and `kind`. `busy` is true while the
 question runs. When the turn has finished (an answer follows the question and
 the agent is not active), the lock is released and `busy` is false. A bad
-`after` is `400`; an unknown Genie is `404`.
+`after` is `400`; an unknown Genie is `404`. The response also includes `trust_needed` while a Claude Genie waits for workspace trust.
 
 `pending_permission` is present while the Genie's agent waits on a permission
 the bar must answer (a write, a command, or any tool that is not read or
