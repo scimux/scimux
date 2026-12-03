@@ -747,12 +747,29 @@ export function bareCategory(q) {
   return lx.tokens.length === 1 && lx.terms === "" && lx.kinds.length === 1;
 }
 
+/* ---------- ghost style (DP-2) ---------- */
+
+/* the input's computed type and box, which the ghost takes so that its text sits where the
+   typed text does: the same font, padding and border, and a one-line flex box that centres
+   its text vertically as an input does (WebKit centres input text). */
+const GHOST_TYPE = ["fontFamily", "fontSize", "fontWeight", "fontStyle", "fontVariant", "letterSpacing",
+  "wordSpacing", "lineHeight", "boxSizing", "paddingTop", "paddingRight", "paddingBottom", "paddingLeft",
+  "borderTopWidth", "borderRightWidth", "borderBottomWidth", "borderLeftWidth"];
+export function ghostTypography(computed){
+  const style = { display: "flex", alignItems: "center", borderStyle: "solid", borderColor: "transparent" };
+  for (const k of GHOST_TYPE) style[k] = computed[k];
+  return style;
+}
+
 /* ---------- factory ---------- */
 
 export function createSearchFeature(deps){
   const d = deps || {};
   const roots = d.roots || {};
   const doc = d.document || (typeof document !== "undefined" ? document : null);
+  /* the input's computed style (the shell passes the window's); without it the ghost keeps its
+     placement and takes no typography (DP-2) */
+  const computedOf = d.getComputedStyle || (() => ({}));
   const storage = d.storage || null;
   const esc = d.esc || escDefault;
   const setTimeoutFn = d.setTimeout || setTimeout;
@@ -1402,8 +1419,9 @@ export function createSearchFeature(deps){
       ? keyCompletion(text, { composing: fnav.composing }) : null;
     g.innerHTML = comp ? `<span class="findghosttyped">${esc(text)}</span><span class="findghosttail">${esc(comp.ghost)}</span>` : "";
     g.hidden = !comp;
-    /* laid over the input's own text: the input's place in its field (CSS has the rest) */
+    /* laid over the input's own text: the input's place in its field and its typography (DP-2) */
     if (comp && input.offsetLeft !== undefined){
+      Object.assign(g.style, ghostTypography(computedOf(input)));
       g.style.left = input.offsetLeft + "px";
       g.style.top = input.offsetTop + "px";
       g.style.height = input.offsetHeight + "px";

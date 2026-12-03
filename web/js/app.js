@@ -1224,6 +1224,7 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, document, win
     download: t => findDownload(t),
     onOwnerTurn: o => findOwnerTurn(o),
     assetURL: p => assetURL(p),
+    getComputedStyle: el => window.getComputedStyle(el),
     focusJump: (plan, t) => findFocusJump(plan, t),
     /* U-13b: copy a row's text through the app's clipboard path; U-11: the `new:` command opens
        the existing New Activity dialog with the text as its first message (nothing starts there) */
