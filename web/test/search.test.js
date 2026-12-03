@@ -1174,6 +1174,7 @@ function findFlow(overrides = {}){
       getComputedStyle: overrides.getComputedStyle,
       resolveFile: overrides.resolveFile,
       readURL: overrides.readURL,
+      IntersectionObserver: overrides.IntersectionObserver,
       focusJump: overrides.focusJump || ((plan, t) => focusJumps.push({ plan, kind: t.kind, via: t.via })),
       download: t => downloads.push(t),
       isApple: overrides.isApple,
@@ -4507,4 +4508,47 @@ test("DP-4 a text preview reads the file through the asset transport: the route 
   assert.deepEqual(reads, ["blob:plan"], "the text is read from the transport's URL");
   assert.deepEqual(routed, [], "the route itself is never fetched");
   assert.match(h.roots.searchpreview.innerHTML, /findpreviewtext/);
+});
+
+/* DP-3a: every bare key (a filter key with nothing after its colon) leaves ↓ to the list, however
+   it was entered: typed in full, accepted by Tab on the ghost, or chosen in the chooser of type:. */
+const BARE_KEYS = ["files:", "chats:", "messages:", "notes:", "bookmarks:", "people:", "groups:", "group:"];
+const GHOST_KEYS = [["f", "files:"], ["ch", "chats:"], ["m", "messages:"], ["n", "notes:"], ["b", "bookmarks:"], ["p", "people:"], ["g", "groups:"]];
+
+function listEntered(h, label){
+  key(h, "ArrowDown");
+  assert.equal(h.roots.searchpanel.dataset.zone, "list", label + ": ↓ enters the list");
+  assert.match(h.roots.searchfeed.innerHTML, /data-row="0"[^>]*aria-selected="true"/, label + ": row 0 is selected");
+}
+
+test("DP-3a ↓ enters the list on row 0 after every bare key typed in full", async () => {
+  for (const k of BARE_KEYS){
+    const h = findFlow({ answers: [g10FileAnswer(g10FileRow())] });
+    await typeQuery(h, k);
+    listEntered(h, "typed " + k);
+  }
+});
+
+test("DP-3a ↓ enters the list on row 0 after Tab accepts the ghost of every bare key", async () => {
+  for (const [prefix, full] of GHOST_KEYS){
+    const h = findFlow({ answers: [g10FileAnswer(g10FileRow())] });
+    typeRaw(h, prefix);
+    assert.equal(keyWith(h, "Tab"), true, "Tab accepts the ghost of " + prefix);
+    h.flush(0);
+    await settle();
+    assert.equal(h.roots.searchinput.value, full, "the ghost became " + full);
+    listEntered(h, "Tab " + full);
+  }
+});
+
+test("DP-3a ↓ enters the list on row 0 after a bare type:<kind>, typed or chosen in the chooser", async () => {
+  const h = findFlow({ answers: [g10FileAnswer(g10FileRow())] });
+  await typeQuery(h, "type:file");
+  listEntered(h, "typed type:file");
+  const c = findFlow({ answers: [g10FileAnswer(g10FileRow())] });
+  await typeQuery(c, "type:");
+  assert.notEqual(c.roots.searchpanel.dataset.zone, "list", "the chooser of type: has its own choices");
+  assert.equal(keyWith(c, "Enter"), true, "Enter takes the highlighted kind");
+  await settle();
+  listEntered(c, "chooser type:file");
 });
