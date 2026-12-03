@@ -1,0 +1,273 @@
+package app
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/scimux/scimux/internal/team"
+)
+
+// G13c S7: the People part of corpus-v3 (profile "people"). One shared chat
+// received from a sharer (the sharer's own typed turn, a forwarded AI turn, an
+// agent turn, two comments and an edited comment) and one room (its owner is its
+// server, a comment). Every name and id is synthetic: seats Ada, Ben and Chen,
+// fixed fill patterns, and each kind of text carries its own unique token. The
+// records are written through the production copy writers.
+const (
+	peopleServer  = "11111111111111111111111111111111"
+	peopleSharer  = "33333333333333333333333333333333"
+	peopleChat    = "4444444444444444"
+	peopleGen     = "6666666666666666"
+	peopleRoom    = "5555555555555555"
+	peopleRoomGen = "7777777777777777"
+	peopleAda     = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	peopleBen     = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	peopleChen    = "cccccccccccccccccccccccccccccccc"
+	// the unique tokens of each kind; the never-match token is the stale comment text
+	peopleTurnToken     = "peoplehumanturn"
+	peopleForwardToken  = "peopleforwardedword"
+	peopleAgentToken    = "peopleagentword"
+	peopleCommentToken  = "peoplecommentword"
+	peopleEditOldToken  = "peopleeditold"
+	peopleEditNewToken  = "peopleeditnew"
+	peopleRoomToken     = "roomcommentword"
+	peopleEnvPeopleCorp = "SCIMUX_FIND_PEOPLE_CORPUS"
+)
+
+// peopleUID is the chat uid of one People copy, as /api/search names it.
+func peopleUID(server, owner, chat, gen string) string {
+	return "team:" + strings.Join([]string{server, owner, chat, gen}, "/")
+}
+
+// g.people writes the People copies and their truth lines. It runs only for the
+// people profile, so corpus-v1 and corpus-v2 are generated as before.
+func (g *findGen) people() {
+	t := g.t
+	subs := []team.Subscription{
+		{Server: peopleServer, Owner: peopleSharer, Chat: peopleChat, Generation: peopleGen, ServerName: "Lab One",
+			OwnerName: "Ben", Title: "harbor sync", Access: "read", State: "live", FirstSeen: "2026-11-14T09:00:00Z"},
+		{Server: peopleServer, Owner: peopleServer, Chat: peopleRoom, Generation: peopleRoomGen, ServerName: "Lab One",
+			OwnerName: "Lab One", Title: "retry seminar", Access: "write", State: "live", FirstSeen: "2026-11-14T09:00:00Z"},
+	}
+	if err := team.SaveSubs(g.dataDir, subs); err != nil {
+		t.Fatal(err)
+	}
+	roster := []team.Person{{Server: peopleServer, Seat: peopleAda, Name: "Ada"}, {Server: peopleServer, Seat: peopleBen, Name: "Ben"},
+		{Server: peopleServer, Seat: peopleChen, Name: "Chen"}}
+	if err := team.SavePeople(g.dataDir, roster); err != nil {
+		t.Fatal(err)
+	}
+	shared := team.CopyID{Server: peopleServer, Owner: peopleSharer, Chat: peopleChat, Generation: peopleGen}
+	room := team.CopyID{Server: peopleServer, Owner: peopleServer, Chat: peopleRoom, Generation: peopleRoomGen}
+	at := func(n int) string { return fmt.Sprintf("2026-11-14T09:%02d:00.000Z", n) }
+	mirror := []team.MirrorRecord{
+		{Seq: 1, Key: "m/0000000000000001", Author: peopleSharer, At: at(1), Body: json.RawMessage(`{"v":1,"t":"user","text":"Ada asks about the ` + peopleTurnToken + ` path"}`)},
+		{Seq: 2, Key: "m/0000000000000002", Author: peopleSharer, At: at(2), Body: json.RawMessage(`{"v":1,"t":"user","text":"forwarded note on the ` + peopleForwardToken + ` queue","prov":true}`)},
+		{Seq: 3, Key: "m/0000000000000003", Author: peopleSharer, At: at(3), Body: json.RawMessage(`{"v":1,"t":"assistant","text":"agent reply about the ` + peopleAgentToken + ` retry","agent":"Carla"}`)},
+	}
+	if err := team.AppendCopy(g.dataDir, shared, team.MirrorLog, mirror); err != nil {
+		t.Fatal(err)
+	}
+	comments := []team.MirrorRecord{
+		{Seq: 1, Key: "c/0000000000000001", Author: peopleAda, At: at(4), Body: json.RawMessage(`{"v":1,"t":"comment","text":"Ada on the ` + peopleCommentToken + ` lane","anchor":0}`)},
+		{Seq: 2, Key: "c/0000000000000002", Author: peopleBen, At: at(5), Body: json.RawMessage(`{"v":1,"t":"comment","text":"Ben on the ` + peopleCommentToken + ` lane too","anchor":0}`)},
+		{Seq: 3, Key: "c/0000000000000003", Author: peopleChen, At: at(6), Body: json.RawMessage(`{"v":1,"t":"comment","text":"Chen first wrote ` + peopleEditOldToken + ` here","anchor":0}`)},
+		{Seq: 4, Key: "e/0000000000000004", Author: peopleChen, At: at(7), Body: json.RawMessage(`{"v":1,"t":"edit","target":3,"text":"Chen now says ` + peopleEditNewToken + ` here"}`)},
+	}
+	if err := team.AppendCopy(g.dataDir, shared, team.CommentsLog, comments); err != nil {
+		t.Fatal(err)
+	}
+	roomComments := []team.MirrorRecord{
+		{Seq: 1, Key: "c/0000000000000001", Author: peopleBen, At: at(8), Body: json.RawMessage(`{"v":1,"t":"comment","text":"Ben about the ` + peopleRoomToken + ` seminar","anchor":0}`)},
+	}
+	if err := team.AppendCopy(g.dataDir, room, team.CommentsLog, roomComments); err != nil {
+		t.Fatal(err)
+	}
+	sharedUID := peopleUID(peopleServer, peopleSharer, peopleChat, peopleGen)
+	roomUID := peopleUID(peopleServer, peopleServer, peopleRoom, peopleRoomGen)
+	// The truth lines the oracle reads: the current text of each People item.
+	g.truth = append(g.truth,
+		findTruth{Kind: "people", Chat: sharedUID, Log: "mirror", Seq: 1, Role: "user", Scope: "shared", Text: "Ada asks about the " + peopleTurnToken + " path", Time: at(1)},
+		findTruth{Kind: "people", Chat: sharedUID, Log: "mirror", Seq: 2, Role: "user", Provenance: "forwarded", Scope: "shared", Text: "forwarded note on the " + peopleForwardToken + " queue", Time: at(2)},
+		findTruth{Kind: "people", Chat: sharedUID, Log: "mirror", Seq: 3, Role: "assistant", Provenance: "agent", Agent: "Carla", Scope: "shared", Text: "agent reply about the " + peopleAgentToken + " retry", Time: at(3)},
+		findTruth{Kind: "people", Chat: sharedUID, Log: "comments", Seq: 1, Role: "comment", Author: peopleAda, Scope: "shared", Text: "Ada on the " + peopleCommentToken + " lane", Time: at(4)},
+		findTruth{Kind: "people", Chat: sharedUID, Log: "comments", Seq: 2, Role: "comment", Author: peopleBen, Scope: "shared", Text: "Ben on the " + peopleCommentToken + " lane too", Time: at(5)},
+		findTruth{Kind: "people", Chat: sharedUID, Log: "comments", Seq: 3, Role: "comment", Author: peopleChen, Scope: "shared", Text: "Chen now says " + peopleEditNewToken + " here", Time: at(7)},
+		findTruth{Kind: "people", Chat: roomUID, Log: "comments", Seq: 1, Role: "comment", Author: peopleBen, Scope: "room", Text: "Ben about the " + peopleRoomToken + " seminar", Time: at(8)},
+	)
+}
+
+// peopleTruth reads the People items of truth.jsonl. The oracle reads only these
+// lines and their own fields: it shares no code with the team fold or findindex.
+func peopleTruth(t *testing.T, path string) []findTruth {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []findTruth
+	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+		var it findTruth
+		if err := json.Unmarshal([]byte(line), &it); err != nil {
+			t.Fatalf("truth line %q: %v", line, err)
+		}
+		if it.Kind == "people" {
+			out = append(out, it)
+		}
+	}
+	return out
+}
+
+// peopleIdentity names a People item the way a find row does: its kind, its chat
+// uid and its address (log and sequence number).
+func peopleIdentity(it findTruth) string {
+	kind := "message"
+	if it.Role == "comment" {
+		kind = "comment"
+	}
+	return fmt.Sprintf("%s|%s|%s|%d", kind, it.Chat, it.Log, it.Seq)
+}
+
+// peopleOracle is the expectation for one query: a plain token matches any People
+// item whose text contains it; people: keeps the human-written items (the seats'
+// comments and the sharer's own turns, never forwarded or agent text), rooms: keeps
+// room items only, and type:comment keeps comments only.
+func peopleOracle(items []findTruth, key, kind, token string) []string {
+	set := map[string]bool{}
+	for _, it := range items {
+		if !strings.Contains(strings.ToLower(it.Text), strings.ToLower(token)) {
+			continue
+		}
+		human := it.Role == "comment" || (it.Role == "user" && it.Provenance == "")
+		if key == "people" && !human {
+			continue
+		}
+		if key == "rooms" && (!human || it.Scope != "room") {
+			continue
+		}
+		if kind == "comment" && it.Role != "comment" {
+			continue
+		}
+		set[peopleIdentity(it)] = true
+	}
+	return sortedFindKeys(set)
+}
+
+// peopleHandler is the part of a find answer the People parity reads.
+type peopleHandler struct {
+	Find *struct {
+		Rows     []peopleRow `json:"rows"`
+		Sections []struct {
+			Rows []peopleRow `json:"rows"`
+			Next string      `json:"next"`
+		} `json:"sections"`
+		Next    string `json:"next"`
+		Partial bool   `json:"partial"`
+	} `json:"find"`
+}
+
+type peopleRow struct {
+	Kind string `json:"kind"`
+	Chat struct {
+		UID string `json:"uid"`
+	} `json:"chat"`
+	Address struct {
+		Log string `json:"log"`
+		Seq uint64 `json:"seq"`
+	} `json:"address"`
+}
+
+// peopleAnswer asks the real handler and names every row's identity. A page that
+// is partial or has a next page fails: the People queries are small.
+func peopleAnswer(t *testing.T, a *app, query string) []string {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	a.handleSearch(rec, httptest.NewRequest("GET", "/api/search?q="+url.QueryEscape(query), nil))
+	if rec.Code != 200 {
+		t.Fatalf("search %q: %d %s", query, rec.Code, rec.Body.String())
+	}
+	var out peopleHandler
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Find == nil {
+		t.Fatalf("search %q carried no find block", query)
+	}
+	if out.Find.Partial || out.Find.Next != "" {
+		t.Fatalf("search %q is paged or partial (partial=%v next=%q); the People queries must fit one page: %.300s", query, out.Find.Partial, out.Find.Next, rec.Body.String())
+	}
+	set := map[string]bool{}
+	add := func(rows []peopleRow) {
+		for _, r := range rows {
+			set[fmt.Sprintf("%s|%s|%s|%d", r.Kind, r.Chat.UID, r.Address.Log, r.Address.Seq)] = true
+		}
+	}
+	add(out.Find.Rows)
+	for _, s := range out.Find.Sections {
+		if s.Next != "" {
+			t.Fatalf("search %q has a section with more pages", query)
+		}
+		add(s.Rows)
+	}
+	return sortedFindKeys(set)
+}
+
+// peopleParityQueries cover the People classes: each seat's comments, the sharer's
+// own turn, forwarded and agent text (excluded from people:), the edit (the old
+// text never matches), rooms (and their place under people:), type:comment, and
+// the stale comment text that must match nothing.
+var peopleParityQueries = []struct {
+	class, query, key, kind, token string
+}{
+	{"comments", "people: " + peopleCommentToken, "people", "", peopleCommentToken},
+	{"human-turn", "people: " + peopleTurnToken, "people", "", peopleTurnToken},
+	{"forwarded-excluded", "people: " + peopleForwardToken, "people", "", peopleForwardToken},
+	{"agent-excluded", "people: " + peopleAgentToken, "people", "", peopleAgentToken},
+	{"forwarded-plain", peopleForwardToken, "", "", peopleForwardToken},
+	{"agent-plain", peopleAgentToken, "", "", peopleAgentToken},
+	{"edit-current", "people: " + peopleEditNewToken, "people", "", peopleEditNewToken},
+	{"edit-stale", "people: " + peopleEditOldToken, "people", "", peopleEditOldToken},
+	{"edit-stale-plain", peopleEditOldToken, "", "", peopleEditOldToken},
+	{"room", "rooms: " + peopleRoomToken, "rooms", "", peopleRoomToken},
+	{"room-under-people", "people: " + peopleRoomToken, "people", "", peopleRoomToken},
+	{"people-not-in-rooms", "rooms: " + peopleCommentToken, "rooms", "", peopleCommentToken},
+	{"comment-kind", "type:comment " + peopleCommentToken, "", "comment", peopleCommentToken},
+	{"plain-comments", peopleCommentToken, "", "", peopleCommentToken},
+}
+
+// TestFindCorpusPeopleParity runs the real handler over a scratch copy of the
+// People corpus (SCIMUX_FIND_PEOPLE_CORPUS names it) and compares every class with
+// the independent oracle over the People truth lines. It skips without the
+// corpus, so the normal suites are unchanged.
+func TestFindCorpusPeopleParity(t *testing.T) {
+	root := os.Getenv(peopleEnvPeopleCorp)
+	if root == "" {
+		t.Skipf("%s is not set", peopleEnvPeopleCorp)
+	}
+	start := time.Now()
+	items := peopleTruth(t, filepath.Join(root, "truth.jsonl"))
+	if len(items) == 0 {
+		t.Fatal("the corpus holds no People truth lines")
+	}
+	a := newFindCorpusApp(t, findCorpusWorkCopy(t, root))
+	publishFindIndex(t, a)
+	for _, q := range peopleParityQueries {
+		q := q
+		t.Run(q.class, func(t *testing.T) {
+			want := peopleOracle(items, q.key, q.kind, q.token)
+			got := peopleAnswer(t, a, q.query)
+			if strings.Join(want, "\n") != strings.Join(got, "\n") {
+				t.Errorf("query %q:\n oracle %v\n handler %v", q.query, want, got)
+			}
+			t.Logf("query %q (%s): oracle %d, handler %d", q.query, q.class, len(want), len(got))
+		})
+	}
+	t.Logf("People parity over %d items in %s", len(items), time.Since(start).Round(time.Millisecond))
+}

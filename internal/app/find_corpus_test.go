@@ -98,6 +98,9 @@ type findProfile struct {
 var findProfiles = map[string]findProfile{
 	"acceptance": {name: "acceptance", chats: 170, live: 45, legacy: 5, turns: 84,
 		deepBytes: 8<<20 + 512<<10, assets: 2200, blobs: 750, notes: 14, bookmarks: 60},
+	// people: the acceptance corpus plus the People copies (G13c S7, corpus-v3)
+	"people": {name: "people", chats: 170, live: 45, legacy: 5, turns: 84,
+		deepBytes: 8<<20 + 512<<10, assets: 2200, blobs: 750, notes: 14, bookmarks: 60},
 	"small": {name: "small", chats: 24, live: 8, legacy: 1, turns: 40,
 		deepBytes: 8<<20 + 256<<10, assets: 60, blobs: 6, notes: 6, bookmarks: 12},
 	"bulk": {name: "bulk", chats: 170, live: 45, legacy: 5, turns: 96,
@@ -158,6 +161,14 @@ type findTruth struct {
 	Text    string   `json:"text,omitempty"`
 	Time    string   `json:"time,omitempty"`
 	Tokens  []string `json:"tokens,omitempty"`
+	// G13c S7: People items (kind "people") only; empty and omitted for every other kind.
+	Log        string `json:"log,omitempty"`
+	Seq        uint64 `json:"seq,omitempty"`
+	Scope      string `json:"scope,omitempty"`
+	Role       string `json:"role,omitempty"`
+	Provenance string `json:"prov,omitempty"`
+	Agent      string `json:"agent,omitempty"`
+	Author     string `json:"author,omitempty"`
 }
 
 // identity names an item the way a search response does: a message or file by
@@ -699,6 +710,9 @@ func findCorpusGenerate(t *testing.T, root string, p findProfile) findCorpusStat
 	g.chats()
 	g.notes()
 	g.bookmarks()
+	if p.name == "people" {
+		g.people()
+	}
 
 	st := findCorpusStats{Profile: p.name}
 	var truth bytes.Buffer
@@ -742,7 +756,7 @@ func findCorpusGenerate(t *testing.T, root string, p findProfile) findCorpusStat
 	st.Files, st.Bytes = findTreeSize(t, data)
 	findWriteStats(t, root, st)
 	switch p.name {
-	case "acceptance":
+	case "acceptance", "people":
 		findCheckAcceptance(t, st)
 	case "bulk":
 		findCheckBulk(t, st)
@@ -843,7 +857,7 @@ func TestFindCorpusGenerate(t *testing.T) {
 	}
 	p, ok := findProfiles[name]
 	if !ok {
-		t.Fatalf("%s=%q: want acceptance or small", findCorpusSizeEnv, name)
+		t.Fatalf("%s=%q: want acceptance, people or small", findCorpusSizeEnv, name)
 	}
 	start := time.Now()
 	st := findCorpusGenerate(t, root, p)
