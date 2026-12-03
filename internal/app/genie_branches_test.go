@@ -248,6 +248,115 @@ func TestGenieEvictionOfATmuxSessionUnbindsWithoutAProc(t *testing.T) {
 	}
 }
 
+func TestGenieBranchCoverageForRefusedSendAndCaptureDefaults(t *testing.T) {
+	a := newTestApp(t, &fakeTmux{})
+	proc := &genieCountingProc{stubProc: &stubProc{}}
+	a.testProc = proc
+	h := newTestHandler(t, a)
+	if _, err := a.createGenie(genieInput{Name: "Ada", Harness: "codex"}); err != nil {
+		t.Fatal(err)
+	}
+	if rec := routeRequest(h, http.MethodPost, "/api/genies/ada/ask", `{"text":"q"}`, true); rec.Code < 200 || rec.Code > 299 {
+		t.Fatalf("setup ask = %d %s", rec.Code, rec.Body)
+	}
+	g, _ := a.genieNamed("ada")
+	n := a.genieNode(g)
+	if n == nil {
+		t.Fatal("setup: the Genie has no warm node")
+	}
+	a.genieEndTurn(g.ID)
+	proc.setLive("active")
+	if rec := routeRequest(h, http.MethodPost, "/api/genies/ada/ask", `{"text":"second"}`, true); rec.Code != http.StatusConflict {
+		t.Fatalf("ask refused by active transport = %d %s, want 409", rec.Code, rec.Body)
+	}
+	if a.genieIsBusy(g.ID) {
+		t.Fatal("a refused send left the turn lock held")
+	}
+
+	capture := newGenieCapture()
+	if got := capture.status(); got != http.StatusOK {
+		t.Fatalf("default capture status = %d, want 200", got)
+	}
+	capture.WriteHeader(http.StatusAccepted)
+	capture.WriteHeader(http.StatusTeapot)
+	if got := capture.status(); got != http.StatusAccepted {
+		t.Fatalf("capture status after duplicate WriteHeader = %d, want first status 202", got)
+	}
+}
+
+func TestGenieBranchCoverageForAbsentRuntimeNodeAndStoreOutcomes(t *testing.T) {
+	a := newTestApp(t, &fakeTmux{})
+	proc := &genieCountingProc{stubProc: &stubProc{}}
+	a.testProc = proc
+	g, err := a.createGenie(genieInput{Name: "Ada", Harness: "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := a.genieWarmStart(g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.setGenieNodeID(g.ID, n.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.setGenieNodeID(g.ID, n.ID); err != nil {
+		t.Fatal(err)
+	}
+	a.mu.Lock()
+	delete(a.byID, n.ID)
+	a.mu.Unlock()
+	if !a.stopGenieSession(g.ID) {
+		t.Fatal("a saved node without a muxer Node should still be stoppable")
+	}
+
+	// setGenieNodeID's unknown-id arm is distinct from a damaged-file refusal.
+	if err := a.setGenieNodeID("genie-absent", "node-x"); !errors.Is(err, errGenieNotFound) {
+		t.Fatalf("set node on an absent Genie = %v, want not found", err)
+	}
+	if err := a.writeGenies([]genie{{ID: g.ID, Name: "Ada"}}); err != nil {
+		t.Fatal(err)
+	}
+	withTempSeam(t, func(dir, pattern string) (*os.File, error) {
+		return nil, errors.New("synthetic disk full")
+	})
+	if err := a.deleteGenie(g.ID); err == nil {
+		t.Fatal("delete succeeded through a failed owner-only write")
+	}
+	if list, err := a.listGenies(); err != nil || len(list) != 1 || list[0].ID != g.ID {
+		t.Fatalf("failed delete changed the saved list: %+v, %v", list, err)
+	}
+}
+
+func TestGenieBranchCoverageForDamagedIndexAndWriteReads(t *testing.T) {
+	a := genieApp(t)
+	if err := os.MkdirAll(filepath.Dir(a.geniesPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(a.geniesPath, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if ids := a.genieNodeIDs(); len(ids) != 0 {
+		t.Fatalf("node ids from a damaged Genie file = %v, want empty", ids)
+	}
+	if err := a.writeGenies(nil); !errors.Is(err, errGeniesDamaged) {
+		t.Fatalf("writeGenies over a damaged file = %v, want damaged", err)
+	}
+}
+
+func TestGenieBranchCoverageWarmBindFailureWithoutProc(t *testing.T) {
+	a := newTestApp(t, &fakeTmux{})
+	g, err := a.createGenie(genieInput{Name: "Ada", Harness: "claude"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(a.geniesPath, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.genieWarmStart(g); !errors.Is(err, errGeniesDamaged) {
+		t.Fatalf("Claude warm bind failure = %v, want damaged Genie list", err)
+	}
+}
+
 func TestGenieStopAndResetWithoutAWarmNode(t *testing.T) {
 	a := newTestApp(t, &fakeTmux{})
 	a.testProc = &genieCountingProc{stubProc: &stubProc{}}
