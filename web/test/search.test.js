@@ -4430,3 +4430,15 @@ test("DP-3 a bare key accepted by Tab lists its rows, and ↓ enters the list on
   assert.equal(h.roots.searchpanel.dataset.zone, "list", "↓ enters the list");
   assert.match(h.roots.searchfeed.innerHTML, /data-row="0"[^>]*aria-selected="true"/, "row 0 is selected");
 });
+
+test("DP-1 a selection change with no row on the page (or a row that cannot scroll) asks for nothing and does not throw", async () => {
+  const h = findFlow({ answers: [findAnswerFixture()] });
+  h.document.getElementById = () => null;
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  key(h, "ArrowDown");
+  assert.equal(h.roots.searchpanel.dataset.zone, "list", "the list still moves without rows in the DOM");
+  h.document.getElementById = (id) => ({ id, focus(){} });
+  key(h, "ArrowUp");
+  assert.equal(h.roots.searchpanel.dataset.zone, "list", "a row without scrollIntoView is left alone");
+});

@@ -1219,10 +1219,10 @@ export function createSearchFeature(deps){
   function chooserAt(q, caret, closed){
     const ctx = closed ? null : chooserContext(q, caret);
     const spelled = closed ? null : exactChoice(q, caret, { hasOrigin: !!origin, chats: chatList() });
-    fnav = { ...fnav, chooser: ctx && !spelled
-      ? { key: ctx.key, at: ctx.at, index: 0, values: chooserOptions(ctx.key,
-          { filter: ctx.partial, hasOrigin: !!origin, chats: chatList() }) }
-      : null };
+    /* a key with nothing to choose (files:) opens no chooser: its arrows and Enter go to the list (DP-3) */
+    const values = ctx && !spelled
+      ? chooserOptions(ctx.key, { filter: ctx.partial, hasOrigin: !!origin, chats: chatList() }) : [];
+    fnav = { ...fnav, chooser: values.length ? { key: ctx.key, at: ctx.at, index: 0, values } : null };
   }
 
   function renderField(q){
@@ -1666,12 +1666,23 @@ export function createSearchFeature(deps){
     }
   }
 
-  /* dispatch applies one nav result: its state, its effects, then the paint. */
+  /* dispatch applies one nav result: its state, its effects, then the paint. A selection
+     change (a show effect) then brings its row into view (DP-1): only a key or a tap moves
+     the view, never a page that arrives on its own. */
   function dispatch(res, ev){
     fnav = res.state;
     if (ev && res.effects.length && typeof ev.preventDefault === "function") ev.preventDefault();
     applyEffects(res.effects);
     renderAll();
+    const shown = res.effects.find((ef) => ef.type === "show");
+    if (shown) revealRow(shown.row);
+  }
+
+  /* revealRow scrolls the list row with the given index to the nearest edge that hides it,
+     so ↑/↓ keep the selection on screen, also for rows that a page has just added (DP-1). */
+  function revealRow(i){
+    const row = doc.getElementById("find-row-" + i);
+    if (row && typeof row.scrollIntoView === "function") row.scrollIntoView({ block: "nearest" });
   }
 
   function onOverlayKeydown(e){
