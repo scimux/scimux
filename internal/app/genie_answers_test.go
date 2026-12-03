@@ -1,0 +1,121 @@
+package app
+
+import (
+	"encoding/json"
+	"net/http"
+	"os"
+	"path/filepath"
+	"reflect"
+	"testing"
+
+	"github.com/scimux/scimux/internal/sessionlog"
+)
+
+func TestGenieAnswerRowsKeepTheFinalAnswersAfterTheLastQuestion(t *testing.T) {
+	events := []sessionlog.Event{
+		{T: "assistant", Text: "an earlier answer"},
+		{T: "user", Text: "how many docs?"},
+		{T: "tool", Tool: &sessionlog.ToolEvent{ID: "t1", Title: "Glob docs", Kind: "search"}},
+		{T: "assistant", Text: "Twelve docs."},
+		{T: "assistant", Text: "Twelve, in docs/."},
+	}
+	rows, steps, next := genieAnswerRows(events, 0)
+	want := []genieAnswer{{Seq: 3, Text: "Twelve docs."}, {Seq: 4, Text: "Twelve, in docs/."}}
+	if !reflect.DeepEqual(rows, want) || steps != 1 || next != 5 {
+		t.Fatalf("rows=%v steps=%d next=%d; want %v, 1 step, next 5", rows, steps, next, want)
+	}
+	rows, _, _ = genieAnswerRows(events, 4)
+	if !reflect.DeepEqual(rows, []genieAnswer{{Seq: 4, Text: "Twelve, in docs/."}}) {
+		t.Fatalf("rows after cursor 4 = %v, want only the last row", rows)
+	}
+}
+
+func TestGenieTurnIsDoneOnlyWhenAnswerFollowsTheQuestionAndAgentIsQuiet(t *testing.T) {
+	question := sessionlog.Event{T: "user", Text: "q"}
+	answer := sessionlog.Event{T: "assistant", Text: "a"}
+	cases := []struct {
+		name   string
+		events []sessionlog.Event
+		live   string
+		want   bool
+	}{
+		{"answer after question, quiet", []sessionlog.Event{question, answer}, "quiet", true},
+		{"answer after question, still active", []sessionlog.Event{question, answer}, "active", false},
+		{"question only", []sessionlog.Event{question}, "quiet", false},
+		{"question last, after an answer", []sessionlog.Event{answer, question}, "quiet", false},
+		{"empty log", nil, "quiet", false},
+	}
+	for _, tc := range cases {
+		if got := genieTurnDone(tc.events, tc.live); got != tc.want {
+			t.Errorf("%s: done = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// The answers route reads the Genie's own log and releases the bar's lock once
+// the turn is done.
+func TestGenieAnswersRouteReadsTheTurnAndReleasesTheLock(t *testing.T) {
+	a := newTestApp(t, &fakeTmux{})
+	proc := &genieCountingProc{stubProc: &stubProc{}}
+	a.testProc = proc
+	h := newTestHandler(t, a)
+	g, err := a.createGenie(genieInput{Name: "Ada", Harness: "codex"})
+	if err != nil {
+		t.Fatalf("create Genie: %v", err)
+	}
+	if rec := routeRequest(h, http.MethodPost, "/api/genies/ada/ask", `{"text":"how many docs?"}`, true); rec.Code/100 != 2 {
+		t.Fatalf("ask = %d %s", rec.Code, rec.Body)
+	}
+	n, err := a.genieWarmStart(g)
+	if err != nil {
+		t.Fatalf("warm: %v", err)
+	}
+	appendTestLog(t, a.sessionLogPath(n.ID),
+		sessionlog.Event{T: "user", Text: "how many docs?"},
+		sessionlog.Event{T: "assistant", Text: "Twelve docs."})
+
+	proc.stubProc.mu.Lock()
+	proc.stubProc.live = "active"
+	proc.stubProc.mu.Unlock()
+	rec := routeRequest(h, http.MethodGet, "/api/genies/ada/answers?after=0", "", false)
+	var body struct {
+		Answers []genieAnswer `json:"answers"`
+		Busy    bool          `json:"busy"`
+		Next    int           `json:"next"`
+	}
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &body) != nil {
+		t.Fatalf("answers = %d %s", rec.Code, rec.Body)
+	}
+	if len(body.Answers) != 1 || !body.Busy {
+		t.Fatalf("while active: %+v, want the answer row and busy", body)
+	}
+
+	proc.stubProc.mu.Lock()
+	proc.stubProc.live = "quiet"
+	proc.stubProc.mu.Unlock()
+	rec = routeRequest(h, http.MethodGet, "/api/genies/ada/answers?after=0", "", false)
+	if json.Unmarshal(rec.Body.Bytes(), &body) != nil || body.Busy {
+		t.Fatalf("after the turn: %s, want not busy", rec.Body)
+	}
+	if rec := routeRequest(h, http.MethodPost, "/api/genies/ada/ask", `{"text":"again"}`, true); rec.Code/100 != 2 {
+		t.Fatalf("ask after the turn released the lock = %d %s, want accepted", rec.Code, rec.Body)
+	}
+}
+
+func appendTestLog(t *testing.T, path string, events ...sessionlog.Event) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	for _, ev := range events {
+		line, _ := json.Marshal(ev)
+		if _, err := f.Write(append(line, '\n')); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
