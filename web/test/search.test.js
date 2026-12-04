@@ -4861,6 +4861,31 @@ test("Genie selection remains focused and selected after a poll redraw; Enter an
   assert.deepEqual(toasts, ["Copied.", "Copied."]);
 });
 
+test("editing a follow-up after selecting an answer returns Enter to the field", async () => {
+  const asks = [];
+  const h = createFeature({ extraDeps: { api: async (path, opts = {}) => {
+    if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+    if (path.endsWith("/ask")) { asks.push(JSON.parse(opts.body).text); return {}; }
+    if (path.includes("/answers?")) return asks.length
+      ? { answers: [{ seq: asks.length, question: asks.at(-1), text: `Answer ${asks.length}` }], next: asks.length, busy: false }
+      : { answers: [], next: 0, busy: false };
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle();
+  nativeInputFocus(h);
+  await inputSearch(h, "Ada: first question");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  await settle();
+  keyFocused(h, "ArrowDown");
+  assert.equal(h.roots.searchpanel.dataset.zone, "list");
+  nativeInputFocus(h);
+  await inputSearch(h, "second question");
+  assert.equal(h.roots.searchpanel.dataset.zone, "field", "editing makes the input the active navigation zone");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  await settle();
+  assert.deepEqual(asks, ["first question", "second question"]);
+});
+
 test("each new Genie visit starts after the prior answer cursor, including after reset", async () => {
   const answerCursors = [];
   const h = createFeature({ extraDeps: { api: async path => {
