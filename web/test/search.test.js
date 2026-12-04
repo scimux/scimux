@@ -4753,6 +4753,32 @@ function nativeInputFocus(h){
   input.focus();
 }
 
+function installGenieRowDOM(h){
+  const feed = h.roots.searchfeed;
+  const body = { tagName: "BODY" };
+  let html = feed.innerHTML;
+  Object.defineProperty(feed, "innerHTML", {
+    configurable: true,
+    get(){ return html; },
+    set(value){
+      const active = h.document.activeElement;
+      if (active?.dataset?.genieRow !== undefined && active.parentNode === feed) h.document.activeElement = body;
+      html = String(value);
+    },
+  });
+  feed.querySelector = selector => {
+    const match = /\[data-genie-row="(\d+)"\]/.exec(selector);
+    if (!match || !html.includes(`data-genie-row="${match[1]}"`)) return null;
+    return {
+      id: `genie-answer-${match[1]}`,
+      dataset: { genieRow: match[1] },
+      parentNode: feed,
+      focus(){ h.document.activeElement = this; },
+    };
+  };
+  return body;
+}
+
 test("Genie busy lock preserves field focus and Escape reaches stop before closing", async () => {
   const calls = [];
   let releaseAsk;
@@ -4799,6 +4825,64 @@ test("Genie answer navigation moves down from the focused bar into the selected 
   keyFocused(h, "ArrowDown");
   assert.equal(h.roots.searchpanel.dataset.zone, "list");
   assert.match(h.roots.searchfeed.innerHTML, /class="genieanswer selected"/);
+});
+
+test("Genie selection remains focused and selected after a poll redraw; Enter and ⌘C copy", async () => {
+  let asked = false;
+  const copies = [], toasts = [];
+  const h = createFeature({ extraDeps: {
+    copyText: text => copies.push(text), toast: text => toasts.push(text),
+    api: async path => {
+      if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+      if (path.endsWith("/ask")) { asked = true; return {}; }
+      if (path.includes("/answers?")) return asked
+        ? { answers: [{ seq: 1, question: "count files", text: "Synthetic answer" }], next: 2, busy: false }
+        : { answers: [], next: 0, busy: false };
+      return {};
+    },
+  } });
+  const body = installGenieRowDOM(h);
+  h.feature.bind(); h.feature.open(); await settle();
+  nativeInputFocus(h);
+  await inputSearch(h, "Ada: count files");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  await settle();
+  keyFocused(h, "ArrowDown");
+  assert.equal(h.document.activeElement.dataset.genieRow, "0", "the selected answer takes focus");
+  h.flush(1000); await settle();
+  assert.notEqual(h.document.activeElement, body, "a poll redraw never leaves focus on body");
+  assert.equal(h.document.activeElement.dataset.genieRow, "0", "the current row regains focus after redraw");
+  assert.match(h.roots.searchfeed.innerHTML, /role="option"[^>]*aria-selected="true"/);
+  keyFocused(h, "Enter");
+  assert.deepEqual(copies, ["Synthetic answer"]);
+  assert.deepEqual(toasts, ["Copied."]);
+  keyFocused(h, "c", { metaKey: true });
+  assert.deepEqual(copies, ["Synthetic answer", "Synthetic answer"]);
+  assert.deepEqual(toasts, ["Copied.", "Copied."]);
+});
+
+test("each new Genie visit starts after the prior answer cursor, including after reset", async () => {
+  const answerCursors = [];
+  const h = createFeature({ extraDeps: { api: async path => {
+    if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+    if (path.includes("/answers?")) {
+      const after = new URLSearchParams(path.split("?")[1]).get("after");
+      answerCursors.push(after);
+      return after === "0"
+        ? { answers: [{ seq: 3, question: "prior question", text: "Prior answer" }], next: 5, busy: false }
+        : { answers: [], next: 5, busy: false };
+    }
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle();
+  await inputSearch(h, "Ada: current question"); await settle();
+  assert.doesNotMatch(h.roots.searchfeed.innerHTML, /Prior answer|prior question/);
+  assert.deepEqual(answerCursors.slice(0, 2), ["0", "5"], "the first read primes a fresh visit cursor");
+  h.feature.close(); await settle();
+  h.feature.open(); await settle();
+  await inputSearch(h, "Ada: another question"); await settle();
+  assert.doesNotMatch(h.roots.searchfeed.innerHTML, /Prior answer|prior question/);
+  assert.deepEqual(answerCursors.slice(-2), ["0", "5"], "a reopened bar also primes before polling");
 });
 
 test("Genie placeholder names the selected Genie", async () => {

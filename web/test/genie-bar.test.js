@@ -77,6 +77,12 @@ test("Genie answer feed places each submitted question above its answer", () => 
   assert.match(html, /class="geniequestion"[^>]*>Summarize files<\/div>[\s\S]*class="genieanswer/);
 });
 
+test("Genie answer feed trims whitespace from the shown question", () => {
+  const html = genieFeedHTML({ answers: [{ seq: 4, question: "  Summarize files  ", text: "Synthetic answer" }] });
+  assert.match(html, /class="geniequestion"[^>]*>Summarize files<\/div>/);
+  assert.doesNotMatch(html, /class="geniequestion"[^>]*>\s/);
+});
+
 test("Genie re-warm shows the named starting status and progress slider", () => {
   const html = genieFeedHTML({ name: "Ada", warming: true, status: "Ada is starting…" });
   assert.match(html, /class="genieprogress"/);
