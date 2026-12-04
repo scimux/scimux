@@ -1517,16 +1517,22 @@ Partial update: only the fields present in the body are applied. Body fields
   lock and returns `409` without saving if the section changed. Genie note
   replacement uses this guard; Undo sends the hash of the replacement body so
   it cannot overwrite edits made after replacement. A stale Undo is refused.
+- `snapshot_node_id` — optional saved Genie node identity used only for a
+  Genie replacement. The server requires that a saved Genie still owns this
+  node and appends the full prior section body as an application-owned existing
+  `tool` snapshot through that worker before saving. Audit failure returns
+  `503` and leaves the note unchanged. Undo omits this field; it remains a
+  normal hash-guarded note save.
 
 Returns the full document with an advanced `edited_at`. Malformed note or
 section id is `400`; unknown note is `404`; unknown section id is `400`; save
 failures are `500`. Bad JSON is `400`.
 
 For Genie note replacement, the expected hash guards the complete prior
-section body even when only a selected span is replaced. The current G4
-rework is adding the required durable application-owned snapshot to the
-Genie's ordinary session log before this guarded save; the prior context sent
-with `/ask` is not that snapshot.
+section body even when only a selected span is replaced. The full body is
+stored in an application-owned existing `tool` event before this guarded save;
+it is not a user/assistant turn, model tool invocation, or evidence that note
+Save succeeded. The prior context sent with `/ask` is not that snapshot.
 
 ### `DELETE /api/notes/{id}`
 

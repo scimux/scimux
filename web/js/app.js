@@ -1206,8 +1206,8 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, readText, doc
     fetch: fetchImpl,
     api,
     captureContext: captureSearchContext,
-    replaceNoteContext: (noteId, sectionId, body, expectedHash) =>
-      notesFeature.replaceSection(noteId, sectionId, body, expectedHash),
+    replaceNoteContext: (noteId, sectionId, body, expectedHash, nodeId) =>
+      notesFeature.replaceSection(noteId, sectionId, body, expectedHash, nodeId),
     copyText,
     AbortController,
     createElement: tag => document.createElement(tag),

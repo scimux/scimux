@@ -47,6 +47,7 @@ import * as nav from "./find-nav.js";
 import { parseGenieCommand, genieNameCompletion, genieBarAction, genieFeedHTML,
   captureGenieContext, plainSearchSeed, addContextToVisit, genieAskContext } from "./genie-bar.js";
 import { assetInlineHTML, isImageName, isTextName, fileFormatLabel } from "./asset-preview.js";
+import { sha256Hex } from "./people-preparation.js";
 
 /* ---------- public constants ---------- */
 
@@ -1206,20 +1207,23 @@ export function createSearchFeature(deps){
   }
 
   async function replaceNoteContext(context, answer){
+    const mode = genieState;
     const originalBody = String(context.originalBody || "");
     const start = context.kind === "selection" ? Number(context.start) : 0;
     const end = context.kind === "selection" ? Number(context.end) : originalBody.length;
     const nextBody = originalBody.slice(0, start) + String(answer || "") + originalBody.slice(end);
     try {
       const expectedHash = await digestText(originalBody);
-      await d.replaceNoteContext(context.noteId, context.sectionId, nextBody, expectedHash);
+      if (genieState !== mode || !mode) return;
+      await d.replaceNoteContext(context.noteId, context.sectionId, nextBody, expectedHash, mode.genie?.node_id || "");
       contextUndo = { ...context, originalBody: nextBody, undoBody: originalBody, kind: "section" };
       if (contextUndoTimer) clearTimeoutFn(contextUndoTimer);
       contextUndoTimer = setTimeoutFn(() => { contextUndo = null; contextUndoTimer = null; }, 3000);
       if (typeof d.toast === "function") d.toast("Replaced · ", { label: "Undo", onClick: undoNoteContext });
     } catch (err) {
+      if (genieState !== mode || !mode) return;
       if (err?.status === 409) {
-        genieState.status = "The note changed — copy instead";
+        mode.status = "The note changed — copy instead";
         renderAll();
       } else if (typeof d.toast === "function") d.toast("Could not replace the note.");
     }
@@ -1243,8 +1247,7 @@ export function createSearchFeature(deps){
   async function digestText(text){
     const subtle = globalThis.crypto?.subtle;
     if (!subtle || typeof TextEncoder !== "function") throw new Error("SHA-256 unavailable");
-    const bytes = await subtle.digest("SHA-256", new TextEncoder().encode(text));
-    return Array.from(new Uint8Array(bytes), (v) => v.toString(16).padStart(2, "0")).join("");
+    return sha256Hex(new TextEncoder().encode(text), subtle);
   }
 
   async function decideGeniePermission(allow){
@@ -1366,13 +1369,13 @@ export function createSearchFeature(deps){
     /* The focus starts in the field. A visit that was left comes back as it was (U-7);
        any other open is a new visit with its own frozen origin. */
     const visit = fnav.returnTo;
-    const freshSelection = capturedContext && (capturedContext.kind === "selection" || capturedContext.selected === true);
+    const freshSelection = capturedContext && (capturedContext.kind === "selection" || capturedContext.kind === "section" || capturedContext.selected === true);
     fnav = { ...fnav, zone: nav.ZONE_FIELD, chooser: null };
     syncWide();
     if (visit && !freshSelection) restoreVisit(visit);
     else {
       /* a new visit: its origin is frozen now (a dismissed visit already left the field empty) */
-      if (freshSelection) fnav = { ...fnav, returnTo: null };
+      if (freshSelection) { fnav = { ...fnav, returnTo: null }; chips = []; localTokens = []; }
       origin = typeof d.origin === "function" ? d.origin() : null;
       visitNow = now();
       contextState = capturedContext ? captureGenieContext(capturedContext) : null;
@@ -1737,7 +1740,7 @@ export function createSearchFeature(deps){
     const el = root("searchtokens");
     if (!el) return;
     const contextChip = contextState
-      ? `<button type="button" class="geniecontextchip" data-context-remove aria-label="Remove context">${esc(contextState.label)}<span aria-hidden="true"> ×</span></button>` : "";
+      ? `<button type="button" class="geniecontextchip" data-context-remove aria-label="Remove context ${esc(contextState.label)}" title="${esc(contextState.label)}"><span class="geniecontextlabel">${esc(contextState.label)}</span><span class="geniecontextremove" aria-hidden="true"> ×</span></button>` : "";
     if (genieState) {
       el.innerHTML = `<button type="button" class="geniechip" data-genie-remove aria-label="Remove ${esc(genieState.name)} Genie">${esc(genieState.name)}:<span aria-hidden="true"> ×</span></button>${contextChip}`;
       return;

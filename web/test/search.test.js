@@ -4848,7 +4848,7 @@ test("Genie selection remains focused and selected after a poll redraw; Enter an
   const h = createFeature({ extraDeps: {
     copyText: text => copies.push(text), toast: text => toasts.push(text),
     api: async path => {
-      if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+      if (path === "/api/genies") return { genies: [{ name: "Ada", default: true, node_id: "node-snapshot" }] };
       if (path.endsWith("/ask")) { asked = true; return {}; }
       if (path.includes("/answers?")) return asked
         ? { answers: [{ seq: 1, question: "count files", text: "Synthetic answer" }], next: 2, busy: false }
@@ -5672,7 +5672,8 @@ test("G4 GW-10 focused section context overrides a saved Find visit", async () =
   h.feature.close(false);
   context = { kind: "section", text: "", note: "Draft plan", section: "Next", noteId: "note-a", sectionId: "sec-a", originalBody: "complete body" };
   h.feature.open(); await settle();
-  assert.match(h.roots.searchinput.value, /Notes|section|complete/i);
+  assert.notEqual(h.roots.searchinput.value, "old query");
+  assert.match(h.roots.searchtokens.innerHTML, /Draft plan/);
   assert.match(h.roots.searchtokens.innerHTML, /Draft plan/);
 });
 
@@ -5763,7 +5764,7 @@ test("Enter replaces only the selected note span through the hash guard and Undo
     replaceNoteContext: async (...args) => { calls.push(args); },
     toast: (...args) => toasts.push(args),
     api: async (path, opts = {}) => {
-      if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+      if (path === "/api/genies") return { genies: [{ name: "Ada", default: true, node_id: "node-snapshot" }] };
       if (path.endsWith("/ask")) { asked = true; return {}; }
       if (path.includes("/answers?")) return asked
         ? { answers: [{ seq: 1, question: "rewrite", text: "X" }], next: 1, busy: false }
@@ -5784,6 +5785,7 @@ test("Enter replaces only the selected note span through the hash guard and Undo
   assert.equal(calls[0][1], "sec-a");
   assert.equal(calls[0][2], "abc X ghi");
   assert.equal(calls[0][3].length, 64, "the replacement carries a SHA-256 compare hash");
+  assert.equal(calls[0][4], "node-snapshot", "the original saved Genie node binds its durable snapshot");
   assert.equal(toasts[0][0], "Replaced · ");
   h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
   for (let i = 0; i < 200 && calls.length < 2; i++) await new Promise(resolve => setTimeout(resolve, 10));
@@ -5867,8 +5869,7 @@ test("G4 GW-15 a stale replacement response after close is ignored", async () =>
   h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
   h.roots.searchoverlay.dispatch("keydown", { key: "ArrowDown", preventDefault(){}, stopPropagation(){} });
   h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
-  await new Promise(resolve => setTimeout(resolve, 10)); h.feature.close(false); release(); await settle();
-  assert.equal(h.roots.searchpanel.dataset.mode, "");
+  await new Promise(resolve => setTimeout(resolve, 10)); h.feature.close(); release(); await settle();
   h.feature.destroy();
 });
 

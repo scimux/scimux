@@ -2,32 +2,89 @@ package app
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
 )
 
-
 func TestGenieNoteSnapshotRequirementsRed(t *testing.T) {
 	a := newTestApp(t, &fakeTmux{})
 	node := seedStructuredNode(t, a, "genie-snapshot-red", "opencode", "acp")
 	before := strings.Repeat("complete surrounding note text ", 400)
-	note, err := a.notes.Create(); if err != nil { t.Fatal(err) }
+	note, err := a.notes.Create()
+	if err != nil {
+		t.Fatal(err)
+	}
 	note.Sections[0].Body = before
-	if err := a.notes.Save(note); err != nil { t.Fatal(err) }
-	if err := a.writeGenies([]genie{{ID:"genie-test", Name:"Ada", Harness:"opencode", Model:"test", NodeID:node.ID}}); err != nil { t.Fatal(err) }
-	harness := &syntheticSessionHarness{launched:true}
+	if err := a.notes.Save(note); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.writeGenies([]genie{{ID: "genie-test", Name: "Ada", Harness: "opencode", Model: "test", NodeID: node.ID}}); err != nil {
+		t.Fatal(err)
+	}
+	harness := &syntheticSessionHarness{launched: true}
 	attachSyntheticWorker(t, a, node.ID, harness)
 	h := newTestHandler(t, a)
-	patch := `{"expected_hash":"`+noteBodyHash(before)+`","snapshot_node_id":"`+node.ID+`","section":{"id":"`+note.Sections[0].ID+`","body":"replacement","commit":true}}`
-	if rec := routeRequest(h, http.MethodPatch, "/api/notes/"+note.ID, patch, true); rec.Code != http.StatusOK { t.Fatalf("replace = %d %s", rec.Code, rec.Body) }
-	if len(harness.events) != 1 { t.Fatalf("worker append count = %d, want one full-body application snapshot", len(harness.events)) }
+	patch := `{"expected_hash":"` + noteBodyHash(before) + `","snapshot_node_id":"` + node.ID + `","section":{"id":"` + note.Sections[0].ID + `","body":"replacement","commit":true}}`
+	if rec := routeRequest(h, http.MethodPatch, "/api/notes/"+note.ID, patch, true); rec.Code != http.StatusOK {
+		t.Fatalf("replace = %d %s", rec.Code, rec.Body)
+	}
+	if len(harness.events) != 1 {
+		t.Fatalf("worker append count = %d, want one full-body application snapshot", len(harness.events))
+	}
 	ev := harness.events[0]
-	if ev.T != "tool" || ev.Tool == nil || ev.Tool.Kind != "application_snapshot" { t.Fatalf("not an application-owned existing-schema snapshot: %#v", ev) }
-	raw, err := json.Marshal(ev.Tool.RawInput); if err != nil { t.Fatal(err) }
+	if ev.T != "tool" || ev.Tool == nil || ev.Tool.Kind != "application_snapshot" {
+		t.Fatalf("not an application-owned existing-schema snapshot: %#v", ev)
+	}
+	raw, err := json.Marshal(ev.Tool.RawInput)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var input map[string]string
-	if err := json.Unmarshal(raw, &input); err != nil { t.Fatal(err) }
-	if input["before_body"] != before { t.Fatalf("full prior body retention = %d bytes, want %d", len(input["before_body"]), len(before)) }
+	if err := json.Unmarshal(raw, &input); err != nil {
+		t.Fatal(err)
+	}
+	if input["before_body"] != before {
+		t.Fatalf("full prior body retention = %d bytes, want %d", len(input["before_body"]), len(before))
+	}
+}
+
+func TestGenieNoteSnapshotFailureAndStaleRefuseMutation(t *testing.T) {
+	a := newTestApp(t, &fakeTmux{})
+	node := seedStructuredNode(t, a, "genie-snapshot-failure", "opencode", "acp")
+	before := "original full section"
+	note, err := a.notes.Create()
+	if err != nil {
+		t.Fatal(err)
+	}
+	note.Sections[0].Body = before
+	if err := a.notes.Save(note); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.writeGenies([]genie{{ID: "genie-test", Name: "Ada", Harness: "opencode", Model: "test", NodeID: node.ID}}); err != nil {
+		t.Fatal(err)
+	}
+	harness := &syntheticSessionHarness{launched: true, appendErr: errors.New("audit unavailable")}
+	attachSyntheticWorker(t, a, node.ID, harness)
+	h := newTestHandler(t, a)
+	patch := `{"expected_hash":"` + noteBodyHash(before) + `","snapshot_node_id":"` + node.ID + `","section":{"id":"` + note.Sections[0].ID + `","body":"replacement"}}`
+	if rec := routeRequest(h, http.MethodPatch, "/api/notes/"+note.ID, patch, true); rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("audit failure = %d %s", rec.Code, rec.Body)
+	}
+	if got := createGet(t, a, note.ID).Sections[0].Body; got != before {
+		t.Fatalf("audit failure mutated note to %q", got)
+	}
+	stale := strings.Replace(patch, noteBodyHash(before), noteBodyHash("stale"), 1)
+	if rec := routeRequest(h, http.MethodPatch, "/api/notes/"+note.ID, stale, true); rec.Code != http.StatusConflict {
+		t.Fatalf("stale compare = %d %s", rec.Code, rec.Body)
+	}
+	if len(harness.events) != 0 {
+		t.Fatalf("failed or stale mutation appended %d events", len(harness.events))
+	}
+	if got := createGet(t, a, note.ID).Sections[0].Body; got != before {
+		t.Fatalf("refusal changed note to %q", got)
+	}
 }
 
 func TestNotePatchExpectedHashRejectsStaleReplaceAndAcceptsCurrent(t *testing.T) {

@@ -2319,10 +2319,10 @@ export function createNotesFeature(deps){
     return noteSectionContext(wsActive, section, range);
   }
 
-  async function replaceSection(noteId, sectionId, body, expectedHash){
+  async function replaceSection(noteId, sectionId, body, expectedHash, snapshotNodeId = ""){
     const docu = await api("/api/notes/" + encodeURIComponent(noteId), {
       method: "PATCH",
-      body: JSON.stringify({ expected_hash: expectedHash,
+      body: JSON.stringify({ expected_hash: expectedHash, snapshot_node_id: snapshotNodeId,
         section: { id: sectionId, body, commit: true } }),
     });
     if (docu && docu.id === wsActiveId){
