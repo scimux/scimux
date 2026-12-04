@@ -172,6 +172,22 @@ test("bookmark delete confirm flips above a near-bottom anchor", async () => {
   assert.deepEqual(pos, { top: 344, left: 150 });
 });
 
+test("Genie delete confirm stays inside a scrolled menu sheet", async () => {
+  const menu = await loadMenu();
+  const rect = { top: 24, bottom: 52, left: 80, right: 120, width: 40, height: 28 };
+  const panelRect = { top: 118, left: 0, width: 400, height: 760 };
+  const pos = menu.menuPlacement(rect, panelRect, { offset: 40, menuHeight: 200, scrollTop: 492 });
+  assert.deepEqual(pos, { top: 500, left: 40 });
+
+  const doc = makeDoc();
+  doc.createElement = tag => makeEl(tag, { getBoundingClientRect: () => ({ height: 200 }) });
+  const { panel, anchor } = makeHost(rect, panelRect);
+  panel.scrollTop = 492;
+  const popover = menu.createPopoverMenu(doc).open({ panel, anchor, offset: 40, panelScroll: true });
+  assert.equal(popover.style.top, "500px");
+  assert.equal(popover.style.left, "40px");
+});
+
 test("popover controller measures its menu before vertical placement", async () => {
   const menu = await loadMenu();
   const doc = makeDoc();
