@@ -143,6 +143,13 @@ func TestGenieAnswersDoesNotReleaseANewTurnFromThePreviousAnswer(t *testing.T) {
 	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &body) != nil || body.Busy {
 		t.Fatalf("new completed answer did not release its turn: %d %s", rec.Code, rec.Body)
 	}
+	a.genieSetTurnStart(g.ID, 9)
+	a.genieWarmMu.Lock()
+	_, cursorRetained := a.genieBusyAfter[g.ID]
+	a.genieWarmMu.Unlock()
+	if cursorRetained {
+		t.Fatal("late cursor update recreated state after the turn ended")
+	}
 }
 
 func appendTestLog(t *testing.T, path string, events ...sessionlog.Event) {
