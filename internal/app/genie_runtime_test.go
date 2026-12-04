@@ -165,6 +165,11 @@ func TestGenieSessionExitedUsesTheAvailableOwner(t *testing.T) {
 	if aliveApp.genieSessionExited(&Node{Agent: "claude", Transport: "tmux"}) {
 		t.Fatal("a tmux node without a session id has uncertain liveness")
 	}
+	noServerApp := newTestApp(t, &fakeTmux{})
+	noServerApp.server = nil
+	if noServerApp.genieSessionExited(&Node{ID: "orphan", Agent: "claude", Transport: "tmux"}) {
+		t.Fatal("without a tmux server, liveness remains uncertain")
+	}
 	a.workers = &workerManager{entries: map[string]*workerEntry{}, dataDir: t.TempDir()}
 	if !a.genieSessionExited(n) {
 		t.Fatal("the worker manager must report an absent Claude worker as exited")
