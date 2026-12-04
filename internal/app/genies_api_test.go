@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -213,5 +214,39 @@ func TestGenieConfigurationEditDefersBusyTurnAndRewarmsWithSavedConfig(t *testin
 	launches, prompts := proc.counts()
 	if launches != 2 || len(prompts) != 0 {
 		t.Fatalf("launches/prompts = %d/%q, want two prompt-free warm launches", launches, prompts)
+	}
+}
+
+func TestGenieAskAfterConfigurationEditWarmsTheSavedConfig(t *testing.T) {
+	h, a := genieHandler(t)
+	proc := &genieCountingProc{stubProc: &stubProc{}}
+	a.testProc = proc
+	g, err := a.createGenie(genieInput{Name: "Ada", Harness: "codex", Model: "small", Effort: "low"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, err := a.genieWarmStart(g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated, err := a.updateGenie(g.ID, genieInput{Name: "Ada", Harness: "pi", Model: "local/new", Effort: "high"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := routeRequest(h, http.MethodPost, "/api/genies/ada/ask", `{"text":"question after edit"}`, true)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("ask after edit = %d %s, want 200", rec.Code, rec.Body)
+	}
+	saved, err := a.listGenies()
+	if err != nil || len(saved) != 1 || saved[0].NodeID == old.ID {
+		t.Fatalf("post-edit warm node = %+v, %v; want a fresh node", saved, err)
+	}
+	next := a.genieNode(saved[0])
+	if next == nil || next.Agent != updated.Harness || next.Model != updated.Model || next.Effort != updated.Effort {
+		t.Fatalf("post-edit node = %+v, want saved config %+v", next, updated)
+	}
+	launches, prompts := proc.counts()
+	if launches != 2 || !reflect.DeepEqual(prompts, []string{"question after edit"}) {
+		t.Fatalf("launches/prompts = %d/%q, want two launches and only the explicit ask", launches, prompts)
 	}
 }
