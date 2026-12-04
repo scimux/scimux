@@ -6652,6 +6652,46 @@ test("stale answer polls and rejections are ignored after the Genie closes", asy
   }
 });
 
+test("GW40 Enter settles its owned cold-start progress after the final answer", async () => {
+  let releaseWarm;
+  const warm = new Promise(resolve => { releaseWarm = resolve; });
+  let asked = false;
+  const h = createFeature({ extraDeps: { api: async path => {
+    if (path === "/api/genies") return { genies: [{ id: "ada-id", name: "Ada", default: true }] };
+    if (path.endsWith("/warm")) return warm;
+    if (path.endsWith("/ask")) { asked = true; return {}; }
+    if (path.includes("/answers?")) return asked
+      ? { answers: [{ seq: 1, text: "Synthetic final" }], next: 1, busy: false }
+      : { answers: [], next: 0, busy: false };
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle();
+  await inputSearch(h, "Ada: count files");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  releaseWarm({}); await settle();
+  assert.match(h.roots.searchfeed.innerHTML, /Synthetic final/);
+  assert.doesNotMatch(h.roots.searchfeed.innerHTML, /class="genieprogress"/, "completed owned preparation must not leave the bar spinning");
+  h.feature.destroy();
+});
+
+test("GW42 a confirmed deleted stable Genie id can close its old bar", async () => {
+  let deleted = false;
+  const api = async path => {
+    if (path === "/api/genies") return { genies: deleted ? [] : [{ id: "ada-id", name: "Ada", default: true }] };
+    if (path.endsWith("/reset")) throw Object.assign(new Error("not found"), { status: 404 });
+    return {};
+  };
+  const h = createFeature({ extraDeps: { api } });
+  h.feature.bind(); h.feature.open(); await settle();
+  await inputSearch(h, "Ada:");
+  // Another view successfully deleted the stable definition while this bar remained open.
+  deleted = true;
+  h.roots.searchoverlay.dispatch("keydown", { key: "Escape", preventDefault(){}, stopPropagation(){} });
+  await settle();
+  assert.equal(h.roots.searchoverlay.hidden, true, "a current list confirming the id is gone makes reset unnecessary");
+  h.feature.destroy();
+});
+
 test("note replacement reports unavailable hashing instead of sending a patch", async () => {
   const toasts = [];
   let asked = false, replaces = 0;
