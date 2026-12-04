@@ -1127,9 +1127,7 @@ export function createSearchFeature(deps){
 
   async function sendGenieQuestion(){
     const mode = genieState;
-    if (!mode || mode.busy || mode.preparing || !isOpen()) return;
     const question = String(fieldText() || "").trim();
-    if (!question) return;
     const context = mode.context ? { ...mode.context } : null;
     const contextPayload = genieAskContext(context);
     const askEpoch = ++mode.askEpoch;
