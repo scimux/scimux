@@ -2,9 +2,12 @@ package app
 
 import (
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"sync"
 	"testing"
+	"time"
 )
 
 type restartAwareGenieProc struct{ *genieCountingProc }
@@ -97,6 +100,67 @@ func (p *genieCountingProc) counts() (launches int, prompts []string) {
 	p.pmu.Lock()
 	defer p.pmu.Unlock()
 	return p.launchN, append([]string(nil), p.promptIn...)
+}
+
+type genieConcurrentWarmProc struct {
+	*genieCountingProc
+	started chan string
+	release chan struct{}
+	sends   chan [2]string
+}
+
+func (p *genieConcurrentWarmProc) Launch(nodeID, agent, dir, model, effort string) (string, error) {
+	p.started <- nodeID
+	<-p.release
+	return "", nil
+}
+
+func (p *genieConcurrentWarmProc) Send(nodeID, text string) error {
+	p.sends <- [2]string{nodeID, text}
+	return nil
+}
+
+func TestGenieWarmAndAskShareOneNodeWhenLaunchesOverlap(t *testing.T) {
+	a := newTestApp(t, &fakeTmux{})
+	proc := &genieConcurrentWarmProc{
+		genieCountingProc: &genieCountingProc{stubProc: &stubProc{}},
+		started: make(chan string, 4), release: make(chan struct{}), sends: make(chan [2]string, 2),
+	}
+	a.testProc = proc
+	g, err := a.createGenie(genieInput{Name: "Ada", Harness: "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	warmDone := make(chan error, 1)
+	go func() { _, err := a.genieWarmStart(g); warmDone <- err }()
+	first := <-proc.started
+
+	h := newTestHandler(t, a)
+	askDone := make(chan *httptest.ResponseRecorder, 1)
+	go func() { askDone <- routeRequest(h, http.MethodPost, "/api/genies/ada/ask", `{"text":"how many docs?"}`, true) }()
+	select {
+	case duplicate := <-proc.started:
+		close(proc.release)
+		<-warmDone
+		<-askDone
+		t.Fatalf("concurrent ask launched %q while warm launch %q was still binding", duplicate, first)
+	case <-time.After(60 * time.Millisecond):
+	}
+	close(proc.release)
+	if err := <-warmDone; err != nil {
+		t.Fatalf("warm start: %v", err)
+	}
+	if rec := <-askDone; rec.Code != http.StatusOK {
+		t.Fatalf("ask after concurrent warm = %d %s, want 200", rec.Code, rec.Body)
+	}
+	sent := <-proc.sends
+	saved, ok := a.genieNamed("ada")
+	if !ok || sent[0] != saved.NodeID || sent[1] != "how many docs?" {
+		t.Fatalf("sent=%v bound=%+v found=%t; the explicit question must use the single recorded warm owner", sent, saved, ok)
+	}
+	if duplicate := len(proc.started); duplicate != 0 {
+		t.Fatalf("%d extra warm launch(es) started during the ask", duplicate)
+	}
 }
 
 func TestGenieWarmStartLaunchesAndSendsNoPrompt(t *testing.T) {
