@@ -1278,7 +1278,6 @@ export function createSearchFeature(deps){
     if (mode.stopping || mode.closing) return;
     mode.stopping = true;
     endGenieSession(mode).then(() => {
-      if (genieState !== mode) return;
       genieState = null;
       mode.stopping = false;
       root("searchpanel").dataset.mode = "";
@@ -1287,7 +1286,6 @@ export function createSearchFeature(deps){
       input.value = question;
       fieldEdited(question.length, true);
     }).catch(err => {
-      if (genieState !== mode) return;
       mode.stopping = false;
       mode.status = err?.stage === "stop" ? `Could not stop ${mode.name}. Try again.` : `Could not reset ${mode.name}. Try again.`;
       mode.statusSource = "action";
@@ -1565,11 +1563,9 @@ export function createSearchFeature(deps){
       ++geniePollSeq;
       if (geniePollTimer) { clearTimeoutFn(geniePollTimer); geniePollTimer = null; }
       endGenieSession(mode).then(() => {
-        if (genieState !== mode) return;
         mode.closing = false;
         finishClose(dismissal);
       }).catch(err => {
-        if (genieState !== mode) return;
         mode.closing = false;
         mode.status = err?.stage === "stop" ? `Could not stop ${mode.name}. Try again.` : `Could not reset ${mode.name}. Try again.`;
         mode.statusSource = "action";
