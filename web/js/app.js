@@ -119,6 +119,7 @@ import {
 import { createMenuReleaseView } from "./burger-menu.js";
 import { createAssetPreview, bindAssetPreviewLinks, resolveAsset, downloadAsset } from "./asset-preview.js";
 import { createSearchFeature, buildPendingJump, bookmarkGoneMessage, noteGoneMessage, jumpLanding, FA_USERS } from "./search.js";
+import { captureGenieContextFromSources } from "./genie-bar.js";
 import {
   makeReturnContext, returnAfterSelection, chatBackState, returnPillState,
   mapJumpReturnKind,
@@ -1320,23 +1321,14 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, readText, doc
   function captureSearchContext(){
     const active = document.activeElement;
     const noteContext = notesFeature?.captureContext(active);
-    if (noteContext) return noteContext;
     const selection = typeof window.getSelection === "function" ? window.getSelection() : null;
-    const selectedText = selection && !selection.isCollapsed ? String(selection.toString() || "") : "";
-    if (selectedText){
-      const anchor = selection.anchorNode?.nodeType === 1 ? selection.anchorNode : selection.anchorNode?.parentElement;
-      const turn = anchor?.closest?.(".turn");
-      if (turn){
-        const node = nodeById(sel);
-        return { kind: "message", text: selectedText, chat: node?.title || node?.agent || "Chat" };
-      }
-      if (active?.id === "prompt" || active?.closest?.("#prompt"))
-        return { kind: "draft", text: selectedText };
-    }
-    const message = chatFeature?.contextForGenie?.();
-    if (message) return message;
-    const draft = composerFeature?.promptText?.() || "";
-    return draft ? { kind: "draft", text: draft } : null;
+    const node = nodeById(sel);
+    return captureGenieContextFromSources({
+      activeElement: active, noteContext, selection,
+      messageContext: chatFeature?.contextForGenie?.(),
+      draft: composerFeature?.promptText?.() || "",
+      chat: node?.title || node?.agent || "Chat",
+    });
   }
   function searchOpen(){ return searchFeature.isOpen(); }
   function openSearch(opts){ searchFeature.open(opts); }

@@ -92,6 +92,22 @@ export function genieAskContext(context){
   return out;
 }
 
+/* Resolve the frozen context source from snapshots supplied by the app shell.
+   DOM selection is read once by the caller; this helper does not store it. */
+export function captureGenieContextFromSources({ activeElement, noteContext, selection, messageContext, draft = "", chat = "Chat" } = {}){
+  if (noteContext) return noteContext;
+  const selectedText = selection && !selection.isCollapsed ? String(selection.toString() || "") : "";
+  if (selectedText){
+    const anchor = selection.anchorNode?.nodeType === 1 ? selection.anchorNode : selection.anchorNode?.parentElement;
+    const turn = anchor?.closest?.(".turn");
+    if (turn) return { kind: "message", text: selectedText, chat };
+    if (activeElement?.id === "prompt" || activeElement?.closest?.("#prompt"))
+      return { kind: "draft", text: selectedText };
+  }
+  if (messageContext) return messageContext;
+  return draft ? { kind: "draft", text: draft } : null;
+}
+
 /* genieBarAction handles primary actions; find-nav.js owns arrow navigation
    between the field and the rows. */
 export function genieBarAction(state = {}, event = {}) {

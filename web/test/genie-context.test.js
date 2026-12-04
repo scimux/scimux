@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { captureGenieContext, genieContextChip, plainSearchSeed, addContextToVisit, genieAskContext } from "../js/genie-bar.js";
+import { captureGenieContext, genieContextChip, plainSearchSeed, addContextToVisit, genieAskContext,
+  captureGenieContextFromSources } from "../js/genie-bar.js";
 
 test("context capture labels sources and clips by Unicode characters", () => {
   const context = captureGenieContext({ kind: "selection", text: "é🙂x", note: "Draft plan", section: "Next", limit: 2 });
@@ -57,4 +58,32 @@ test("context helper fallbacks and ask metadata are bounded and serializable", (
   assert.equal(captureGenieContext({ kind: "message", text: "x" }).label, "Message · Chat");
   assert.equal(plainSearchSeed(undefined), "");
   assert.equal(plainSearchSeed({ kind: "selection", text: "" }), "");
+});
+
+test("context source priority preserves note, selection, message, and draft semantics", () => {
+  const note = { kind: "section", text: "note" };
+  assert.equal(captureGenieContextFromSources({ noteContext: note, draft: "draft" }), note);
+  const selectedInChat = {
+    isCollapsed: false, toString: () => "chosen message",
+    anchorNode: { nodeType: 1, closest: selector => selector === ".turn" ? {} : null },
+  };
+  assert.deepEqual(captureGenieContextFromSources({ selection: selectedInChat, chat: "Ada" }), {
+    kind: "message", text: "chosen message", chat: "Ada",
+  });
+  const selectedInComposer = {
+    isCollapsed: false, toString: () => "selected draft", anchorNode: { nodeType: 3, parentElement: null },
+  };
+  assert.deepEqual(captureGenieContextFromSources({
+    activeElement: { id: "prompt" }, selection: selectedInComposer,
+  }), { kind: "draft", text: "selected draft" });
+  assert.deepEqual(captureGenieContextFromSources({
+    activeElement: { closest: selector => selector === "#prompt" ? {} : null }, selection: selectedInComposer,
+  }), { kind: "draft", text: "selected draft" });
+  const collapsed = { isCollapsed: true, toString: () => "ignored" };
+  const message = { kind: "message", text: "tapped", chat: "Ada" };
+  assert.equal(captureGenieContextFromSources({ selection: collapsed, messageContext: message }), message);
+  assert.deepEqual(captureGenieContextFromSources({ draft: "composer draft" }), {
+    kind: "draft", text: "composer draft",
+  });
+  assert.equal(captureGenieContextFromSources({}), null);
 });
