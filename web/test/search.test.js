@@ -5066,6 +5066,26 @@ test("Enter freezes the submitted text while cold warm-up is held and ignores a 
   });
 });
 
+test("Enter during a failed cold warm resumes from owner and cursor checks exactly once", async () => {
+  let warmCalls = 0;
+  let asks = 0;
+  const h = createFeature({ extraDeps: { api: async (path) => {
+    if (path === "/api/genies") return { genies: [{ name: "Ada", default: true, node_id: "node-A" }] };
+    if (path.endsWith("/warm")) {
+      warmCalls++;
+      if (warmCalls === 1) throw new Error("synthetic warm outage");
+      return {};
+    }
+    if (path.endsWith("/ask")) { asks++; return {}; }
+    if (path.includes("/answers?")) return { answers: [], busy: false, next: asks };
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle();
+  await inputSearch(h, "Ada: Entered question");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  assert.equal(asks, 1, "one explicit Enter recovers from the failed warm promise");
+});
+
 test("closing during cold Genie preparation cancels without sending a prompt or stop", async () => {
   const calls = [];
   let releaseWarm;
@@ -5328,6 +5348,55 @@ test("a follow-up refuses to dispatch when its current Genie owner is missing", 
   h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
   assert.equal(asks, 1, "no follow-up is sent to a stale Genie binding");
   assert.match(h.roots.searchfeed.innerHTML, /Ada.*unavailable|unavailable.*Ada/i);
+});
+
+test("the first Enter refuses a malformed owner registry", async () => {
+  let listCalls = 0;
+  let asks = 0;
+  const h = createFeature({ extraDeps: { api: async (path) => {
+    if (path === "/api/genies") {
+      listCalls++;
+      return { genies: listCalls >= 3 ? null : [{ name: "Ada", default: true, node_id: "node-A" }] };
+    }
+    if (path.endsWith("/ask")) { asks++; return {}; }
+    if (path.includes("/answers?")) return { answers: [], busy: false, next: 0 };
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle();
+  await inputSearch(h, "Ada: explicit question");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  assert.equal(asks, 0, "a malformed registry does not reuse the selected chip's stale node");
+  assert.match(h.roots.searchfeed.innerHTML, /Ada.*unavailable|unavailable.*Ada/i);
+});
+
+test("closing during a first-owner cursor prime fences the later ask", async () => {
+  let listCalls = 0;
+  let owner = "node-A";
+  let entering = false;
+  let asks = 0;
+  let releaseCursor;
+  const pendingCursor = new Promise(resolve => { releaseCursor = resolve; });
+  const h = createFeature({ extraDeps: { api: async (path) => {
+    if (path === "/api/genies") {
+      listCalls++;
+      return { genies: [{ name: "Ada", default: true, node_id: entering ? owner : "node-A" }] };
+    }
+    if (path.endsWith("/ask")) { asks++; return {}; }
+    if (path.includes("/answers?")) {
+      if (entering && owner === "node-B") return pendingCursor;
+      return { answers: [], busy: false, next: 0 };
+    }
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle();
+  await inputSearch(h, "Ada: explicit question");
+  owner = "node-B";
+  entering = true;
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  h.feature.close(true); await settle();
+  releaseCursor({ answers: [], busy: false, next: 0 }); await settle();
+  assert.equal(asks, 0, "a late cursor response cannot dispatch a closed question");
+  assert.equal(h.roots.searchoverlay.hidden, true);
 });
 
 test("an unavailable owner cursor keeps the question retryable without dispatching it", async () => {
