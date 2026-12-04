@@ -1320,8 +1320,8 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, readText, doc
   }
   function captureSearchContext(){
     const active = document.activeElement;
-    const noteContext = notesFeature?.captureContext(active);
     const selection = typeof window.getSelection === "function" ? window.getSelection() : null;
+    const noteContext = notesFeature?.captureContext(active, selection);
     const node = nodeById(sel);
     return captureGenieContextFromSources({
       activeElement: active, noteContext, selection,

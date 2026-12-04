@@ -188,6 +188,10 @@ func (a *app) handleNotePatch(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad request: "+err.Error(), 400)
 		return
 	}
+	if body.SnapshotNodeID != "" && body.ExpectedHash == "" {
+		http.Error(w, "snapshot_node_id requires expected_hash", http.StatusBadRequest)
+		return
+	}
 	// Section id is a route/body identity: reject malformed before mutation or git.
 	if body.Section != nil && body.Section.ID != "" && !notestore.ValidID(body.Section.ID) {
 		http.Error(w, "invalid section id", 400)

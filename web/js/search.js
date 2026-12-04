@@ -1215,7 +1215,9 @@ export function createSearchFeature(deps){
     try {
       const expectedHash = await digestText(originalBody);
       if (genieState !== mode || !mode) return;
-      await d.replaceNoteContext(context.noteId, context.sectionId, nextBody, expectedHash, mode.genie?.node_id || "");
+      const snapshotNodeID = mode.genie?.node_id;
+      if (!snapshotNodeID) { if (typeof d.toast === "function") d.toast("Could not replace the note."); return; }
+      await d.replaceNoteContext(context.noteId, context.sectionId, nextBody, expectedHash, snapshotNodeID);
       contextUndo = { ...context, originalBody: nextBody, undoBody: originalBody, kind: "section" };
       if (contextUndoTimer) clearTimeoutFn(contextUndoTimer);
       contextUndoTimer = setTimeoutFn(() => { contextUndo = null; contextUndoTimer = null; }, 3000);
@@ -1380,9 +1382,9 @@ export function createSearchFeature(deps){
       visitNow = now();
       contextState = capturedContext ? captureGenieContext(capturedContext) : null;
       contextSeed = plainSearchSeed(contextState);
+      const input = root("searchinput");
+      if (capturedContext) input.value = contextSeed;
       if (contextSeed) {
-        const input = root("searchinput");
-        input.value = contextSeed;
         /* Native typing and paste replace the selected seed while the context chip stays. */
         if (typeof input.setSelectionRange === "function") input.setSelectionRange(0, contextSeed.length);
         else { input.selectionStart = 0; input.selectionEnd = contextSeed.length; }
@@ -1739,8 +1741,9 @@ export function createSearchFeature(deps){
   function renderTokens(){
     const el = root("searchtokens");
     if (!el) return;
+    const cutNotice = contextState?.clipped ? `<span class="geniecontextcut">Cut · 8,000</span>` : "";
     const contextChip = contextState
-      ? `<button type="button" class="geniecontextchip" data-context-remove aria-label="Remove context ${esc(contextState.label)}" title="${esc(contextState.label)}"><span class="geniecontextlabel">${esc(contextState.label)}</span><span class="geniecontextremove" aria-hidden="true"> ×</span></button>` : "";
+      ? `<button type="button" class="geniecontextchip" data-context-remove aria-label="Remove context ${esc(contextState.label)}" title="${esc(contextState.label)}"><span class="geniecontextlabel">${esc(contextState.displayLabel || contextState.label)}</span>${cutNotice}<span class="geniecontextremove" aria-hidden="true"> ×</span></button>` : "";
     if (genieState) {
       el.innerHTML = `<button type="button" class="geniechip" data-genie-remove aria-label="Remove ${esc(genieState.name)} Genie">${esc(genieState.name)}:<span aria-hidden="true"> ×</span></button>${contextChip}`;
       return;

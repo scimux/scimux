@@ -58,6 +58,25 @@ test("Genie context snapshots a selected span or the whole note section without 
   assert.equal(noteSectionContext(note, section).kind, "section");
   assert.equal(noteSectionContext(null, section), null);
 });
+
+test("focused rendered note section supplies fresh context after focus leaves Find", async () => {
+  const ctx = createFeature({ notes: [{ id: "n1", title: "Draft plan", order: 0 }], docs: {
+    n1: { id: "n1", title: "Draft plan", sections: [{ id: "s1", title: "Next", body: "complete body", order: 0, references: [] }] },
+  } });
+  ctx.feature.bind(); ctx.feature.open(); await settle(); await openNote(ctx, "n1");
+  const section = el("div", { className: "wssec", dataset: { sec: "s1" } });
+  section.dataset.sec = "s1";
+  const renderedBody = el("div", { className: "wssecrender" });
+  renderedBody.nodeType = 1;
+  renderedBody.closest = selector => selector === ".wssec" ? section : null;
+  section.closest = selector => selector === ".wssec" ? section : null;
+  const activeOutsideNote = { closest: () => null };
+  const context = ctx.feature.captureContext(activeOutsideNote, { anchorNode: renderedBody, isCollapsed: true });
+  assert.deepEqual(context, noteSectionContext(
+    { id: "n1", title: "Draft plan" },
+    { id: "s1", title: "Next", body: "complete body" },
+  ));
+});
 import { bookmarkLaneId, bookmarkSortKey, bookmarkClampState } from "../js/bookmarks.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));

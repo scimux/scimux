@@ -149,7 +149,8 @@
 .geniecontextchip { flex: 0 1 46%; min-width: 0; max-width: 46%; display: inline-flex; align-items: center; gap: 2px;
   overflow: hidden; border: 1px solid var(--hairline); border-radius: 999px;
   padding: 4px 9px; color: var(--dim); background: var(--surface); font: inherit; font-size: 13px; }
-.geniecontextlabel { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.geniecontextlabel { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.geniecontextcut { flex: none; white-space: nowrap; font-size: 10px; color: var(--work); }
 .geniecontextremove { flex: none; }
 #searchpanel[data-mode="genie"] #searchinput[readonly] { opacity: .58; -webkit-text-fill-color: var(--dim); }
 .genieprogress { height: 3px; margin: 3px 16px 9px; border-radius: 3px; position: relative; overflow: hidden;

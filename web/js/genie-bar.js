@@ -68,6 +68,7 @@ export function captureGenieContext(value = {}){
   }
   if (value.selected === true || kind === "selection") context.selected = true;
   context.label = contextChipLabel(context, limit);
+  context.displayLabel = clipped ? contextChipLabel({ ...context, clipped: false }, limit) : context.label;
   return context;
 }
 

@@ -59,10 +59,10 @@ test("GW-14 context chip bounds its label and keeps an accessible removal contro
   const layout = readFileSync(join(__dirname, "../css/layout.css"), "utf8");
   assert.match(searchSrc, /class="geniecontextlabel"/);
   assert.match(searchSrc, /class="geniecontextcut"/);
-  assert.match(layout, /\.geniecontextcut \{ flex: none; \}/);
+  assert.match(layout, /\.geniecontextcut \{ flex: none;[^}]*white-space: nowrap/s);
   assert.match(searchSrc, /aria-label="Remove context \$\{esc\(contextState\.label\)\}"/);
   assert.match(layout, /\.geniecontextchip \{[^}]*max-width: 46%/s);
-  assert.match(layout, /\.geniecontextlabel \{[^}]*text-overflow: ellipsis/s);
+  assert.match(layout, /\.geniecontextlabel \{[^}]*flex: 1 1 0;[^}]*text-overflow: ellipsis/s);
   assert.match(layout, /\.geniecontextremove \{ flex: none; \}/);
 });
 
@@ -5671,6 +5671,7 @@ test("G4 GW-10 focused section context overrides a saved Find visit", async () =
   let context = null;
   const h = createFeature({ extraDeps: { captureContext: () => context } });
   h.feature.bind(); h.feature.open(); await inputSearch(h, "old query");
+  assert.equal(h.roots.searchinput.value, "old query", "the prior Find input is present before leaving the visit");
   h.feature.close(false);
   context = { kind: "section", text: "", note: "Draft plan", section: "Next", noteId: "note-a", sectionId: "sec-a", originalBody: "complete body" };
   h.feature.open(); await settle();
@@ -5842,7 +5843,7 @@ test("note replacement conflicts and failures report the correct short outcome",
       replaceNoteContext: async () => { throw failure; },
       toast: (...args) => toasts.push(args),
       api: async path => {
-        if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+        if (path === "/api/genies") return { genies: [{ name: "Ada", default: true, node_id: "genie-node" }] };
         if (path.endsWith("/ask")) { asked = true; return {}; }
         if (path.includes("/answers?")) return asked ? { answers: [{ seq: 1, text: "new" }], next: 1, busy: false } : { answers: [], next: 0, busy: false };
         return {};
@@ -5868,13 +5869,14 @@ test("G4 GW-15 a stale replacement response after close is ignored", async () =>
   const h = createFeature({ extraDeps: {
     captureContext: () => ({ kind: "selection", text: "x", note: "Plan", section: "Next", noteId: "note-a", sectionId: "sec-a", originalBody: "x", start: 0, end: 1 }),
     replaceNoteContext: () => pending,
-    api: async path => path === "/api/genies" ? { genies: [{ name: "Ada", default: true }] } : path.endsWith("/ask") ? {} : path.includes("/answers?") ? { answers: [{ seq: 1, text: "y" }], next: 1, busy: false } : {},
+    api: async path => path === "/api/genies" ? { genies: [{ name: "Ada", default: true, node_id: "genie-node" }] } : path.endsWith("/ask") ? {} : path.includes("/answers?") ? { answers: [{ seq: 1, text: "y" }], next: 1, busy: false } : {},
   }});
   h.feature.bind(); h.feature.open(); await settle(); await inputSearch(h, "Ada: rewrite");
   h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
   h.roots.searchoverlay.dispatch("keydown", { key: "ArrowDown", preventDefault(){}, stopPropagation(){} });
   h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
   await new Promise(resolve => setTimeout(resolve, 10)); h.feature.close(); release(); await settle();
+  await new Promise(resolve => setTimeout(resolve, 20)); await settle();
   h.feature.destroy();
 });
 
@@ -5888,7 +5890,7 @@ test("section replacement and Undo failures use the whole-section hash path", as
       replaceNoteContext: async (...args) => { calls.push(args); if (replaces++ > 0) throw failure; },
       toast: (...args) => toasts.push(args),
       api: async path => {
-        if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+        if (path === "/api/genies") return { genies: [{ name: "Ada", default: true, node_id: "genie-node" }] };
         if (path.endsWith("/ask")) { asked = true; return {}; }
         if (path.includes("/answers?")) return asked ? { answers: [{ seq: 1, text: answerText }], next: 1, busy: false } : { answers: [], next: 0, busy: false };
         return {};

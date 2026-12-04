@@ -2308,14 +2308,22 @@ export function createNotesFeature(deps){
 
   function invalidateInbox(){ wsInboxSig = ""; }
 
-  function captureContext(activeEl){
-    const sectionEl = activeEl?.closest?.(".wssec");
+  function captureContext(activeEl, selection){
+    const anchor = selection?.anchorNode;
+    const anchorEl = anchor?.nodeType === 1 ? anchor : anchor?.parentElement;
+    const sectionEl = activeEl?.closest?.(".wssec") || anchorEl?.closest?.(".wssec");
     if (!sectionEl || !wsActive) return null;
     const section = (wsActive.sections || []).find(item => item.id === sectionEl.dataset?.sec);
     if (!section) return null;
     const editor = sectionEl.querySelector?.(".wssecedit");
-    const range = editor && Number.isInteger(editor.selectionStart) && Number.isInteger(editor.selectionEnd)
+    let range = editor && Number.isInteger(editor.selectionStart) && Number.isInteger(editor.selectionEnd)
       ? { start: editor.selectionStart, end: editor.selectionEnd } : {};
+    const selected = selection && !selection.isCollapsed ? String(selection.toString() || "") : "";
+    if (selected && !(Number.isInteger(range.start) && Number.isInteger(range.end) && range.end > range.start)){
+      const start = String(section.body || "").indexOf(selected);
+      if (start < 0) return null;
+      range = { start, end: start + selected.length };
+    }
     return noteSectionContext(wsActive, section, range);
   }
 

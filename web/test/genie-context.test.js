@@ -9,8 +9,10 @@ test("context capture labels sources and clips by Unicode characters", () => {
     kind: "selection", text: "é🙂", note: "Draft plan", section: "Next", clipped: true,
     selected: true,
     label: "📝 Selection · Draft plan › Next (first 2 characters)",
+    displayLabel: "📝 Selection · Draft plan › Next",
   });
   assert.equal(genieContextChip(context), context.label);
+  assert.equal(context.displayLabel, "📝 Selection · Draft plan › Next");
 });
 
 test("context capture names section, message, and draft sources", () => {
