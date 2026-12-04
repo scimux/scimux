@@ -174,6 +174,13 @@ test("bookmark delete confirm flips above a near-bottom anchor", async () => {
 
 test("Genie delete confirm stays inside a scrolled menu sheet", async () => {
   const menu = await loadMenu();
+  const fitsBelow = menu.menuPlacement(
+    { top: 300, bottom: 328, left: 80, right: 120, width: 40, height: 28 },
+    { top: 118, left: 0, width: 400, height: 760 },
+    { offset: 40, menuHeight: 200, scrollTop: 492 },
+  );
+  assert.deepEqual(fitsBelow, { top: 706, left: 40 });
+
   const rect = { top: 24, bottom: 52, left: 80, right: 120, width: 40, height: 28 };
   const panelRect = { top: 118, left: 0, width: 400, height: 760 };
   const pos = menu.menuPlacement(rect, panelRect, { offset: 40, menuHeight: 200, scrollTop: 492 });
