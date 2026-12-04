@@ -6081,6 +6081,35 @@ test("Backspace in an empty Genie field removes the chip and resets the session"
   h.roots.searchtokens.dispatch("click", { target: remove });
 });
 
+test("chip removal and Escape share one in-flight Genie lifecycle action", async () => {
+  for (const first of ["remove", "escape"]) {
+    let releaseFirstReset;
+    const firstReset = new Promise(resolve => { releaseFirstReset = resolve; });
+    let resets = 0;
+    const h = createFeature({ extraDeps: { api: async path => {
+      if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+      if (path.endsWith("/reset")) return ++resets === 1 ? firstReset : {};
+      return {};
+    } } });
+    h.feature.bind(); h.feature.open(); await settle();
+    await inputSearch(h, "Ada: count files");
+    const remove = { closest(sel){ return sel === "[data-genie-remove]" ? this : null; } };
+    if (first === "remove") h.roots.searchtokens.dispatch("click", { target: remove });
+    else h.feature.close(true);
+    await settle();
+    if (first === "remove") h.roots.searchoverlay.dispatch("keydown", { key: "Escape", preventDefault(){}, stopPropagation(){} });
+    else h.roots.searchtokens.dispatch("click", { target: remove });
+    await settle();
+    assert.equal(resets, 1, `${first} owns the one pending reset`);
+    releaseFirstReset({}); await settle();
+    assert.equal(h.roots.searchpanel.dataset.mode, "", "the first lifecycle action completes without a duplicate reset");
+    if (first === "remove") {
+      h.roots.searchoverlay.dispatch("keydown", { key: "Escape", preventDefault(){}, stopPropagation(){} });
+      assert.equal(h.roots.searchoverlay.hidden, true, "Escape remains available after removal finishes");
+    } else assert.equal(h.roots.searchoverlay.hidden, true);
+  }
+});
+
 test("opening Find with a selected note context seeds plain search and keeps a removable context chip", async () => {
   const calls = [];
   const h = createFeature({ extraDeps: {
