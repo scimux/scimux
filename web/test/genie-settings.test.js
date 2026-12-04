@@ -114,7 +114,19 @@ function makeSettingsHarness(api){
   const opened = [];
   const closed = [];
   const feature = createGenieSettingsFeature({
-    roots, document: doc, api, openSheet: id => opened.push(id), closeSheets: owner => closed.push(owner),
+    roots, document: doc, api,
+    openSheet: id => {
+      opened.push(id);
+      if (id === "#genie_sheet"){
+        delete roots.save.dataset.sheetDisabledByClose;
+        roots.save.disabled = false;
+      }
+    },
+    closeSheets: owner => {
+      closed.push(owner);
+      roots.save.dataset.sheetDisabledByClose = "1";
+      roots.save.disabled = true;
+    },
   });
   return { feature, roots, doc, opened, closed };
 }
@@ -322,4 +334,22 @@ test("Genie save refusal and post-save warm failure remain visible without an as
   assert.match(h2.roots.list.innerHTML, /Ada/);
   assert.equal(h2.closed.length, 1, "saved record stays available for edit/retry after warm failure");
   h2.feature.destroy();
+});
+
+test("Genie save does not re-enable a control after the generic sheet closes", async () => {
+  const api = async (path, opts = {}) => {
+    if (path === "/api/genies" && !opts.method) return { genies: [] };
+    if (path === "/api/agents") return { codex: { models: [], efforts: {} } };
+    if (path === "/api/genies" && opts.method === "POST") return { id: "genie-one", name: "Ada" };
+    if (path.endsWith("/warm")) return null;
+    throw new Error("unexpected API path");
+  };
+  const h = makeSettingsHarness(api);
+  h.feature.bind(); await flush(); h.feature.openAdd(); h.roots.name.value = "Ada";
+  await h.feature.save();
+  assert.equal(h.roots.save.disabled, true);
+  assert.equal(h.roots.save.dataset.sheetDisabledByClose, "1");
+  h.feature.openAdd();
+  assert.equal(h.roots.save.disabled, false, "reopening the sheet restores the Save control");
+  h.feature.destroy();
 });
