@@ -250,16 +250,31 @@ func TestGenieWorkerClaudeUsesOwnerReplyReadyAfterProgressPoll(t *testing.T) {
 }
 
 func TestGenieClaudeReplyReadyFallsBackToTheLegacyChatProjection(t *testing.T) {
-	a := newTestApp(t, &fakeTmux{})
 	transcriptPath := filepath.Join(t.TempDir(), "adopted-claude.jsonl")
 	stamp := "2026-12-04T10:00:03Z"
 	appendLines(t, transcriptPath,
 		`{"type":"user","timestamp":"`+stamp+`","message":{"role":"user","content":"synthetic question"}}`,
 		`{"type":"assistant","timestamp":"`+stamp+`","message":{"role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"Completed answer."}]}}`,
 	)
-	n := &Node{ID: "adopted-claude", Agent: "claude", Adopted: true, Transcript: transcriptPath}
-	if !a.genieClaudeReplyReady(n) {
-		t.Fatal("adopted Claude reply readiness did not use the refreshed legacy chat projection")
+	for _, tc := range []struct {
+		name, nodeID string
+		adopted      bool
+		workerMap    bool
+	}{
+		{name: "workers nil", nodeID: "legacy-claude"},
+		{name: "adopted", nodeID: "adopted-claude", adopted: true},
+		{name: "worker manager does not manage node", nodeID: "unmanaged-claude", workerMap: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newTestApp(t, &fakeTmux{})
+			if tc.workerMap {
+				a.workers = &workerManager{entries: map[string]*workerEntry{}}
+			}
+			n := &Node{ID: tc.nodeID, Agent: "claude", Adopted: tc.adopted, Transcript: transcriptPath}
+			if !a.genieClaudeReplyReady(n) {
+				t.Fatal("Claude reply readiness did not use the refreshed legacy chat projection")
+			}
+		})
 	}
 }
 
