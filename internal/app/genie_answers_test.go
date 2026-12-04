@@ -2,6 +2,7 @@ package app
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/scimux/scimux/internal/sessionlog"
+	"github.com/scimux/scimux/internal/sessionworker"
 	"github.com/scimux/scimux/internal/transcript"
 )
 
@@ -158,11 +160,12 @@ func TestGenieAnswersRouteReadsTheTurnAndReleasesTheLock(t *testing.T) {
 	if len(body.Answers) != 0 || !body.Busy {
 		t.Fatalf("while active: %+v, want progress withheld and turn busy", body)
 	}
+	activeCursor := body.Next
 
 	proc.stubProc.mu.Lock()
 	proc.stubProc.live = "quiet"
 	proc.stubProc.mu.Unlock()
-	rec = routeRequest(h, http.MethodGet, "/api/genies/ada/answers?after=0", "", false)
+	rec = routeRequest(h, http.MethodGet, fmt.Sprintf("/api/genies/ada/answers?after=%d", activeCursor), "", false)
 	if json.Unmarshal(rec.Body.Bytes(), &body) != nil || body.Busy {
 		t.Fatalf("after the turn: %s, want not busy", rec.Body)
 	}
@@ -171,6 +174,73 @@ func TestGenieAnswersRouteReadsTheTurnAndReleasesTheLock(t *testing.T) {
 	}
 	if rec := routeRequest(h, http.MethodPost, "/api/genies/ada/ask", `{"text":"again"}`, true); rec.Code/100 != 2 {
 		t.Fatalf("ask after the turn released the lock = %d %s, want accepted", rec.Code, rec.Body)
+	}
+}
+
+func TestGenieWorkerClaudeUsesOwnerReplyReadyAfterProgressPoll(t *testing.T) {
+	a := newTestApp(t, &fakeTmux{})
+	g, err := a.createGenie(genieInput{Name: "Ada", Harness: "claude"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := a.genieWarmStart(g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture, err := os.ReadFile("testdata/genie-claude-progress-final.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(fixture)), "\n")
+	transcriptPath := filepath.Join(t.TempDir(), "worker-session.jsonl")
+	progressTranscript := strings.Join(lines[:3], "\n") + "\n"
+	if err := os.WriteFile(transcriptPath, []byte(progressTranscript), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	n.Transcript = transcriptPath
+	appendTestLog(t, a.sessionLogPath(n.ID),
+		sessionlog.Event{T: "user", Text: "synthetic question"},
+		sessionlog.Event{T: "assistant", Text: "Synthetic progress commentary.", Time: "2026-12-04T10:00:01Z"},
+		sessionlog.Event{T: "tool", Time: "2026-12-04T10:00:01Z", Tool: &sessionlog.ToolEvent{ID: "genie-tool-synthetic", Title: "Read sample.txt", Kind: "read"}},
+	)
+	harness := &syntheticSessionHarness{launched: true, state: sessionworker.State{
+		HasSession: true, SessionID: "worker-session", Live: "active", Transcript: transcriptPath,
+		TurnInFlight: true, ReplyReady: false,
+	}}
+	attachSyntheticWorker(t, a, n.ID, harness)
+	h := newTestHandler(t, a)
+	read := func(after int) struct {
+		Answers []genieAnswer `json:"answers"`
+		Next    int           `json:"next"`
+	} {
+		t.Helper()
+		rec := routeRequest(h, http.MethodGet, fmt.Sprintf("/api/genies/ada/answers?after=%d", after), "", false)
+		var body struct {
+			Answers []genieAnswer `json:"answers"`
+			Next    int           `json:"next"`
+		}
+		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &body) != nil {
+			t.Fatalf("worker answers = %d %s", rec.Code, rec.Body)
+		}
+		return body
+	}
+	active := read(0)
+	if len(active.Answers) != 0 {
+		t.Fatalf("worker progress poll exposed an answer: %+v", active)
+	}
+	completedTranscript := strings.Join(lines, "\n") + "\n"
+	if err := os.WriteFile(transcriptPath, []byte(completedTranscript), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	harness.mu.Lock()
+	harness.state.Live = "quiet"
+	harness.state.ReplyReady = true
+	harness.state.TurnInFlight = false
+	harness.mu.Unlock()
+	completed := read(active.Next)
+	want := []genieAnswer{{Seq: 4, Text: "Completed answer A."}, {Seq: 5, Text: "Completed answer B."}}
+	if !reflect.DeepEqual(completed.Answers, want) {
+		t.Fatalf("worker owner completed rows = %+v, want %+v", completed.Answers, want)
 	}
 }
 
