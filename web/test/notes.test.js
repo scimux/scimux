@@ -33,6 +33,7 @@ import {
   createSaveEnqueue,
   sectionBodyInner,
   sectionHTML,
+  noteSectionContext,
   referenceHTML,
   noteCardHTML,
   noteCardDragEnabled,
@@ -46,6 +47,17 @@ import {
   applyNotesSwipeAction,
   createNotesFeature,
 } from "../js/notes.js";
+
+test("Genie context snapshots a selected span or the whole note section without writing storage", () => {
+  const note = { id: "note-a", title: "Draft plan" };
+  const section = { id: "sec-a", title: "Next", body: "needle and rest" };
+  assert.deepEqual(noteSectionContext(note, section, { start: 0, end: 6 }), {
+    kind: "selection", text: "needle", note: "Draft plan", section: "Next",
+    noteId: "note-a", sectionId: "sec-a", originalBody: "needle and rest", start: 0, end: 6,
+  });
+  assert.equal(noteSectionContext(note, section).kind, "section");
+  assert.equal(noteSectionContext(null, section), null);
+});
 import { bookmarkLaneId, bookmarkSortKey, bookmarkClampState } from "../js/bookmarks.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));

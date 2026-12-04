@@ -146,6 +146,8 @@
 .geniechip { flex: none; border: 1px solid color-mix(in srgb, var(--work) 45%, var(--hairline));
   border-radius: 999px; padding: 4px 9px; color: var(--work); background: color-mix(in srgb, var(--work) 8%, transparent);
   font: inherit; font-size: 13px; }
+.geniecontextchip { flex: none; border: 1px solid var(--hairline); border-radius: 999px;
+  padding: 4px 9px; color: var(--dim); background: var(--surface); font: inherit; font-size: 13px; }
 #searchpanel[data-mode="genie"] #searchinput[readonly] { opacity: .58; -webkit-text-fill-color: var(--dim); }
 .genieprogress { height: 3px; margin: 3px 16px 9px; border-radius: 3px; position: relative; overflow: hidden;
   background: rgba(var(--work-rgb), .16); }

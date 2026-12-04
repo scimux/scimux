@@ -111,6 +111,8 @@ body.bookmarks-open #bookmarkpeek { display: block; }
   z-index: 200;
   background: var(--ink); color: var(--bg); font-size: 13px; line-height: 1.4;
   padding: 8px 14px; border-radius: 12px; text-align: center; pointer-events: none; }
+#toast button { margin-left: 4px; padding: 0; border: 0; color: inherit; background: none;
+  font: inherit; font-weight: 700; text-decoration: underline; pointer-events: auto; cursor: pointer; }
 /* comments sort at their anchor and read as a scribble under the sticky */
 .bookmark.comment { margin: 8px 0 8px 26px; }
 #bookmarksback { max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

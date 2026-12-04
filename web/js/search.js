@@ -45,6 +45,7 @@ import {
 } from "./find-query.js";
 import * as nav from "./find-nav.js";
 import { parseGenieCommand, genieNameCompletion, genieBarAction, genieFeedHTML } from "./genie-bar.js";
+import { captureGenieContext, plainSearchSeed, addContextToVisit, genieAskContext } from "./genie-context.js";
 import { assetInlineHTML, isImageName, isTextName, fileFormatLabel } from "./asset-preview.js";
 
 /* ---------- public constants ---------- */
@@ -874,6 +875,10 @@ export function createSearchFeature(deps){
   let geniesLoaded = false;
   let geniesSeq = 0;
   let genieState = null;
+  let contextState = null;
+  let contextSeed = "";
+  let contextUndo = null;
+  let contextUndoTimer = null;
   let geniePollSeq = 0;
   let geniePollTimer = null;
 
@@ -970,6 +975,7 @@ export function createSearchFeature(deps){
     localTokens = [];
     command = null;
     genieState = { name: g.name, genie: g, via: parsed.via, question: parsed.question,
+      context: contextState,
       defaultPlaceholder: input.dataset?.defaultPlaceholder || input.placeholder || "Search, or type type: in: from:",
       answers: [], steps: 0, step_list: [], next: 0, pending_permission: null, trust_needed: false,
       busy: false, warming: false, accepted: false, cursorReady: false, cursorPromise: null,
@@ -1119,7 +1125,8 @@ export function createSearchFeature(deps){
     renderAll();
     try {
       mode.askPromise = Promise.resolve(genieAPI(`/api/genies/${encodeURIComponent(mode.name)}/ask`, {
-        method: "POST", body: JSON.stringify({ text: mode.question }),
+        method: "POST", body: JSON.stringify({ text: mode.question,
+          ...(genieAskContext(mode.context) ? { context: genieAskContext(mode.context) } : {}) }),
       }));
       await mode.askPromise;
       if (genieState !== mode) return;
@@ -1183,16 +1190,61 @@ export function createSearchFeature(deps){
     fieldEdited(question.length, true);
   }
 
-  function copyGenieAnswer(){
-    if (typeof d.copyText !== "function") return;
+  function copyGenieAnswer(forceCopy = false){
     const rows = genieRows();
     const selected = fnav.zone === nav.ZONE_LIST ? rows[fnav.selected] : null;
     const answer = selected?.kind === "answer" ? selected.answer : [...genieState.answers].at(-1);
+    if (!forceCopy && answer && (genieState.context?.kind === "selection" || genieState.context?.kind === "section") &&
+        genieState.context.noteId && genieState.context.sectionId)
+      return replaceNoteContext(genieState.context, answer.text);
+    if (typeof d.copyText !== "function" || !answer) return;
     const result = d.copyText(answer.text);
     const confirm = () => d.toast("Copied.");
     const refuse = () => d.toast("Could not copy.");
     if (result && typeof result.then === "function") result.then(confirm, refuse);
     else confirm();
+  }
+
+  async function replaceNoteContext(context, answer){
+    const originalBody = String(context.originalBody || "");
+    const start = context.kind === "selection" ? Number(context.start) : 0;
+    const end = context.kind === "selection" ? Number(context.end) : originalBody.length;
+    const nextBody = originalBody.slice(0, start) + String(answer || "") + originalBody.slice(end);
+    try {
+      const expectedHash = await digestText(originalBody);
+      await d.replaceNoteContext(context.noteId, context.sectionId, nextBody, expectedHash);
+      contextUndo = { ...context, originalBody: nextBody, undoBody: originalBody, kind: "section" };
+      if (contextUndoTimer) clearTimeoutFn(contextUndoTimer);
+      contextUndoTimer = setTimeoutFn(() => { contextUndo = null; contextUndoTimer = null; }, 3000);
+      if (typeof d.toast === "function") d.toast("Replaced · ", { label: "Undo", onClick: undoNoteContext });
+    } catch (err) {
+      if (err?.status === 409) {
+        genieState.status = "The note changed — copy instead";
+        renderAll();
+      } else if (typeof d.toast === "function") d.toast("Could not replace the note.");
+    }
+  }
+
+  async function undoNoteContext(){
+    const undo = contextUndo;
+    if (!undo) return;
+    contextUndo = null;
+    if (contextUndoTimer) { clearTimeoutFn(contextUndoTimer); contextUndoTimer = null; }
+    try {
+      const expectedHash = await digestText(undo.originalBody);
+      await d.replaceNoteContext(undo.noteId, undo.sectionId, undo.undoBody, expectedHash);
+      if (typeof d.toast === "function") d.toast("Replacement undone.");
+    } catch (err) {
+      if (err?.status === 409 && typeof d.toast === "function") d.toast("The note changed — copy instead");
+      else if (typeof d.toast === "function") d.toast("Could not undo the replacement.");
+    }
+  }
+
+  async function digestText(text){
+    const subtle = globalThis.crypto?.subtle;
+    if (!subtle || typeof TextEncoder !== "function") throw new Error("SHA-256 unavailable");
+    const bytes = await subtle.digest("SHA-256", new TextEncoder().encode(text));
+    return Array.from(new Uint8Array(bytes), (v) => v.toString(16).padStart(2, "0")).join("");
   }
 
   async function decideGeniePermission(allow){
@@ -1302,6 +1354,7 @@ export function createSearchFeature(deps){
     if (isOpen()){ focusInput(); return; }
     searchReturnFocus = activeEl();
     searchReturnSel = selectionOf(searchReturnFocus);
+    const capturedContext = typeof d.captureContext === "function" ? d.captureContext() : null;
     const quiet = !!(opts && opts.nopop);
     for (const name of ["searchpanel", "searchscrim"]){
       const el = root(name);
@@ -1320,6 +1373,9 @@ export function createSearchFeature(deps){
       /* a new visit: its origin is frozen now (a dismissed visit already left the field empty) */
       origin = typeof d.origin === "function" ? d.origin() : null;
       visitNow = now();
+      contextState = capturedContext ? captureGenieContext(capturedContext) : null;
+      contextSeed = plainSearchSeed(contextState);
+      if (contextSeed) root("searchinput").value = contextSeed;
       const val = composed();
       if (normalizeSearchQuery(val).length < SEARCH_MIN && !bareCategory(val)) searchBlank();
       renderAll();
@@ -1335,6 +1391,8 @@ export function createSearchFeature(deps){
       if (geniePollTimer) { clearTimeoutFn(geniePollTimer); geniePollTimer = null; }
     }
     genieState = null;
+    contextState = null;
+    contextSeed = "";
     geniesLoaded = false;
     pin = null;
     chips = [];
@@ -1352,6 +1410,7 @@ export function createSearchFeature(deps){
   function restoreVisit(visit){
     origin = visit.origin;
     chips = visit.chips.slice();
+    contextState = visit.context || null;
     const input = root("searchinput");
     input.value = visit.text;
     setCaretEnd(input);
@@ -1369,7 +1428,7 @@ export function createSearchFeature(deps){
      origin, the field's text and chips, the selection and the list's scroll (px). */
   function leaveVisit(){
     fnav = { ...fnav, scroll: root("searchfeed").scrollTop || 0 };
-    return { ...nav.captureVisit(fnav, { origin }), text: fieldText(), chips: chips.slice() };
+    return addContextToVisit({ ...nav.captureVisit(fnav, { origin }), text: fieldText(), chips: chips.slice() }, contextState);
   }
 
   /* close leaves Find. Leaving for a jump or a preview keeps the visit, so ‹ Search,
@@ -1669,13 +1728,15 @@ export function createSearchFeature(deps){
   function renderTokens(){
     const el = root("searchtokens");
     if (!el) return;
+    const contextChip = contextState
+      ? `<button type="button" class="geniecontextchip" data-context-remove aria-label="Remove context">${esc(contextState.label)}<span aria-hidden="true"> ×</span></button>` : "";
     if (genieState) {
-      el.innerHTML = `<button type="button" class="geniechip" data-genie-remove aria-label="Remove ${esc(genieState.name)} Genie">${esc(genieState.name)}:<span aria-hidden="true"> ×</span></button>`;
+      el.innerHTML = `<button type="button" class="geniechip" data-genie-remove aria-label="Remove ${esc(genieState.name)} Genie">${esc(genieState.name)}:<span aria-hidden="true"> ×</span></button>${contextChip}`;
       return;
     }
     const q = composed();
     const current = model && model.q === q ? model.tokens : null;
-    el.innerHTML = findTokensHTML(mergeFindTokens(localTokens, current).slice(0, chips.length), { zone: zoneName, esc });
+    el.innerHTML = contextChip + findTokensHTML(mergeFindTokens(localTokens, current).slice(0, chips.length), { zone: zoneName, esc });
   }
 
   function renderChooser(){
@@ -2132,7 +2193,7 @@ export function createSearchFeature(deps){
   }
 
   function onOverlayKeydown(e){
-    if (completionKey(e)) return;
+    if (!genieState && completionKey(e)) return;
     if (e.key === "Tab"){
       const first = root("searchinput"), last = root("searchclose");
       const cur = activeEl();
@@ -2142,6 +2203,9 @@ export function createSearchFeature(deps){
     }
     if (!isOpen()) return;
     if (genieState) {
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && /^(c|C)$/.test(e.key)){
+        e.preventDefault(); e.stopPropagation(); copyGenieAnswer(true); return;
+      }
       if (e.key === "Backspace" && fnav.zone === nav.ZONE_FIELD && fieldText() === ""){
         e.preventDefault(); removeGenieChip(); return;
       }
@@ -2190,6 +2254,11 @@ export function createSearchFeature(deps){
   }
 
   function onTokensClick(e){
+    if (closest(e.target, "[data-context-remove]")) {
+      contextState = null; contextSeed = "";
+      if (genieState) genieState.context = null;
+      renderAll(); return;
+    }
     if (closest(e.target, "[data-genie-remove]")) { removeGenieChip(); return; }
     const x = closest(e.target, "[data-remove]");
     if (x){ removeChip(Number(x.dataset.remove)); return; }
@@ -2349,6 +2418,9 @@ export function createSearchFeature(deps){
   }
 
   function onDocumentKeydown(e){
+    if (contextUndo && (e.metaKey || e.ctrlKey) && !e.altKey && /^(z|Z)$/.test(e.key)){
+      e.preventDefault(); e.stopPropagation(); undoNoteContext(); return;
+    }
     if ((e.metaKey || e.ctrlKey) && !e.altKey && (e.key === "k" || e.key === "K")){
       e.preventDefault(); open();
       return;

@@ -790,6 +790,23 @@ export function applyNotesSwipeAction(action){
 
 /* ---------- factory ---------- */
 
+/* Read-only snapshot for Find/Genie: the section's prior body and exact editor
+   selection travel only in memory until the user presses Enter. */
+export function noteSectionContext(note, section, range = {}){
+  if (!note || !section) return null;
+  const body = String(section.body || "");
+  const start = Number.isInteger(range.start) ? range.start : 0;
+  const end = Number.isInteger(range.end) ? range.end : body.length;
+  const selected = Number.isInteger(range.start) && Number.isInteger(range.end) && start >= 0 && end > start && end <= body.length;
+  return {
+    kind: selected ? "selection" : "section",
+    text: selected ? body.slice(start, end) : body,
+    note: String(note.title || "Note"), section: String(section.title || "Section"),
+    noteId: note.id, sectionId: section.id, originalBody: body,
+    start: selected ? start : 0, end: selected ? end : body.length,
+  };
+}
+
 export function createNotesFeature(deps){
   const d = deps || {};
   const roots = d.roots || {};
@@ -2291,6 +2308,31 @@ export function createNotesFeature(deps){
 
   function invalidateInbox(){ wsInboxSig = ""; }
 
+  function captureContext(activeEl){
+    const sectionEl = activeEl?.closest?.(".wssec");
+    if (!sectionEl || !wsActive) return null;
+    const section = (wsActive.sections || []).find(item => item.id === sectionEl.dataset?.sec);
+    if (!section) return null;
+    const editor = sectionEl.querySelector?.(".wssecedit");
+    const range = editor && Number.isInteger(editor.selectionStart) && Number.isInteger(editor.selectionEnd)
+      ? { start: editor.selectionStart, end: editor.selectionEnd } : {};
+    return noteSectionContext(wsActive, section, range);
+  }
+
+  async function replaceSection(noteId, sectionId, body, expectedHash){
+    const docu = await api("/api/notes/" + encodeURIComponent(noteId), {
+      method: "PATCH",
+      body: JSON.stringify({ expected_hash: expectedHash,
+        section: { id: sectionId, body, commit: true } }),
+    });
+    if (docu && docu.id === wsActiveId){
+      wsActive = docu;
+      syncCardMeta(docu);
+      renderNote();
+    }
+    return docu;
+  }
+
   /* P5b: re-apply persisted layout under the current isDesktop mins (breakpoint
      cross). No-op when the workspace is closed. */
   function applyLayout(){
@@ -2305,6 +2347,8 @@ export function createNotesFeature(deps){
     close,
     isOpen,
     activeTitle: () => (wsActive && wsActive.title) || "",
+    captureContext,
+    replaceSection,
     usages: () => wsUsages,
     usagesVersion: () => wsUsagesVersion,
     refreshUsages: loadUsages,

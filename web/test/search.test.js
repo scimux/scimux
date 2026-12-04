@@ -5616,8 +5616,10 @@ test("Backspace in an empty Genie field removes the chip and resets the session"
 });
 
 test("opening Find with a selected note context seeds plain search and keeps a removable context chip", async () => {
+  const calls = [];
   const h = createFeature({ extraDeps: {
     captureContext: () => ({ kind: "selection", text: "needle", note: "Draft plan", section: "Next", noteId: "note-a", sectionId: "sec-a", originalBody: "needle body", start: 0, end: 6 }),
+    api: async (path, opts = {}) => { calls.push([path, opts]); return { genies: [] }; },
   } });
   h.feature.bind();
   h.feature.open();
@@ -5625,7 +5627,74 @@ test("opening Find with a selected note context seeds plain search and keeps a r
   assert.equal(h.roots.searchinput.value, "needle");
   assert.match(h.roots.searchtokens.innerHTML, /Selection/);
   assert.match(h.roots.searchtokens.innerHTML, /Draft plan/);
-  assert.doesNotMatch(JSON.stringify(h.storage.dump()), /needle|note-a|sec-a/);
-  const calls = h.fetchCalls.filter((call) => String(call[0]).includes("/api/genies/") && String(call[0]).endsWith("/ask"));
-  assert.equal(calls.length, 0, "capturing context never asks a Genie before Enter");
+  assert.doesNotMatch(JSON.stringify([...h.storage._map.entries()]), /needle|note-a|sec-a/);
+  assert.equal(calls.filter(([path]) => String(path).endsWith("/ask")).length, 0, "capturing context never asks a Genie before Enter");
+  h.roots.searchinput.value = "own words";
+  h.roots.searchinput.dispatch("input", { inputType: "insertText" });
+  assert.equal(h.roots.searchinput.value, "own words", "typing replaces the seeded search query");
+  assert.match(h.roots.searchtokens.innerHTML, /Draft plan/, "context remains while the query changes");
+  const remove = { closest: selector => selector === "[data-context-remove]" ? remove : null };
+  h.roots.searchtokens.dispatch("click", { target: remove });
+  assert.doesNotMatch(h.roots.searchtokens.innerHTML, /Draft plan/, "the context chip can be removed");
+});
+
+test("a Genie ask carries bounded context only after Enter", async () => {
+  const calls = [];
+  const h = createFeature({ extraDeps: {
+    captureContext: () => ({ kind: "selection", text: "needle", note: "Draft plan", section: "Next", noteId: "note-a", sectionId: "sec-a", originalBody: "needle" }),
+    api: async (path, opts = {}) => {
+      calls.push([path, opts]);
+      if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+      if (path.endsWith("/answers?after=0&steps=1")) return { next: 0, answers: [], busy: false };
+      return {};
+    },
+  } });
+  h.feature.bind(); h.feature.open(); await settle();
+  await inputSearch(h, "Ada: count files"); await settle();
+  assert.equal(calls.filter(([path]) => path.endsWith("/ask")).length, 0);
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  await settle();
+  const ask = calls.find(([path]) => path.endsWith("/ask"));
+  assert.ok(ask);
+  assert.deepEqual(JSON.parse(ask[1].body), {
+    text: "count files", context: { kind: "selection", text: "needle", note: "Draft plan", section: "Next" },
+  });
+});
+
+test("Enter replaces only the selected note span through the hash guard and Undo restores it", async () => {
+  const calls = [], toasts = [], copies = [];
+  let asked = false;
+  const context = { kind: "selection", text: "def", note: "Draft plan", section: "Next",
+    noteId: "note-a", sectionId: "sec-a", originalBody: "abc def ghi", start: 4, end: 7 };
+  const h = createFeature({ extraDeps: {
+    captureContext: () => context,
+    copyText: text => copies.push(text),
+    replaceNoteContext: async (...args) => { calls.push(args); },
+    toast: (...args) => toasts.push(args),
+    api: async (path, opts = {}) => {
+      if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+      if (path.endsWith("/ask")) { asked = true; return {}; }
+      if (path.includes("/answers?")) return asked
+        ? { answers: [{ seq: 1, question: "rewrite", text: "X" }], next: 1, busy: false }
+        : { answers: [], next: 0, busy: false };
+      return {};
+    },
+  } });
+  h.feature.bind(); h.feature.open(); await settle();
+  await inputSearch(h, "Ada: rewrite");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  assert.match(h.roots.searchfeed.innerHTML, /class="genieanswer/, `answer should render; feed=${h.roots.searchfeed.innerHTML}; ask count=${calls.length}`);
+  h.roots.searchoverlay.dispatch("keydown", { key: "c", metaKey: true, preventDefault(){}, stopPropagation(){} });
+  assert.deepEqual(copies, ["X"], "⌘C copies the answer even with note context");
+  h.roots.searchoverlay.dispatch("keydown", { key: "ArrowDown", preventDefault(){}, stopPropagation(){} });
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  await new Promise(resolve => setTimeout(resolve, 100));
+  assert.equal(calls.length, 1, `calls=${JSON.stringify(calls)} toasts=${JSON.stringify(toasts)} copies=${JSON.stringify(copies)}`);
+  assert.equal(calls[0][0], "note-a");
+  assert.equal(calls[0][1], "sec-a");
+  assert.equal(calls[0][2], "abc X ghi");
+  assert.equal(calls[0][3].length, 64, "the replacement carries a SHA-256 compare hash");
+  assert.equal(toasts[1][0], "Replaced · ");
+  await toasts[1][1].onClick(); await new Promise(resolve => setTimeout(resolve, 100));
+  assert.equal(calls[1][2], "abc def ghi", "Undo restores the exact original body");
 });

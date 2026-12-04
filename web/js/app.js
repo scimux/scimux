@@ -1204,6 +1204,9 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, readText, doc
     requestAnimationFrame,
     fetch: fetchImpl,
     api,
+    captureContext: captureSearchContext,
+    replaceNoteContext: (noteId, sectionId, body, expectedHash) =>
+      notesFeature.replaceSection(noteId, sectionId, body, expectedHash),
     copyText,
     AbortController,
     createElement: tag => document.createElement(tag),
@@ -1220,7 +1223,7 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, readText, doc
     openPreview: (uid, seg, rec, at) => openPreview(uid, seg, rec, at, RETURN_SEARCH),
     forkFromTurn: (text, parent) => sheetsFeature.forkFromTurn(text, parent),
     uiMutate: op => uiMutate(op),
-    toast: msg => toast(msg),
+    toast: (msg, action) => toast(msg, action),
     prompt: msg => prompt(msg),
     isDesktop: () => isDesktop(),
     /* Find (G7): the visit's origin, the layout, the zone, the chat titles, and the
@@ -1313,6 +1316,27 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, readText, doc
   /* findDownload saves a present file under its real name, from the URL the transport gives its route (DP-4). */
   function findDownload(t){
     downloadAsset(document, findResolve, t.path, t.name || "");
+  }
+  function captureSearchContext(){
+    const active = document.activeElement;
+    const noteContext = notesFeature?.captureContext(active);
+    if (noteContext) return noteContext;
+    const selection = typeof window.getSelection === "function" ? window.getSelection() : null;
+    const selectedText = selection && !selection.isCollapsed ? String(selection.toString() || "") : "";
+    if (selectedText){
+      const anchor = selection.anchorNode?.nodeType === 1 ? selection.anchorNode : selection.anchorNode?.parentElement;
+      const turn = anchor?.closest?.(".turn");
+      if (turn){
+        const node = nodeById(sel);
+        return { kind: "message", text: selectedText, chat: node?.title || node?.agent || "Chat" };
+      }
+      if (active?.id === "prompt" || active?.closest?.("#prompt"))
+        return { kind: "draft", text: selectedText };
+    }
+    const message = chatFeature?.contextForGenie?.();
+    if (message) return message;
+    const draft = composerFeature?.promptText?.() || "";
+    return draft ? { kind: "draft", text: draft } : null;
   }
   function searchOpen(){ return searchFeature.isOpen(); }
   function openSearch(opts){ searchFeature.open(opts); }
@@ -1793,7 +1817,7 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, readText, doc
   /* transient one-liner, fixed above the composer; outside every polled render
      region so a rebuild cannot wipe it mid-display */
   let toastTimer = null;
-  function toast(msg){
+  function toast(msg, action){
     let el = $("#toast");
     if (!el){
       el = document.createElement("div");
@@ -1801,6 +1825,14 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, readText, doc
       document.body.appendChild(el);
     }
     el.textContent = msg;
+    if (action && typeof action.onClick === "function"){
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = action.label || "Undo";
+      button.setAttribute("aria-label", action.label || "Undo");
+      button.addEventListener("click", () => { action.onClick(); el.remove(); });
+      el.appendChild(button);
+    }
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => el.remove(), 3000);
   }
