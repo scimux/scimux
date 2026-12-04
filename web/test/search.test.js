@@ -5717,3 +5717,34 @@ test("⌘C copies an answer while note context is attached", async () => {
   h.roots.searchoverlay.dispatch("keydown", { key: "c", metaKey: true, preventDefault(){}, stopPropagation(){} });
   assert.deepEqual(copies, ["Answer"]);
 });
+
+test("note replacement conflicts and failures report the correct short outcome", async () => {
+  for (const failure of [{ status: 409 }, { status: 500 }]) {
+    const toasts = [];
+    let asked = false;
+    const h = createFeature({ extraDeps: {
+      captureContext: () => ({ kind: "selection", text: "old", note: "Plan", section: "Next",
+        noteId: "note-a", sectionId: "sec-a", originalBody: "old", start: 0, end: 3 }),
+      replaceNoteContext: async () => { throw failure; },
+      toast: (...args) => toasts.push(args),
+      api: async path => {
+        if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+        if (path.endsWith("/ask")) { asked = true; return {}; }
+        if (path.includes("/answers?")) return asked ? { answers: [{ seq: 1, text: "new" }], next: 1, busy: false } : { answers: [], next: 0, busy: false };
+        return {};
+      },
+    } });
+    h.feature.bind(); h.feature.open(); await settle();
+    await inputSearch(h, "Ada: rewrite");
+    h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+    h.roots.searchoverlay.dispatch("keydown", { key: "ArrowDown", preventDefault(){}, stopPropagation(){} });
+    h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+    for (let i = 0; i < 200 && !toasts.length && !h.roots.searchfeed.innerHTML.includes("The note changed"); i++)
+      await new Promise(resolve => setTimeout(resolve, 10));
+    if (failure.status === 409) {
+      assert.match(h.roots.searchfeed.innerHTML, /The note changed — copy instead/);
+      assert.equal(toasts.length, 0);
+    } else assert.deepEqual(toasts, [["Could not replace the note."]]);
+    h.feature.destroy();
+  }
+});

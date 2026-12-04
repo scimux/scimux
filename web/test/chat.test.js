@@ -5482,6 +5482,22 @@ test("Genie context accessor returns the tapped message and chat title", async (
   ctx.feature.destroy();
 });
 
+test("Genie context accessor is empty before a message is selected", () => {
+  const ctx = makeFeature();
+  assert.equal(ctx.feature.contextForGenie(), null);
+  ctx.feature.destroy();
+});
+
+test("Genie context accessor falls back to Chat when the selected node is untitled", async () => {
+  const ctx = makeFeature({
+    nodes: [{ id: "n1", title: "", agent: "", model: "test", live: "quiet", lane_id: "L1" }],
+    chatPayload: { turns: [{ role: "user", text: "synthetic" }], live: "quiet" },
+  });
+  ctx.feature.bind(); await ctx.feature.render(); tapBubbleTurn(ctx, "i:0");
+  assert.equal(ctx.feature.contextForGenie().chat, "Chat");
+  ctx.feature.destroy();
+});
+
 /* A document whose selection reports what a click-drag would have left behind. */
 function selectingDocument(text){
   return {

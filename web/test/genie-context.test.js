@@ -28,6 +28,7 @@ test("selection seeds plain search and survives replacing the query in a visit",
 });
 
 test("context helper fallbacks and ask metadata are bounded and serializable", () => {
+  assert.equal(captureGenieContext().text, "");
   const fallback = captureGenieContext({ kind: "unknown", text: "abc", limit: 0.5 });
   assert.equal(fallback.kind, "draft");
   assert.equal(fallback.text, "abc");
@@ -46,10 +47,13 @@ test("context helper fallbacks and ask metadata are bounded and serializable", (
   assert.deepEqual(genieAskContext(selection), {
     kind: "selection", text: "xy", note: "Plan", section: "Next", chat: "unused",
   });
+  assert.equal(captureGenieContext({ kind: "selection", text: "x" }).label, "📝 Selection · Note › Section");
   const message = captureGenieContext({ kind: "message", text: "hello", chat: "Ada", limit: 2 });
   assert.equal(message.label, "Message · Ada (first 2 characters)");
   assert.deepEqual(genieAskContext(message), { kind: "message", text: "he", chat: "Ada" });
   const section = captureGenieContext({ kind: "section", text: "body", limit: 0 });
   assert.equal(section.label, "Section · Note › Section (first 0 characters)");
   assert.deepEqual(genieAskContext(section), { kind: "section", text: "" });
+  assert.equal(captureGenieContext({ kind: "message", text: "x" }).label, "Message · Chat");
+  assert.equal(plainSearchSeed(undefined), "");
 });
