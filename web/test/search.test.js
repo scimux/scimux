@@ -5314,7 +5314,7 @@ test("a follow-up refuses to dispatch when its current Genie owner is missing", 
   const h = createFeature({ extraDeps: { api: async (path) => {
     if (path === "/api/genies") {
       listCalls++;
-      return { genies: listCalls >= 4 ? [] : [{ name: "Ada", default: true, node_id: "node-A" }] };
+      return { genies: listCalls >= 4 ? "malformed" : [{ name: "Ada", default: true, node_id: "node-A" }] };
     }
     if (path.endsWith("/ask")) { asks++; return {}; }
     if (path.includes("/answers?")) return { answers: [], busy: false, next: asks };
@@ -5328,6 +5328,32 @@ test("a follow-up refuses to dispatch when its current Genie owner is missing", 
   h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
   assert.equal(asks, 1, "no follow-up is sent to a stale Genie binding");
   assert.match(h.roots.searchfeed.innerHTML, /Ada.*unavailable|unavailable.*Ada/i);
+});
+
+test("an unavailable owner cursor keeps the question retryable without dispatching it", async () => {
+  let listCalls = 0;
+  let cursorCalls = 0;
+  let asks = 0;
+  const h = createFeature({ extraDeps: { api: async (path) => {
+    if (path === "/api/genies") {
+      listCalls++;
+      return { genies: [{ name: "Ada", default: true, node_id: listCalls >= 3 ? "node-B" : "node-A" }] };
+    }
+    if (path.endsWith("/ask")) { asks++; return {}; }
+    if (path.includes("/answers?")) {
+      cursorCalls++;
+      if (cursorCalls === 3) throw new Error("synthetic cursor outage");
+      return { answers: [], busy: false, next: 0 };
+    }
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle();
+  await inputSearch(h, "Ada: explicit question");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  assert.equal(asks, 0, `cursor failure cannot dispatch the question (lists=${listCalls}, cursors=${cursorCalls})`);
+  assert.match(h.roots.searchfeed.innerHTML, /Answers are temporarily unavailable/);
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  assert.equal(asks, 1, "a later explicit Enter retries the cursor and sends once");
 });
 
 test("Escape stops an active Genie before closing the bar, then resets it", async () => {
