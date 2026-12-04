@@ -144,12 +144,16 @@ func (a *app) genieEvict(id string) error {
 	if err != nil || !stopped {
 		return err
 	}
+	// A dispatched question is over once its owner has been confirmed stopped,
+	// even when persisting the empty binding fails. A pre-dispatch latch still
+	// belongs to sendGenieAsk while it waits for readiness; leave it held until
+	// that caller returns through its own error path.
+	if a.genieTurnStartCursor(id) >= 0 {
+		a.genieEndTurn(id)
+	}
 	if err := a.setGenieNodeID(id, ""); err != nil {
 		return err
 	}
-	// Successful eviction closes the owned process. Release any local turn too,
-	// including a turn canceled before the question was dispatched.
-	a.genieEndTurn(id)
 	return nil
 }
 

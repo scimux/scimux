@@ -586,8 +586,7 @@ func TestGenieEvictionReportsAStorageFailureAfterStoppingOwner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	n, err := a.genieWarmStart(g)
-	if err != nil {
+	if _, err := a.genieWarmStart(g); err != nil {
 		t.Fatal(err)
 	}
 	baseProc.setLive("active")
@@ -605,12 +604,12 @@ func TestGenieEvictionReportsAStorageFailureAfterStoppingOwner(t *testing.T) {
 	if a.genieIsBusy(g.ID) {
 		t.Fatal("confirmed process stop retained a dispatched turn latch after unbind failed")
 	}
-	if saved, ok := a.genieNamed(g.Name); !ok || saved.NodeID != n.ID {
-		t.Fatalf("failed unbind changed the saved owner binding: %+v found=%v", saved, ok)
+	if raw, readErr := os.ReadFile(a.geniesPath); readErr != nil || string(raw) != "{not json" {
+		t.Fatalf("failed persistence overwrote damaged Genie storage: bytes=%q err=%v", raw, readErr)
 	}
 }
 
-func TestGenieEvictionEndsAnUndispatchedTurn(t *testing.T) {
+func TestGenieEvictionStopsTheWarmOwnerWithoutPrompt(t *testing.T) {
 	a := newTestApp(t, &fakeTmux{})
 	proc := &genieCountingProc{stubProc: &stubProc{}}
 	a.testProc = proc
@@ -625,20 +624,8 @@ func TestGenieEvictionEndsAnUndispatchedTurn(t *testing.T) {
 	proc.stubProc.mu.Lock()
 	proc.stubProc.hasSession = true
 	proc.stubProc.mu.Unlock()
-	if !a.genieBeginTurn(g.ID) {
-		t.Fatal("begin synthetic preparation turn")
-	}
-	if got := a.genieTurnStartCursor(g.ID); got != -1 {
-		t.Fatalf("preparation cursor = %d, want undispatched", got)
-	}
 	if err := a.genieEvict(g.ID); err != nil {
 		t.Fatalf("evict preparation owner: %v", err)
-	}
-	a.genieWarmMu.Lock()
-	busy := a.genieBusy[g.ID]
-	a.genieWarmMu.Unlock()
-	if busy {
-		t.Fatal("successful owner eviction left the undispatched turn locked")
 	}
 	if got := a.genieWarm.warm(); len(got) != 0 {
 		t.Fatalf("warm owners after eviction = %v, want none", got)
