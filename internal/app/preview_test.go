@@ -335,6 +335,37 @@ func TestPreviewResolvesAssetsOnALiveChat(t *testing.T) {
 	}
 }
 
+func TestPreviewProjectsAssetOnNeighboringAssistantTurn(t *testing.T) {
+	f := &fakeTmux{}
+	a := newTestApp(t, f)
+	liveNode(a, &Node{ID: "asset-neighbor", Title: "Asset neighbor", Agent: "codex", CreatedAt: "2026-07-14T00:00:00Z"})
+	png := base64.StdEncoding.EncodeToString([]byte("\x89PNG\r\n\x1a\n"))
+	appendLog(t, a, "asset-neighbor.jsonl",
+		sessionlog.NewMeta("asset-neighbor", "codex", "", "", a.home),
+		sessionlog.Event{T: "user", Text: "synthetic asset question", Time: "2026-07-14T01:00:00Z"},
+		sessionlog.Event{T: "assistant", Text: "![synthetic answer](answer.png)", Time: "2026-07-14T01:00:01Z"},
+		sessionlog.NewAsset(sessionlog.AssetEvent{
+			ID: "a_answer", Name: "answer.png", Mime: "image/png", Storage: "inline", Bytes: png,
+			SourceKind: "agent_path", SourcePath: "answer.png",
+		}),
+	)
+	uid := readLogMeta(a.sessionLogPath("asset-neighbor")).UID
+
+	code, pr := doPreviewSegRec(t, a, uid, 0, 1, "2026-07-14T01:00:00Z")
+	if code != 200 || len(pr.Turns) != 2 || pr.Anchor != 0 {
+		t.Fatalf("preview code=%d anchor=%d turns=%+v", code, pr.Anchor, pr.Turns)
+	}
+	if pr.Turns[0].Record != 1 || pr.Turns[1].Record != 2 || pr.Turns[1].Segment != 0 {
+		t.Fatalf("turn addresses = (%d,%d), (%d,%d); want (0,1), (0,2)", pr.Turns[0].Segment, pr.Turns[0].Record, pr.Turns[1].Segment, pr.Turns[1].Record)
+	}
+	if strings.Contains(pr.Turns[1].Text, "answer.png") || !strings.Contains(pr.Turns[1].Text, "scimux-asset:a_answer") {
+		t.Errorf("neighboring assistant text = %q, want projected asset reference", pr.Turns[1].Text)
+	}
+	if pr.Assets["a_answer"] == nil {
+		t.Errorf("assets = %+v, want neighboring answer asset", pr.Assets)
+	}
+}
+
 // Fork is retired from this surface. The payload must not even describe it:
 // a dir and an effort exist only to seed a fork sheet, and shipping them would
 // invite the control back.
