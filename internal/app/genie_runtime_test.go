@@ -272,6 +272,67 @@ func TestGenieWarmStartLaunchesAndSendsNoPrompt(t *testing.T) {
 	}
 }
 
+func TestGenieNodeMatchesConditionOperandsIndependently(t *testing.T) {
+	matched := &Node{Agent: "codex", Model: "small", Effort: "low", Dir: "/scratch/ada"}
+	g := genie{Harness: "codex", Model: "small", Effort: "low", ScratchDir: "/scratch/ada"}
+	copyNode := func() *Node { n := *matched; return &n }
+	cases := []struct {
+		name string
+		node *Node
+		want bool
+	}{
+		{name: "all operands true", node: copyNode(), want: true},
+		{name: "node nil operand false", node: nil, want: false},
+		{name: "agent operand false only", node: func() *Node { n := copyNode(); n.Agent = "pi"; return n }()},
+		{name: "model operand false only", node: func() *Node { n := copyNode(); n.Model = "large"; return n }()},
+		{name: "effort operand false only", node: func() *Node { n := copyNode(); n.Effort = "high"; return n }()},
+		{name: "directory operand false only", node: func() *Node { n := copyNode(); n.Dir = "/scratch/other"; return n }()},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := genieNodeMatches(tc.node, g); got != tc.want {
+				t.Fatalf("genieNodeMatches(%+v, %+v) = %t, want %t", tc.node, g, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestGenieAskAfterEffortOnlyEditUsesSavedEffort(t *testing.T) {
+	h, a := genieHandler(t)
+	proc := &genieCountingProc{stubProc: &stubProc{}}
+	a.testProc = proc
+	g, err := a.createGenie(genieInput{Name: "Ada", Harness: "codex", Model: "small", Effort: "low"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, err := a.genieWarmStart(g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated, err := a.updateGenie(g.ID, genieInput{Name: "Ada", Harness: "codex", Model: "small", Effort: "high"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.Harness != g.Harness || updated.Model != g.Model || updated.Effort != "high" {
+		t.Fatalf("effort-only saved configuration = %+v, want only Effort changed", updated)
+	}
+	rec := routeRequest(h, http.MethodPost, "/api/genies/ada/ask", `{"text":"question after effort edit"}`, true)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("ask after effort-only edit = %d %s, want 200", rec.Code, rec.Body)
+	}
+	saved, err := a.listGenies()
+	if err != nil || len(saved) != 1 || saved[0].NodeID == old.ID || !containsString(saved[0].Nodes, old.ID) {
+		t.Fatalf("saved effort-only owner/history = %+v, err=%v; want new node and prior node retained", saved, err)
+	}
+	next := a.genieNode(saved[0])
+	if next == nil || next.Agent != g.Harness || next.Model != g.Model || next.Effort != "high" || next.Dir != g.ScratchDir {
+		t.Fatalf("next node after effort-only edit = %+v; want saved harness/model/high effort/stable scratch", next)
+	}
+	if launches, prompts := proc.counts(); launches != 2 || !reflect.DeepEqual(prompts, []string{"question after effort edit"}) {
+		t.Fatalf("launches/prompts = %d/%q, want two launches and only the explicit ask", launches, prompts)
+	}
+}
+
 func TestGenieSessionExitedUsesTheAvailableOwner(t *testing.T) {
 	a := newTestApp(t, &fakeTmux{})
 	if !a.genieSessionExited(nil) {

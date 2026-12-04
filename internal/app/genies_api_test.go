@@ -2,6 +2,7 @@ package app
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -171,6 +172,28 @@ func TestGenieStoreBusyErrorUsesConflictStatus(t *testing.T) {
 	}
 	if !strings.Contains(rec.Body.String(), "Genie is answering") {
 		t.Fatalf("busy Genie store response = %q, want refusal message", rec.Body.String())
+	}
+}
+
+func TestGenieStoreErrorSwitchCases(t *testing.T) {
+	cases := []struct {
+		name   string
+		err    error
+		status int
+	}{
+		{name: "refusal", err: genieRefusal{Reason: "reserved", Field: "name"}, status: http.StatusBadRequest},
+		{name: "not found", err: errGenieNotFound, status: http.StatusNotFound},
+		{name: "busy", err: errGenieBusy, status: http.StatusConflict},
+		{name: "other store error", err: errors.New("synthetic store failure"), status: http.StatusInternalServerError},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			genieStoreError(rec, tc.err)
+			if rec.Code != tc.status {
+				t.Fatalf("genieStoreError(%v) status = %d, want %d", tc.err, rec.Code, tc.status)
+			}
+		})
 	}
 }
 
