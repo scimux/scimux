@@ -73,6 +73,7 @@ export function createGenieSettingsFeature(deps = {}){
   let bound = false;
   let listSeq = 0;
   let catalogSeq = 0;
+  let formGeneration = 0;
   let saving = false;
   let editID = "";
   let confirmDeleteID = "";
@@ -233,6 +234,7 @@ export function createGenieSettingsFeature(deps = {}){
     }
   }
   function openForm(g = null){
+    formGeneration++;
     editID = g?.id || "";
     const title = root("title");
     if (title) title.textContent = editID ? "Edit Genie" : "Add Genie";
@@ -258,6 +260,7 @@ export function createGenieSettingsFeature(deps = {}){
   async function save(){
     if (saving || !api) return;
     if (validateName()) return;
+    const generation = formGeneration;
     const name = root("name")?.value || "";
     const harness = root("agent")?.value || "";
     const body = {
@@ -281,12 +284,14 @@ export function createGenieSettingsFeature(deps = {}){
         renderList();
         warmError = `Saved ${saved.name}, but it could not be warmed: ${err?.message || "try again"}`;
       }
+      await refreshList();
+      if (generation !== formGeneration) return;
       editID = "";
       closeSheets("genie-settings");
-      await refreshList();
       if (warmError) setListStatus(warmError, "error");
       openSheet("#menu");
     } catch (err) {
+      if (generation !== formGeneration) return;
       const refusal = parseRefusal(err);
       if (refusal?.field === "name"){
         const reason = refusal.reason;
@@ -298,7 +303,9 @@ export function createGenieSettingsFeature(deps = {}){
         }
       }
       setStatus(err?.message || "Could not save Genie.", "error");
-    } finally { setBusy(false); }
+    } finally {
+      if (generation === formGeneration) setBusy(false);
+    }
   }
   function beginDelete(anchor, id){
     const g = genies.find(item => item && item.id === id);
@@ -385,7 +392,12 @@ export function createGenieSettingsFeature(deps = {}){
     on(root("agent"), "change", () => { fillModels(""); fillEfforts(""); });
     on(root("model"), "change", () => fillEfforts(""));
     on(root("save"), "click", () => { void save(); });
-    on(root("cancel"), "click", () => closeSheets("genie-settings"));
+    on(root("cancel"), "click", () => {
+      formGeneration++;
+      editID = "";
+      setBusy(false);
+      closeSheets("genie-settings");
+    });
     on(root("list_retry"), "click", () => { void refreshList(); });
     on(root("catalog_retry"), "click", () => { void refreshCatalog(); });
     void refreshList();
@@ -394,9 +406,16 @@ export function createGenieSettingsFeature(deps = {}){
   function destroy(){
     if (!bound) return;
     bound = false;
+    formGeneration++;
     ++listSeq; ++catalogSeq;
     popover.close();
     for (const cleanup of cleanups.splice(0)) cleanup();
   }
-  return { bind, destroy, refreshList, refreshCatalog, openAdd, openEdit, save };
+  function sheetsClosed(owner){
+    if (owner === "genie-settings") return;
+    formGeneration++;
+    editID = "";
+    saving = false;
+  }
+  return { bind, destroy, refreshList, refreshCatalog, openAdd, openEdit, save, sheetsClosed };
 }

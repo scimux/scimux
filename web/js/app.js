@@ -1390,6 +1390,7 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, readText, doc
     renderMap: () => renderMap(),
     alert: msg => alert(msg),
     onCloseSheets: owner => {
+      genieSettingsFeature?.sheetsClosed(owner);
       clearVibeInspectChoice($("#m_vibe_inspect"));
       clearCopilotInspectChoice($("#m_copilot_inspect"));
       bubbleController.sheetClosed(owner);
