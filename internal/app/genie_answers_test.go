@@ -102,6 +102,36 @@ func TestGenieAnswersRouteReadsTheTurnAndReleasesTheLock(t *testing.T) {
 	}
 }
 
+func TestGenieAnswersDoesNotReleaseANewTurnFromThePreviousAnswer(t *testing.T) {
+	a := newTestApp(t, &fakeTmux{})
+	a.testProc = &genieCountingProc{stubProc: &stubProc{}}
+	h := newTestHandler(t, a)
+	g, err := a.createGenie(genieInput{Name: "Ada", Harness: "codex"})
+	if err != nil {
+		t.Fatalf("create Genie: %v", err)
+	}
+	n, err := a.genieWarmStart(g)
+	if err != nil {
+		t.Fatalf("warm: %v", err)
+	}
+	appendTestLog(t, a.sessionLogPath(n.ID),
+		sessionlog.Event{T: "user", Text: "first question"},
+		sessionlog.Event{T: "assistant", Text: "first answer"})
+	if !a.genieBeginTurn(g.ID) {
+		t.Fatal("could not acquire the fresh turn lock")
+	}
+	rec := routeRequest(h, http.MethodGet, "/api/genies/ada/answers?after=0", "", false)
+	var body struct {
+		Busy bool `json:"busy"`
+	}
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &body) != nil {
+		t.Fatalf("answers = %d %s", rec.Code, rec.Body)
+	}
+	if !body.Busy {
+		t.Fatalf("previous completed answer released the new turn lock: %s", rec.Body)
+	}
+}
+
 func appendTestLog(t *testing.T, path string, events ...sessionlog.Event) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
