@@ -6231,6 +6231,31 @@ test("chip removal and Escape share one in-flight Genie lifecycle action", async
   }
 });
 
+test("Escape does not start a second stop while chip removal owns an active turn", async () => {
+  let releaseAsk;
+  const pendingAsk = new Promise(resolve => { releaseAsk = resolve; });
+  const calls = [];
+  let asked = false;
+  const h = createFeature({ extraDeps: { api: async path => {
+    calls.push(path);
+    if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+    if (path.endsWith("/ask")) { asked = true; return pendingAsk; }
+    if (path.includes("/answers?")) return { answers: [], busy: asked, next: 0 };
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle();
+  await inputSearch(h, "Ada: count files");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  const remove = { closest(sel){ return sel === "[data-genie-remove]" ? this : null; } };
+  h.roots.searchtokens.dispatch("click", { target: remove });
+  h.roots.searchoverlay.dispatch("keydown", { key: "Escape", preventDefault(){}, stopPropagation(){} });
+  releaseAsk({}); await settle();
+  assert.equal(calls.filter(path => path.endsWith("/stop")).length, 1);
+  assert.equal(calls.filter(path => path.endsWith("/reset")).length, 1);
+  assert.equal(h.roots.searchpanel.dataset.mode, "");
+  assert.equal(h.roots.searchoverlay.hidden, false, "chip removal leaves Find open");
+});
+
 test("opening Find with a selected note context seeds plain search and keeps a removable context chip", async () => {
   const calls = [];
   const h = createFeature({ extraDeps: {
