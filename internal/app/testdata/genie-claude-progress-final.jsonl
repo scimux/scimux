@@ -1,0 +1,5 @@
+{"type":"user","timestamp":"2026-12-04T10:00:00Z","uuid":"genie-user-synthetic","message":{"role":"user","content":"synthetic question"}}
+{"type":"assistant","timestamp":"2026-12-04T10:00:01Z","uuid":"genie-progress-synthetic","message":{"role":"assistant","stop_reason":"tool_use","content":[{"type":"text","text":"Synthetic progress commentary."},{"type":"tool_use","id":"genie-tool-synthetic","name":"Read","input":{"file":"sample.txt"}}]}}
+{"type":"user","timestamp":"2026-12-04T10:00:02Z","uuid":"genie-result-synthetic","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"genie-tool-synthetic","content":"Synthetic tool result."}]}}
+{"type":"assistant","timestamp":"2026-12-04T10:00:03Z","uuid":"genie-final-a-synthetic","message":{"role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"Completed answer A."}]}}
+{"type":"assistant","timestamp":"2026-12-04T10:00:04Z","uuid":"genie-final-b-synthetic","message":{"role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"Completed answer B."}]}}

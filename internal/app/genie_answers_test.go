@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/scimux/scimux/internal/sessionlog"
+	"github.com/scimux/scimux/internal/transcript"
 )
 
 func TestGenieAnswerRowsKeepTheFinalAnswersAfterTheLastQuestion(t *testing.T) {
@@ -119,6 +120,75 @@ func TestGenieAnswersRouteReadsTheTurnAndReleasesTheLock(t *testing.T) {
 	}
 	if rec := routeRequest(h, http.MethodPost, "/api/genies/ada/ask", `{"text":"again"}`, true); rec.Code/100 != 2 {
 		t.Fatalf("ask after the turn released the lock = %d %s, want accepted", rec.Code, rec.Body)
+	}
+}
+
+func TestGenieClaudeShowsOnlyTranscriptCompletedAnswersAndKeepsSnapshotNeutral(t *testing.T) {
+	a := newTestApp(t, &fakeTmux{})
+	a.testProc = &genieCountingProc{stubProc: &stubProc{}}
+	g, err := a.createGenie(genieInput{Name: "Ada", Harness: "claude"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := a.genieWarmStart(g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture, err := os.ReadFile("testdata/genie-claude-progress-final.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(fixture)), "\n")
+	transcriptPath := filepath.Join(t.TempDir(), "synthetic-session.jsonl")
+	n.Transcript = transcriptPath
+	if err := os.WriteFile(transcriptPath, []byte(strings.Join(lines[:3], "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tailer := &transcript.Tailer{Path: transcriptPath}
+	turns := tailer.Poll()
+	tools := tailer.ToolStamps()
+	appendProviderProjection := func(newTurns []transcript.Turn, newTools []transcript.ToolStamp) {
+		t.Helper()
+		var projected []sessionlog.Event
+		for _, turn := range newTurns {
+			projected = append(projected, sessionlog.Event{T: turn.Role, Text: turn.Text, Time: turn.Time, Prov: turn.Prov})
+		}
+		for _, tool := range newTools {
+			projected = append(projected, sessionlog.Event{T: "tool", Time: tool.Time, Tool: &sessionlog.ToolEvent{
+				ID: tool.ID, Title: tool.Title, Status: tool.Status,
+			}})
+		}
+		appendTestLog(t, a.sessionLogPath(n.ID), projected...)
+	}
+	appendProviderProjection(turns, tools)
+	a.mu.Lock()
+	a.tailers[n.ID] = tailer
+	a.mu.Unlock()
+	h := newTestHandler(t, a)
+	read := func() ([]genieAnswer, string) {
+		t.Helper()
+		rec := routeRequest(h, http.MethodGet, "/api/genies/ada/answers?after=0", "", false)
+		var body struct { Answers []genieAnswer `json:"answers"` }
+		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &body) != nil {
+			t.Fatalf("answers = %d %s", rec.Code, rec.Body)
+		}
+		return body.Answers, rec.Body.String()
+	}
+	if got, payload := read(); len(got) != 0 {
+		t.Fatalf("active provider progress escaped as final: %+v (%s)", got, payload)
+	}
+	if err := os.WriteFile(transcriptPath, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	allTurns := tailer.Poll()
+	appendProviderProjection(allTurns[len(turns):], tailer.ToolStamps()[len(tools):])
+	appendTestLog(t, a.sessionLogPath(n.ID), sessionlog.Event{T: "tool", Tool: &sessionlog.ToolEvent{
+		ID: "snapshot", Title: "Genie note replacement snapshot", Kind: "application_snapshot", Status: "completed",
+	}})
+	got, payload := read()
+	want := []genieAnswer{{Seq: 4, Text: "Completed answer A."}, {Seq: 5, Text: "Completed answer B."}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("completed provider rows = %+v, want %+v; payload %s; events %+v", got, want, payload, sessionlog.ReadEvents(a.sessionLogPath(n.ID)))
 	}
 }
 
