@@ -586,7 +586,8 @@ func TestGenieEvictionReportsAStorageFailureAfterStoppingOwner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.genieWarmStart(g); err != nil {
+	n, err := a.genieWarmStart(g)
+	if err != nil {
 		t.Fatal(err)
 	}
 	baseProc.setLive("active")
@@ -594,8 +595,18 @@ func TestGenieEvictionReportsAStorageFailureAfterStoppingOwner(t *testing.T) {
 	baseProc.stubProc.hasSession = true
 	baseProc.stubProc.mu.Unlock()
 	a.testProc = &genieCorruptOnKillProc{genieCountingProc: baseProc, path: a.geniesPath}
+	if !a.genieBeginTurn(g.ID) {
+		t.Fatal("begin dispatched synthetic question")
+	}
+	a.genieSetTurnStart(g.ID, 0)
 	if err := a.genieEvict(g.ID); err == nil {
 		t.Fatal("eviction with failed unbind persistence reported success")
+	}
+	if a.genieIsBusy(g.ID) {
+		t.Fatal("confirmed process stop retained a dispatched turn latch after unbind failed")
+	}
+	if saved, ok := a.genieNamed(g.Name); !ok || saved.NodeID != n.ID {
+		t.Fatalf("failed unbind changed the saved owner binding: %+v found=%v", saved, ok)
 	}
 }
 
