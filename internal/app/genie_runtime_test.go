@@ -109,6 +109,26 @@ type genieConcurrentWarmProc struct {
 	sends   chan [2]string
 }
 
+type genieDeleteDuringLaunchProc struct {
+	*genieCountingProc
+	a         *app
+	genieID   string
+	deleteErr error
+}
+
+func (p *genieDeleteDuringLaunchProc) Launch(nodeID, agent, dir, model, effort string) (string, error) {
+	sid, err := p.genieCountingProc.Launch(nodeID, agent, dir, model, effort)
+	if err != nil {
+		return sid, err
+	}
+	p.deleteErr = p.a.deleteGenie(p.genieID)
+	// The Claude warm launch has completed, but its durable Genie owner
+	// disappeared before the node could be bound. No process manager owns this
+	// tmux node now, so cleanup must safely skip the kill attempt.
+	p.a.testProc = nil
+	return sid, nil
+}
+
 func (p *genieConcurrentWarmProc) Launch(nodeID, agent, dir, model, effort string) (string, error) {
 	p.started <- nodeID
 	<-p.release
@@ -192,6 +212,26 @@ func TestGenieWarmAfterConcurrentDeletionDoesNotLaunchAnUnownedNode(t *testing.T
 	}
 	if launches, prompts := proc.counts(); launches != 0 || len(prompts) != 0 {
 		t.Fatalf("deleted Genie launched/sent = %d/%q, want neither", launches, prompts)
+	}
+}
+
+func TestGenieWarmBindFailureWithoutProcessOwnerSkipsKill(t *testing.T) {
+	a := newTestApp(t, &fakeTmux{})
+	proc := &genieDeleteDuringLaunchProc{genieCountingProc: &genieCountingProc{stubProc: &stubProc{}}, a: a}
+	a.testProc = proc
+	g, err := a.createGenie(genieInput{Name: "Ada", Harness: "claude"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	proc.genieID = g.ID
+	if _, err := a.genieWarmStart(g); !errors.Is(err, errGenieNotFound) {
+		t.Fatalf("warm after owner deletion = %v, want not found", err)
+	}
+	if proc.deleteErr != nil {
+		t.Fatalf("synthetic owner deletion failed: %v", proc.deleteErr)
+	}
+	if got := proc.killedIDs(); len(got) != 0 {
+		t.Fatalf("ownerless warm node kill calls = %v, want none", got)
 	}
 }
 
