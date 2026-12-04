@@ -1076,7 +1076,7 @@ export function createSearchFeature(deps){
       for (const answer of Array.isArray(data?.answers) ? data.answers : []) {
         if (mode.accepted && !existing.has(answer.seq)) mode.answers.push({
           ...answer,
-          question: answer.question || mode.pendingQuestion || "",
+          question: answer.question || mode.pendingQuestion,
         });
       }
       mode.next = Number.isInteger(data?.next) ? data.next : mode.next;

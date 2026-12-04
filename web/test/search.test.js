@@ -5718,6 +5718,7 @@ test("Enter replaces only the selected note span through the hash guard and Undo
   for (let i = 0; i < 200 && calls.length < 4; i++) await new Promise(resolve => setTimeout(resolve, 10));
   const keydown = h.document._listeners.keydown.find(item => item.fn)?.fn;
   assert.equal(typeof keydown, "function");
+  keydown({ key: "z", metaKey: false, ctrlKey: false, altKey: false, preventDefault(){}, stopPropagation(){} });
   keydown({ key: "z", metaKey: true, ctrlKey: false, altKey: false, preventDefault(){}, stopPropagation(){} });
   for (let i = 0; i < 200 && calls.length < 5; i++) await new Promise(resolve => setTimeout(resolve, 10));
   assert.equal(calls[4][2], "abc def ghi", "⌘Z uses the same guarded restore");
@@ -5779,18 +5780,18 @@ test("note replacement conflicts and failures report the correct short outcome",
 });
 
 test("section replacement and Undo failures use the whole-section hash path", async () => {
-  for (const failure of [{ status: 409 }, { status: 500 }]) {
+  for (const failure of [{ status: 409 }, { status: 500 }]) for (const answerText of ["new", ""]) {
     let asked = false, replaces = 0;
     const calls = [], toasts = [];
     const h = createFeature({ extraDeps: {
-      captureContext: () => ({ kind: "section", text: "whole", note: "Plan", section: "Next",
-        noteId: "note-a", sectionId: "sec-a", originalBody: "whole" }),
+      captureContext: () => ({ kind: "section", text: "", note: "Plan", section: "Next",
+        noteId: "note-a", sectionId: "sec-a", originalBody: "" }),
       replaceNoteContext: async (...args) => { calls.push(args); if (replaces++ > 0) throw failure; },
       toast: (...args) => toasts.push(args),
       api: async path => {
         if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
         if (path.endsWith("/ask")) { asked = true; return {}; }
-        if (path.includes("/answers?")) return asked ? { answers: [{ seq: 1, text: "new" }], next: 1, busy: false } : { answers: [], next: 0, busy: false };
+        if (path.includes("/answers?")) return asked ? { answers: [{ seq: 1, text: answerText }], next: 1, busy: false } : { answers: [], next: 0, busy: false };
         return {};
       },
     } });
@@ -5799,12 +5800,13 @@ test("section replacement and Undo failures use the whole-section hash path", as
     h.roots.searchoverlay.dispatch("keydown", { key: "ArrowDown", preventDefault(){}, stopPropagation(){} });
     h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
     for (let i = 0; i < 200 && calls.length === 0; i++) await new Promise(resolve => setTimeout(resolve, 10));
-    assert.equal(calls[0][2], "new", "section context replaces the complete prior body");
+    assert.equal(calls[0][2], answerText, "section context replaces the complete prior body");
     assert.equal(calls[0][3].length, 64);
     await toasts[0][1].onClick();
     for (let i = 0; i < 200 && toasts.length < 2; i++) await new Promise(resolve => setTimeout(resolve, 10));
     if (failure.status === 409) assert.equal(toasts[1][0], "The note changed — copy instead");
     else assert.equal(toasts[1][0], "Could not undo the replacement.");
+    await toasts[0][1].onClick(); /* already consumed: guarded no-op */
     h.feature.destroy();
   }
 });
