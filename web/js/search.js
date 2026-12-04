@@ -1215,7 +1215,7 @@ export function createSearchFeature(deps){
     try {
       const expectedHash = await digestText(originalBody);
       if (genieState !== mode || !mode) return;
-      const snapshotNodeID = mode.genie?.node_id;
+      const snapshotNodeID = mode.genie.node_id;
       if (!snapshotNodeID) { if (typeof d.toast === "function") d.toast("Could not replace the note."); return; }
       await d.replaceNoteContext(context.noteId, context.sectionId, nextBody, expectedHash, snapshotNodeID);
       contextUndo = { ...context, originalBody: nextBody, undoBody: originalBody, kind: "section" };
@@ -1746,7 +1746,7 @@ export function createSearchFeature(deps){
     if (!el) return;
     const cutNotice = contextState?.clipped ? `<span class="geniecontextcut">Cut · 8,000</span>` : "";
     const contextChip = contextState
-      ? `<button type="button" class="geniecontextchip" data-context-remove aria-label="Remove context ${esc(contextState.label)}" title="${esc(contextState.label)}"><span class="geniecontextlabel">${esc(contextState.displayLabel || contextState.label)}</span>${cutNotice}<span class="geniecontextremove" aria-hidden="true"> ×</span></button>` : "";
+      ? `<button type="button" class="geniecontextchip" data-context-remove aria-label="Remove context ${esc(contextState.label)}" title="${esc(contextState.label)}"><span class="geniecontextlabel">${esc(contextState.displayLabel)}</span>${cutNotice}<span class="geniecontextremove" aria-hidden="true"> ×</span></button>` : "";
     if (genieState) {
       el.innerHTML = `<button type="button" class="geniechip" data-genie-remove aria-label="Remove ${esc(genieState.name)} Genie">${esc(genieState.name)}:<span aria-hidden="true"> ×</span></button>${contextChip}`;
       return;

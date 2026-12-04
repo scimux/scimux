@@ -5770,6 +5770,14 @@ test("a Genie ask carries bounded context only after Enter", async () => {
   });
 });
 
+test("a clipped note context renders its bounded-context notice", async () => {
+  const h = findFlow({ captureContext: () => ({ kind: "selection", text: "x".repeat(8001), note: "Draft", section: "Next" }) });
+  await settle();
+  assert.match(h.roots.searchtokens.innerHTML, /class="geniecontextcut"/);
+  assert.match(h.roots.searchtokens.innerHTML, /Cut · 8,000/);
+  h.feature.destroy();
+});
+
 test("removing context from an active Genie clears its ask context without asking", async () => {
   const calls = [];
   const h = createFeature({ extraDeps: {

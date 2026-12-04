@@ -110,6 +110,19 @@ test("rendered note selection resolves the exact repeated occurrence from its DO
   rendered.textContent = "prefix needle middle needle suffix!";
   assert.equal(ctx.feature.captureContext({ closest: () => null }, selection), null,
     "when rendered text cannot be mapped exactly to stored Markdown, refuse a replacement range");
+  rendered.textContent = body;
+  const noRange = { ...selection, getRangeAt: undefined };
+  assert.equal(ctx.feature.captureContext({ closest: () => null }, noRange), null,
+    "a selected rendered span without a DOM range is not guessed");
+  const throwingRange = { ...selection, getRangeAt() { throw new Error("range unavailable"); } };
+  assert.equal(ctx.feature.captureContext({ closest: () => null }, throwingRange), null,
+    "a DOM range exception refuses the mapping");
+  const mismatch = { ...selection, toString: () => "other" };
+  assert.equal(ctx.feature.captureContext({ closest: () => null }, mismatch), null,
+    "a range whose selected text does not match the stored offset is refused");
+  section.querySelector = selector => selector === "[data-secrender]" ? null : null;
+  assert.equal(ctx.feature.captureContext({ closest: () => null }, selection), null,
+    "a missing rendered anchor refuses the mapping");
 });
 import { bookmarkLaneId, bookmarkSortKey, bookmarkClampState } from "../js/bookmarks.js";
 
