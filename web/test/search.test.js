@@ -1199,6 +1199,7 @@ function findFlow(overrides = {}){
       copyText: "copyText" in overrides ? overrides.copyText : (t => copies.push(t)),
       startNewActivity: overrides.startNewActivity || (t => newActivity.push(t)),
       checkTarget: overrides.checkTarget,
+      captureContext: overrides.captureContext,
       chats: () => [{ title: "poller timeout", uid: "aaaaaaaaaaaaaaaa", node: "poller-timeout" },
         { title: "harbor sync", uid: "bbbbbbbbbbbbbbbb", node: "" }],
     },
@@ -2431,6 +2432,29 @@ test("route: a note hit opens its matching section", async () => {
   assert.equal(h.jumps[0].kind, "note");
   assert.equal(h.jumps[0].noteId, "n-1");
   assert.equal(h.jumps[0].sectionId, "s-2");
+});
+
+test("G4 return from a note result gives fresh section context priority over its saved Find visit", async () => {
+  let context = null;
+  const h = routeFlow({ kind: "note", id: "note|n-1|s-2", field: "text", time: "2026-11-02T10:00:00Z",
+    excerpt: { before: "Chen: ", match: "poller", after: "" }, chat: {}, address: { note_id: "n-1", section_id: "s-2" } },
+  { captureContext: () => context });
+  h.roots.searchinput.value = "in:here poller";
+  h.roots.searchinput.selectionStart = h.roots.searchinput.value.length;
+  h.roots.searchinput.dispatch("input", { target: h.roots.searchinput, inputType: "insertFromPaste" });
+  h.flush(0); await settle();
+  const savedQuery = h.requests.at(-1);
+  assert.match(savedQuery, /q=in%3Ahere%20poller/, "the filter token is part of the saved query");
+  key(h, "ArrowDown"); key(h, "Enter");
+  assert.equal(h.roots.searchoverlay.hidden, true, "Enter takes the real note-row jump path");
+  assert.equal(h.roots.searchinput.value, "poller", "the jump leaves the prior Find field intact");
+  context = { kind: "section", text: "complete body", note: "Draft plan", section: "Next",
+    noteId: "note-a", sectionId: "sec-a", originalBody: "complete body" };
+  const requestCount = h.requests.length;
+  h.feature.open(); await settle();
+  assert.equal(h.roots.searchinput.value, "", "fresh section context starts with a plain empty query");
+  assert.match(h.roots.searchtokens.innerHTML, /Draft plan/);
+  assert.equal(h.requests.length, requestCount, "the old filter-chip query is not restored or dispatched");
 });
 
 test("route: a note matched by its title opens the note with no section", async () => {

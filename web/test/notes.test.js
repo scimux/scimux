@@ -95,11 +95,21 @@ test("rendered note selection resolves the exact repeated occurrence from its DO
   section.querySelector = selector => selector === ".wssecedit" ? null : selector === "[data-secrender]" ? rendered : null;
   const selection = {
     anchorNode: text, isCollapsed: false, toString: () => "needle",
-    getRangeAt: () => ({ startContainer: text, startOffset: 21, endContainer: text, endOffset: 27 }),
+    getRangeAt: () => ({
+      startContainer: text, startOffset: 21, endContainer: text, endOffset: 27,
+      cloneRange: () => ({
+        selectNodeContents() {},
+        setEnd(_container, offset) { this.offset = offset; },
+        toString() { return body.slice(0, this.offset); },
+      }),
+    }),
   };
   const context = ctx.feature.captureContext({ closest: () => null }, selection);
   assert.equal(context.start, 21, "the second visible occurrence is the selected span");
   assert.equal(context.text, "needle");
+  rendered.textContent = "prefix needle middle needle suffix!";
+  assert.equal(ctx.feature.captureContext({ closest: () => null }, selection), null,
+    "when rendered text cannot be mapped exactly to stored Markdown, refuse a replacement range");
 });
 import { bookmarkLaneId, bookmarkSortKey, bookmarkClampState } from "../js/bookmarks.js";
 

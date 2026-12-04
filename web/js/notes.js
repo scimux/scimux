@@ -2320,8 +2320,20 @@ export function createNotesFeature(deps){
       ? { start: editor.selectionStart, end: editor.selectionEnd } : {};
     const selected = selection && !selection.isCollapsed ? String(selection.toString() || "") : "";
     if (selected && !(Number.isInteger(range.start) && Number.isInteger(range.end) && range.end > range.start)){
-      const start = String(section.body || "").indexOf(selected);
-      if (start < 0) return null;
+      const body = String(section.body || "");
+      const rendered = sectionEl.querySelector?.("[data-secrender]");
+      if (!rendered || rendered.textContent !== body || typeof selection.getRangeAt !== "function") return null;
+      let start;
+      try {
+        const selectedRange = selection.getRangeAt(0);
+        const prefix = selectedRange.cloneRange();
+        prefix.selectNodeContents(rendered);
+        prefix.setEnd(selectedRange.startContainer, selectedRange.startOffset);
+        start = prefix.toString().length;
+      } catch {
+        return null;
+      }
+      if (body.slice(start, start + selected.length) !== selected) return null;
       range = { start, end: start + selected.length };
     }
     return noteSectionContext(wsActive, section, range);
