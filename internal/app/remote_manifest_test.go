@@ -125,7 +125,7 @@ func TestRemoteBootstrapManifestAntiVacuityCounts(t *testing.T) {
 	}
 	for kind, want := range map[string]int{
 		"index": 1,
-		"js":    53, // origin/main 49 (+ its module) + Find modules, genie-bar.js (G3), and genie-settings.js (G5)
+		"js":    54, // origin/main 49 (+ its module) + Find modules, genie-bar.js (G3), genie-settings.js (G5), and shared jump-address.js
 		"css":   10,
 		"asset": 20,
 	} {

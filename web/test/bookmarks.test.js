@@ -204,6 +204,12 @@ test("bookmarkTabsHTML General first, lane order, on class", () => {
   assert.match(html, /background:#f00/);
 });
 
+test("bookmarkTabsHTML default escape and lane-color adapters", () => {
+  const html = bookmarkTabsHTML("GENERAL", [{ id: "lane", name: "Lane" }]);
+  assert.match(html, /data-ntab="lane"/);
+  assert.match(html, /background:/);
+});
+
 test("bookmarkListHTML: empty, jump gate, comment class, action order", () => {
   const empty = bookmarkListHTML({
     list: [], bookmarkTab: "GENERAL", openBookmarkT: "",
