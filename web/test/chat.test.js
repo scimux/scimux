@@ -5468,6 +5468,20 @@ test("selected bubble cleanup removes its selection marker on the next tap", asy
  ctx.feature.destroy();
 });
 
+test("Genie context accessor returns the tapped message and chat title", async () => {
+  const ctx = makeFeature({
+    nodes: [{ id: "n1", title: "Synthetic chat", agent: "codex", model: "test", live: "quiet", lane_id: "L1" }],
+    chatPayload: { turns: [{ role: "user", text: "synthetic question" }], live: "quiet" },
+  });
+  ctx.feature.bind();
+  await ctx.feature.render();
+  tapBubbleTurn(ctx, "i:0");
+  assert.deepEqual(ctx.feature.contextForGenie(), {
+    kind: "message", text: "synthetic question", chat: "Synthetic chat",
+  });
+  ctx.feature.destroy();
+});
+
 /* A document whose selection reports what a click-drag would have left behind. */
 function selectingDocument(text){
   return {

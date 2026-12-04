@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { captureGenieContext, genieContextChip, plainSearchSeed, addContextToVisit } from "../js/genie-bar.js";
+import { captureGenieContext, genieContextChip, plainSearchSeed, addContextToVisit, genieAskContext } from "../js/genie-bar.js";
 
 test("context capture labels sources and clips by Unicode characters", () => {
   const context = captureGenieContext({ kind: "selection", text: "é🙂x", note: "Draft plan", section: "Next", limit: 2 });
@@ -25,4 +25,31 @@ test("selection seeds plain search and survives replacing the query in a visit",
     origin: null, text: "needle", chips: [], context,
   });
   assert.equal(addContextToVisit({ text: "own words", chips: [] }, context).text, "own words");
+});
+
+test("context helper fallbacks and ask metadata are bounded and serializable", () => {
+  const fallback = captureGenieContext({ kind: "unknown", text: "abc", limit: 0.5 });
+  assert.equal(fallback.kind, "draft");
+  assert.equal(fallback.text, "abc");
+  assert.equal(fallback.label, "Draft");
+  assert.equal(genieContextChip(null), "");
+  assert.equal(plainSearchSeed(fallback), "");
+  assert.equal(addContextToVisit(null, null).context, null);
+  assert.equal(genieAskContext(null), undefined);
+
+  const selection = captureGenieContext({
+    kind: "selection", text: "xy", note: "Plan", section: "Next", chat: "unused",
+    noteId: "note-a", sectionId: "section-a", originalBody: "xyz", start: 0, end: 2, limit: 2,
+  });
+  assert.equal(selection.clipped, false);
+  assert.equal(genieContextChip(selection), "📝 Selection · Plan › Next");
+  assert.deepEqual(genieAskContext(selection), {
+    kind: "selection", text: "xy", note: "Plan", section: "Next", chat: "unused",
+  });
+  const message = captureGenieContext({ kind: "message", text: "hello", chat: "Ada", limit: 2 });
+  assert.equal(message.label, "Message · Ada (first 2 characters)");
+  assert.deepEqual(genieAskContext(message), { kind: "message", text: "he", chat: "Ada" });
+  const section = captureGenieContext({ kind: "section", text: "body", limit: 0 });
+  assert.equal(section.label, "Section · Note › Section (first 0 characters)");
+  assert.deepEqual(genieAskContext(section), { kind: "section", text: "" });
 });

@@ -1444,6 +1444,57 @@ test("open is idempotent when already open", () => {
   assert.equal(focusCalls.length, 0);
 });
 
+test("Genie context capture and replacement use the active note section", async () => {
+  const ctx = createFeature({
+    notes: [{ id: "n1", title: "Plan", order: 0 }],
+    docs: { n1: { id: "n1", title: "Plan", sections: [
+      { id: "s1", title: "Next", body: "alpha beta", order: 0, references: [] },
+    ] } },
+  });
+  ctx.feature.bind();
+  ctx.feature.open();
+  await settle();
+  await openNote(ctx, "n1");
+  assert.equal(ctx.feature.captureContext(null), null);
+  const section = el("div", { className: "wssec", dataset: { sec: "s1" } });
+  section.dataset.sec = "s1";
+  const editor = el("textarea", { className: "wssecedit" });
+  editor.selectionStart = 6;
+  editor.selectionEnd = 10;
+  section.querySelector = selector => selector === ".wssecedit" ? editor : null;
+  const active = { closest: selector => selector === ".wssec" ? section : null };
+  assert.deepEqual(ctx.feature.captureContext(active), {
+    kind: "selection", text: "beta", note: "Plan", section: "Next", noteId: "n1", sectionId: "s1",
+    originalBody: "alpha beta", start: 6, end: 10,
+  });
+  const result = await ctx.feature.replaceSection("n1", "s1", "alpha gamma", "expected-hash");
+  assert.equal(result.sections[0].body, "alpha gamma");
+  assert.ok(ctx.apiLog.some(call => call.url === "/api/notes/n1" && call.method === "PATCH"));
+  ctx.feature.destroy();
+});
+
+test("Genie note context capture handles missing section and caret fallback", async () => {
+  assert.equal(noteSectionContext({ id: "n1" }, null), null);
+  assert.deepEqual(noteSectionContext({ id: "n1", title: "" }, { id: "s1", title: "", body: "body" }, { start: 0, end: 4 }), {
+    kind: "selection", text: "body", note: "Note", section: "Section", noteId: "n1", sectionId: "s1",
+    originalBody: "body", start: 0, end: 4,
+  });
+  const ctx = createFeature({
+    notes: [{ id: "n1", title: "Plan", order: 0 }],
+    docs: { n1: { id: "n1", title: "Plan", sections: [
+      { id: "s1", title: "Next", body: "alpha", order: 0, references: [] },
+    ] } },
+  });
+  ctx.feature.bind(); ctx.feature.open(); await settle(); await openNote(ctx, "n1");
+  const section = el("div", { className: "wssec", dataset: { sec: "missing" } });
+  const active = { closest: selector => selector === ".wssec" ? section : null };
+  assert.equal(ctx.feature.captureContext(active), null);
+  section.dataset.sec = "s1";
+  section.querySelector = () => null;
+  assert.equal(ctx.feature.captureContext(active).kind, "section");
+  ctx.feature.destroy();
+});
+
 test("usage index stays sparse until openAt fetches the chosen note and unfolds its section", async () => {
   let changed = 0;
   const ctx = createFeature({
