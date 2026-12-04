@@ -6851,6 +6851,24 @@ test("a Genie rename follows stable identity while an unreadable current list ke
   }
 });
 
+test("a failed current Genie answer poll shows its retry status without another send", async () => {
+  let asks = 0;
+  const h = createFeature({ extraDeps: { api: async path => {
+    if (path === "/api/genies") return { genies: [{ id: "ada-id", name: "Ada", default: true }] };
+    if (path.endsWith("/ask")) { asks++; return {}; }
+    if (path.includes("/answers?")) {
+      if (asks) throw new Error("synthetic read failure");
+      return { answers: [], next: 0, busy: false };
+    }
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle(); await inputSearch(h, "Ada: status");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  assert.equal(asks, 1);
+  assert.match(h.roots.searchfeed.innerHTML, /Answers are temporarily unavailable/);
+  h.feature.destroy();
+});
+
 test("note replacement reports unavailable hashing instead of sending a patch", async () => {
   const toasts = [];
   let asked = false, replaces = 0;
