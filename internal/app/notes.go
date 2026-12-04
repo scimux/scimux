@@ -290,10 +290,6 @@ func (a *app) appendGenieNoteSnapshot(nodeID, noteID, sectionID, beforeBody stri
 	if node == nil {
 		return errors.New("Genie node unavailable")
 	}
-	prov, err := json.Marshal(map[string]string{"source": "application", "kind": "genie_note_snapshot"})
-	if err != nil {
-		return err
-	}
 	event := sessionlog.Event{
 		T: "tool", Time: time.Now().UTC().Format(time.RFC3339Nano),
 		Tool: &sessionlog.ToolEvent{
@@ -301,7 +297,7 @@ func (a *app) appendGenieNoteSnapshot(nodeID, noteID, sectionID, beforeBody stri
 			Kind: "application_snapshot", Status: "completed",
 			RawInput: map[string]string{"note_id": noteID, "section_id": sectionID, "before_body": beforeBody},
 		},
-		Prov: prov,
+		Prov: json.RawMessage(`{"source":"application","kind":"genie_note_snapshot"}`),
 	}
 	return a.workers.AppendSessionEvent(nodeID, event)
 }

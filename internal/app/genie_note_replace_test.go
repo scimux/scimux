@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 )
@@ -88,6 +89,32 @@ func TestGenieNoteSnapshotFailureAndStaleRefuseMutation(t *testing.T) {
 	}
 	if got := createGet(t, a, note.ID).Sections[0].Body; got != before {
 		t.Fatalf("refusal changed note to %q", got)
+	}
+}
+
+func TestGenieNoteSnapshotRefusesMissingOrDamagedIdentity(t *testing.T) {
+	a := newTestApp(t, &fakeTmux{})
+	if err := a.appendGenieNoteSnapshot("", "n", "s", "body"); err == nil {
+		t.Fatal("empty node identity was accepted")
+	}
+	if err := a.appendGenieNoteSnapshot("node", "n", "s", "body"); err == nil {
+		t.Fatal("missing worker was accepted")
+	}
+	a.workers = &workerManager{entries: map[string]*workerEntry{}}
+	if err := a.appendGenieNoteSnapshot("node", "n", "s", "body"); err == nil {
+		t.Fatal("unbound Genie node was accepted")
+	}
+	if err := os.WriteFile(a.geniesPath, []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.appendGenieNoteSnapshot("node", "n", "s", "body"); err == nil {
+		t.Fatal("damaged Genie identity file was accepted")
+	}
+	if err := os.WriteFile(a.geniesPath, []byte(`{"genies":[{"id":"g","name":"Ada","harness":"opencode","model":"test","node_id":"node"}]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.appendGenieNoteSnapshot("node", "n", "s", "body"); err == nil {
+		t.Fatal("Genie node without a current app node was accepted")
 	}
 }
 
