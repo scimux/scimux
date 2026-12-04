@@ -44,7 +44,23 @@ func (a *app) handleGenieAsk(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "genie is still answering the last question", http.StatusConflict)
 		return
 	}
-	n, err := a.genieWarmStart(g)
+	// An edit may have completed after the first lookup but before the turn
+	// lock was acquired. Refresh while this turn owns the lock so it can only
+	// dispatch against the latest saved configuration.
+	latest, listErr := a.listGenies()
+	if listErr != nil {
+		a.genieEndTurn(g.ID)
+		http.Error(w, listErr.Error(), http.StatusInternalServerError)
+		return
+	}
+	if at := indexGenie(latest, g.ID); at >= 0 {
+		g = latest[at]
+	} else {
+		a.genieEndTurn(g.ID)
+		http.Error(w, errGenieNotFound.Error(), http.StatusNotFound)
+		return
+	}
+	n, err := a.genieWarmStartForTurn(g, true)
 	if err != nil {
 		a.genieEndTurn(g.ID)
 		http.Error(w, err.Error(), http.StatusInternalServerError)

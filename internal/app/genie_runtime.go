@@ -28,6 +28,13 @@ func (a *app) handleGenieWarm(w http.ResponseWriter, r *http.Request) {
 // genieWarmStart returns the Genie's warm node, launching it with no first
 // prompt when it is not already live. Nothing is sent to the agent here.
 func (a *app) genieWarmStart(g genie) (*Node, error) {
+	return a.genieWarmStartForTurn(g, false)
+}
+
+// genieWarmStartForTurn allows the one request that owns the turn lock to
+// replace an old configuration before sending its explicit question. A
+// separate warm request still defers while any question is active.
+func (a *app) genieWarmStartForTurn(g genie, ownsTurn bool) (*Node, error) {
 	a.genieWarmMu.Lock()
 	evicted := a.genieWarm.touch(g.ID)
 	a.genieWarmMu.Unlock()
@@ -39,7 +46,7 @@ func (a *app) genieWarmStart(g genie) (*Node, error) {
 			if genieNodeMatches(n, g) {
 				return n, nil
 			}
-			if a.genieIsBusy(g.ID) {
+			if !ownsTurn && a.genieIsBusy(g.ID) {
 				return nil, errGenieBusy
 			}
 			pm := a.proc(n)
