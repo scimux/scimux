@@ -5429,13 +5429,14 @@ test("Genie ask keeps the question and reports a named retry status when its fre
 });
 
 test("Genie poll refusal shows a retry status after the fresh cursor succeeds", async () => {
-  let answerReads = 0;
+  let answerReads = 0, recovered = false;
   const h = createFeature({ extraDeps: { api: async path => {
     if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
     if (path.includes("/answers?")) {
       answerReads++;
       if (answerReads === 1) return { answers: [], next: 0, busy: false };
-      throw new Error("poll refused");
+      if (!recovered) throw new Error("poll refused");
+      return { answers: [], next: 0, busy: false };
     }
     return {};
   } } });
@@ -5443,6 +5444,10 @@ test("Genie poll refusal shows a retry status after the fresh cursor succeeds", 
   await inputSearch(h, "Ada: count files"); await settle();
   h.flush(1000); await settle();
   assert.match(h.roots.searchfeed.innerHTML, /Answers are temporarily unavailable/);
+  recovered = true;
+  h.flush(1200); await settle();
+  assert.doesNotMatch(h.roots.searchfeed.innerHTML, /Answers are temporarily unavailable/,
+    "the successful retry clears its own transient outage status");
 });
 
 test("closing while Enter waits for warm suppresses the delayed cursor retry", async () => {
