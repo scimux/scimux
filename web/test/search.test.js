@@ -5358,6 +5358,43 @@ test("Genie ask keeps the question and reports a named retry status when its fre
   assert.equal(calls.some(path => path.endsWith("/ask")), false, "cursor failure never submits the prompt");
 });
 
+test("Genie poll refusal shows a retry status after the fresh cursor succeeds", async () => {
+  let answerReads = 0;
+  const h = createFeature({ extraDeps: { api: async path => {
+    if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+    if (path.includes("/answers?")) {
+      answerReads++;
+      if (answerReads === 1) return { answers: [], next: 0, busy: false };
+      throw new Error("poll refused");
+    }
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle();
+  await inputSearch(h, "Ada: count files"); await settle();
+  h.flush(1000); await settle();
+  assert.match(h.roots.searchfeed.innerHTML, /Answers are temporarily unavailable/);
+});
+
+test("closing while Enter waits for warm suppresses the delayed cursor retry", async () => {
+  let releaseWarm;
+  const warmPending = new Promise(resolve => { releaseWarm = resolve; });
+  const calls = [];
+  const h = createFeature({ extraDeps: { api: async path => {
+    calls.push(path);
+    if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+    if (path.endsWith("/warm")) return warmPending;
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle();
+  nativeInputFocus(h);
+  await inputSearch(h, "Ada: count files");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  h.roots.searchoverlay.dispatch("keydown", { key: "Escape", preventDefault(){}, stopPropagation(){} });
+  await settle(); releaseWarm({}); await settle();
+  assert.equal(calls.some(path => path.includes("/answers?")), false);
+  assert.equal(calls.some(path => path.endsWith("/ask")), false);
+});
+
 test("closing during warm invalidates late warm and answer responses before they can render", async () => {
   let releaseWarm, releaseAnswers;
   const warmPending = new Promise(resolve => { releaseWarm = resolve; });
