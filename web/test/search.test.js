@@ -6732,6 +6732,28 @@ test("GW43 an Allow-triggered poll owns same-question status over an older pendi
   h.feature.destroy();
 });
 
+test("GW44 terminal API failure keeps the accepted question for one explicit retry", async () => {
+  let asks = 0;
+  const h = createFeature({ extraDeps: { api: async path => {
+    if (path === "/api/genies") return { genies: [{ id: "ada-id", name: "Ada", default: true, node_id: "node-ada" }] };
+    if (path.endsWith("/ask")) { asks++; return {}; }
+    if (path.includes("/answers?")) return asks
+      ? { answers: [], busy: false, next: 1, terminal_error: "rate_limit" }
+      : { answers: [], busy: false, next: 0 };
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle(); await inputSearch(h, "Ada: inspect quota");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  assert.equal(asks, 1, "terminal provider error never retries automatically");
+  assert.equal(h.roots.searchinput.value, "inspect quota", "the exact accepted question remains available");
+  assert.match(h.roots.searchfeed.innerHTML, /provider limit|quota|Try again/i, "the failure is short and actionable");
+  h.flush(1000); await settle();
+  assert.equal(asks, 1, "idle polling does not resend a terminally failed question");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  assert.equal(asks, 2, "only a second explicit Enter retries");
+  h.feature.destroy();
+});
+
 test("note replacement reports unavailable hashing instead of sending a patch", async () => {
   const toasts = [];
   let asked = false, replaces = 0;
