@@ -5987,6 +5987,28 @@ test("G4 GW-15 a stale replacement response after close is ignored", async () =>
   h.feature.destroy();
 });
 
+test("closing during note replacement hashing keeps the Genie identity fence", async () => {
+  let asked = false, replaces = 0;
+  const h = createFeature({ extraDeps: {
+    captureContext: () => ({ kind: "section", text: "before", note: "Plan", section: "Next",
+      noteId: "note-a", sectionId: "sec-a", originalBody: "before" }),
+    replaceNoteContext: async () => { replaces++; },
+    api: async path => {
+      if (path === "/api/genies") return { genies: [{ name: "Ada", default: true, node_id: "node-a" }] };
+      if (path.endsWith("/ask")) { asked = true; return {}; }
+      if (path.includes("/answers?")) return asked ? { answers: [{ seq: 1, text: "after" }], next: 1 } : { answers: [], next: 0 };
+      return {};
+    },
+  } });
+  h.feature.bind(); h.feature.open(); await settle(); await inputSearch(h, "Ada: rewrite");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  h.roots.searchoverlay.dispatch("keydown", { key: "ArrowDown", preventDefault(){}, stopPropagation(){} });
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  h.feature.close(); await settle();
+  assert.equal(replaces, 0, "the asynchronous hash result cannot write after the Genie session closes");
+  h.feature.destroy();
+});
+
 test("section replacement and Undo failures use the whole-section hash path", async () => {
   for (const failure of [{ status: 409 }, { status: 500 }]) for (const answerText of ["new", ""]) {
     let asked = false, replaces = 0;
