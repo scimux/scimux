@@ -35,6 +35,22 @@ func (a *app) genieWarmStart(g genie) (*Node, error) {
 // replace an old configuration before sending its explicit question. A
 // separate warm request still defers while any question is active.
 func (a *app) genieWarmStartForTurn(g genie, ownsTurn bool) (*Node, error) {
+	// Keep one owner transition in flight per app. In particular, Enter must
+	// not race a /warm request between process launch and recording NodeID.
+	a.genieRuntimeMu.Lock()
+	defer a.genieRuntimeMu.Unlock()
+	// The caller may have read the record before waiting for this lock. Refresh
+	// both config and NodeID now so an overlapping warm/ask reuses the owner
+	// that the preceding transition just bound.
+	latest, err := a.listGenies()
+	if err != nil {
+		return nil, err
+	}
+	at := indexGenie(latest, g.ID)
+	if at < 0 {
+		return nil, errGenieNotFound
+	}
+	g = latest[at]
 	a.genieWarmMu.Lock()
 	evicted := a.genieWarm.touch(g.ID)
 	a.genieWarmMu.Unlock()

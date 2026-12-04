@@ -604,6 +604,9 @@ type app struct {
 	genieWarm       genieWarmSet
 	genieBusy       map[string]bool
 	genieBusyAfter  map[string]int
+	// genieRuntimeMu serializes a Genie config write with the full warm-node
+	// launch/bind transition; genieWarmMu only protects warm and turn state.
+	genieRuntimeMu  sync.Mutex
 	genieWarmMu     sync.Mutex
 	storageMu       sync.Mutex
 	storageSnapshot storagebudget.Status

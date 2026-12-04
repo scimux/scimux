@@ -70,6 +70,8 @@ func (a *app) handleGenieUpdate(w http.ResponseWriter, r *http.Request) {
 	// Serialize the in-flight check with genieBeginTurn. Once the saved config
 	// changes, genieWarmStart can retire a mismatched warm node before any next
 	// question is delivered.
+	a.genieRuntimeMu.Lock()
+	defer a.genieRuntimeMu.Unlock()
 	a.genieWarmMu.Lock()
 	if a.genieBusy[r.PathValue("id")] {
 		a.genieWarmMu.Unlock()
