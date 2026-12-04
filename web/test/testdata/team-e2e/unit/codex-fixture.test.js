@@ -8,12 +8,12 @@ import { fileURLToPath } from "node:url";
 
 const fixture = join(dirname(fileURLToPath(import.meta.url)), "..", "codex");
 
-function runTurn(prompt, { decision = "", env = {} } = {}) {
+function runTurn(prompt, { decision = "", env = {}, threadCwd = "" } = {}) {
   const cwd = mkdtempSync(join(tmpdir(), "scimux-g6-codex-fixture-"));
   const counter = join(cwd, "counter");
   const requests = [
     { id: 1, method: "initialize", params: {} },
-    { id: 2, method: "thread/start", params: {} },
+    { id: 2, method: "thread/start", params: threadCwd ? { cwd: threadCwd } : {} },
     { id: 3, method: "turn/start", params: { threadId: "synthetic-thread-1", input: [{ text: prompt }] } },
   ];
   if (decision) requests.push({ id: "synthetic-approval-1", result: { decision } });
@@ -107,6 +107,31 @@ test("synthetic Codex answer assets include a valid raster and real text-file by
     assert.equal(png.subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
     assert.equal(readFileSync(join(run.cwd, "synthetic-answer.txt"), "utf8"), "Synthetic text asset for rendering.\n");
   } finally { run.cleanup(); }
+});
+
+test("synthetic Codex fixture writes answer assets into thread/start cwd", () => {
+  const root = mkdtempSync(join(tmpdir(), "scimux-g6-codex-cwd-"));
+  const threadCwd = join(root, "private-genie-scratch");
+  const counter = join(root, "counter");
+  const requests = [
+    { id: 1, method: "initialize", params: {} },
+    { id: 2, method: "thread/start", params: { cwd: threadCwd } },
+    { id: 3, method: "turn/start", params: { threadId: "synthetic-thread-1", input: [{ text: "[asset-answer] render assets" }] } },
+  ];
+  try {
+    const child = spawnSync("python3", [fixture, "app-server", "--stdio"], {
+      cwd: root, env: { ...process.env, SCIMUX_SYNTHETIC_COUNTER: counter, SCIMUX_SYNTHETIC_ONESHOT: "1" },
+      input: requests.map(request => JSON.stringify(request)).join("\n") + "\n",
+      encoding: "utf8", timeout: 5000,
+    });
+    assert.equal(child.status, 0, `synthetic fixture exit ${child.status}: ${child.stderr}`);
+    const answer = child.stdout.trim().split("\n").map(JSON.parse)
+      .find(frame => frame.method === "item/completed" && frame.params.item.type === "agentMessage");
+    assert.match(answer.params.item.text, /Synthetic raster/);
+    assert.match(readFileSync(join(threadCwd, "synthetic-answer.txt"), "utf8"), /Synthetic text asset/);
+    assert.equal(readFileSync(join(threadCwd, "synthetic-answer.png"))[0], 0x89);
+    assert.throws(() => readFileSync(join(root, "synthetic-answer.txt")), { code: "ENOENT" });
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 
