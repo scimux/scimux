@@ -5145,12 +5145,35 @@ test("answer polling appends follow-ups in memory and keyboard, shortcut, and ta
   assert.equal(calls.filter(([path]) => path.endsWith("/ask")).length, 2);
 });
 
-test("Show steps retains tool records across answer polls in the same question", async () => {
-  const calls = [];
+test("Show steps retains tool records across an empty answer delta", async () => {
   let asked = false;
   let answerPolls = 0;
   const h = createFeature({ extraDeps: { api: async path => {
-    calls.push(path);
+    if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+    if (path.endsWith("/ask")) { asked = true; return {}; }
+    if (path.includes("/answers?")) {
+      if (!asked) return { answers: [], steps: 0, step_list: [], next: 0, busy: false };
+      answerPolls++;
+      if (answerPolls === 1) return { answers: [], steps: 1, step_list: [{ seq: 2, title: "Read docs" }], next: 3, busy: true };
+      return { answers: [{ seq: 4, text: "There are twelve docs." }], steps: 1, step_list: [], next: 5, busy: false };
+    }
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle();
+  await inputSearch(h, "Ada: count docs");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  await settle();
+  assert.match(h.roots.searchfeed.innerHTML, /Show steps \(1\)/);
+  h.flush(450); await settle();
+  assert.match(h.roots.searchfeed.innerHTML, /There are twelve docs\./);
+  assert.match(h.roots.searchfeed.innerHTML, /<details class="geniesteps"><summary>Show steps \(1\)<\/summary><ol><li>Read docs<\/li><\/ol><\/details>/);
+  assert.doesNotMatch(h.roots.searchfeed.innerHTML, /<details class="geniesteps" open/);
+});
+
+test("Show steps deduplicates and orders new tool records in later deltas", async () => {
+  let asked = false;
+  let answerPolls = 0;
+  const h = createFeature({ extraDeps: { api: async path => {
     if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
     if (path.endsWith("/ask")) { asked = true; return {}; }
     if (path.includes("/answers?")) {
@@ -5166,11 +5189,31 @@ test("Show steps retains tool records across answer polls in the same question",
   await inputSearch(h, "Ada: count docs");
   h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
   await settle();
-  assert.match(h.roots.searchfeed.innerHTML, /Show steps \(1\)/);
   h.flush(450); await settle();
-  assert.match(h.roots.searchfeed.innerHTML, /There are twelve docs\./);
   assert.match(h.roots.searchfeed.innerHTML, /<details class="geniesteps"><summary>Show steps \(2\)<\/summary><ol><li>Read docs<\/li><li>Search files<\/li><\/ol><\/details>/);
-  assert.doesNotMatch(h.roots.searchfeed.innerHTML, /<details class="geniesteps" open/);
+});
+
+test("late final alternatives remain visible after the first answer ends the turn", async () => {
+  let asked = false;
+  let answerPolls = 0;
+  const h = createFeature({ extraDeps: { api: async path => {
+    if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+    if (path.endsWith("/ask")) { asked = true; return {}; }
+    if (path.includes("/answers?")) {
+      if (!asked) return { answers: [], next: 0, busy: false };
+      answerPolls++;
+      if (answerPolls === 1) return { answers: [{ seq: 4, text: "Option A" }], next: 5, busy: false };
+      return { answers: [{ seq: 5, text: "Option B" }], next: 6, busy: false };
+    }
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle();
+  await inputSearch(h, "Ada: compare choices");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  await settle();
+  assert.match(h.roots.searchfeed.innerHTML, /Option A/);
+  h.flush(1000); await settle();
+  assert.match(h.roots.searchfeed.innerHTML, /Option B/);
 });
 
 test("copy reports an asynchronous clipboard refusal and tolerates a missing clipboard adapter", async () => {

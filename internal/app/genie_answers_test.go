@@ -236,3 +236,39 @@ func TestGenieAnswersKeepAlternativesAndCollapseToolStepsByDefault(t *testing.T)
 		t.Fatalf("expanded current turn = %+v, want two final rows and two ordered steps", detail)
 	}
 }
+
+
+func TestGenieAnswersResolveAnEligibleAutoApproveBeforePublishingHumanPrompt(t *testing.T) {
+	a := newTestApp(t, &fakeTmux{})
+	proc := &genieCountingProc{stubProc: &stubProc{live: "active", hasSession: true, boundarySet: true, boundaryIncarn: "inc"}}
+	a.testProc = proc
+	h := newTestHandler(t, a)
+	g, err := a.createGenie(genieInput{Name: "Ada", Harness: "codex", AutoApprove: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := a.genieWarmStart(g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proc.mu.Lock()
+	proc.hasPending = true
+	proc.pending = allowPending("inc:9")
+	proc.pending.ToolKind = "execute"
+	proc.mu.Unlock()
+	a.enableAutoApproveLease(n.ID, proc, false)
+
+	rec := routeRequest(h, http.MethodGet, "/api/genies/ada/answers", "", false)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("answers = %d %s", rec.Code, rec.Body)
+	}
+	if perm := decodeAnswerPermission(t, rec.Body.Bytes()); perm != nil {
+		t.Fatalf("auto-approved request was published as a human prompt: %v", perm)
+	}
+	proc.mu.Lock()
+	delivered := proc.deliverCalls
+	proc.mu.Unlock()
+	if delivered != 1 {
+		t.Fatalf("automatic deliveries = %d, want 1", delivered)
+	}
+}

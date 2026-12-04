@@ -86,3 +86,28 @@ test("synthetic Codex fixture can return controlled text and an owned synthetic 
     assert.match(readFileSync(join(image.cwd, "synthetic-answer.svg"), "utf8"), /<svg[\s>]/);
   } finally { image.cleanup(); }
 });
+
+
+test("synthetic Codex fixture acknowledges an interrupt during a held turn and accepts the next question", () => {
+  const cwd = mkdtempSync(join(tmpdir(), "scimux-g6-codex-interrupt-"));
+  const counter = join(cwd, "counter");
+  const requests = [
+    { id: 1, method: "initialize", params: {} },
+    { id: 2, method: "thread/start", params: {} },
+    { id: 3, method: "turn/start", params: { threadId: "synthetic-thread-1", input: [{ text: "[hold-interrupt] first question" }] } },
+    { id: 4, method: "turn/interrupt", params: { threadId: "synthetic-thread-1", turnId: "synthetic-turn-1" } },
+    { id: 5, method: "turn/start", params: { threadId: "synthetic-thread-1", input: [{ text: "after interrupt" }] } },
+  ];
+  try {
+    const child = spawnSync("python3", [fixture, "app-server", "--stdio"], {
+      cwd, env: { ...process.env, SCIMUX_SYNTHETIC_COUNTER: counter },
+      input: requests.map(request => JSON.stringify(request)).join("\n") + "\n",
+      encoding: "utf8", timeout: 5000,
+    });
+    assert.equal(child.status, 0, `synthetic fixture exit ${child.status}: ${child.stderr}`);
+    const frames = child.stdout.trim().split("\n").filter(Boolean).map(line => JSON.parse(line));
+    assert.ok(frames.some(frame => frame.method === "turn/completed" && frame.params.turn.status === "interrupted"));
+    assert.ok(frames.some(frame => frame.method === "item/completed" && frame.params.item.type === "agentMessage" && frame.params.item.text === "Synthetic response 2"));
+    assert.deepEqual(readFileSync(counter + ".controls", "utf8").trim().split("\n").map(JSON.parse), [{ method: "turn/interrupt" }]);
+  } finally { rmSync(cwd, { recursive: true, force: true }); }
+});

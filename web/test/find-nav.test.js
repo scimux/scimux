@@ -9,7 +9,7 @@ import { dirname, join } from "node:path";
 
 import {
   ZONE_FIELD, ZONE_LIST, ZONE_PREVIEW, PREFETCH, createNav, highlight, startQuery, answer,
-  fetchPage, onKey, onComposition, setWide, captureVisit,
+  fetchPage, onKey, onComposition, setWide, captureVisit, findJumpTarget,
 } from "../js/find-nav.js";
 
 import * as navModule from "../js/find-nav.js";
@@ -520,4 +520,13 @@ test("G10F4 U-13b: Enter with a modifier acts on the selected row by its kind, i
   assert.deepEqual(kinds(at(navModule.ZONE_PREVIEW, 0, { metaKey: true })), ["download"]);
   assert.deepEqual(kinds(at(navModule.ZONE_PREVIEW, 1, {})), ["jump"]);
   assert.deepEqual(kinds(at(navModule.ZONE_LIST, 0, { metaKey: true, shiftKey: true })), ["download"], "⌘ outranks ⇧");
+});
+
+
+test("a hidden node with a retained log UID opens the ordinary preview; an unavailable chat remains unavailable", () => {
+  const available = id => id === "visible-node";
+  assert.equal(findJumpTarget({ node: "retired-genie", uid: "log-genie" }, available), "preview");
+  assert.equal(findJumpTarget({ node: "deleted-chat", uid: "log-deleted" }, available), "preview");
+  assert.equal(findJumpTarget({ node: "deleted-chat" }, available), "unavailable");
+  assert.equal(findJumpTarget({ node: "visible-node", uid: "log-live" }, available), "chat");
 });
