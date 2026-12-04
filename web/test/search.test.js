@@ -5185,6 +5185,37 @@ test("failed reset during a follow-up ask blocks dispatch until an explicit retr
   assert.ok(paths.lastIndexOf("/api/genies/Ada/reset") < paths.lastIndexOf("/api/genies/Ada/ask"));
 });
 
+test("closing while the explicit follow-up reset is pending prevents its later dispatch", async () => {
+  let resetCalls = 0;
+  let asks = 0;
+  let releaseFollowupReset;
+  const pendingReset = new Promise(resolve => { releaseFollowupReset = resolve; });
+  const h = createFeature({ extraDeps: { api: async (path) => {
+    if (path === "/api/genies") return { genies: [{ name: "Ada", default: true, node_id: "node-A" }] };
+    if (path.endsWith("/ask")) { asks++; return {}; }
+    if (path.endsWith("/reset")) {
+      resetCalls++;
+      if (resetCalls === 1) throw new Error("synthetic close reset failure");
+      if (resetCalls === 2) return pendingReset;
+      return {};
+    }
+    if (path.includes("/answers?")) return { answers: [], busy: false, next: asks };
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle();
+  await inputSearch(h, "Ada: first");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  h.feature.close(true); await settle();
+  h.roots.searchinput.value = "second";
+  h.roots.searchinput.dispatch("input", { target: h.roots.searchinput }); await settle();
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  assert.equal(resetCalls, 2, "follow-up is waiting on its reset");
+  h.feature.close(true); await settle();
+  assert.equal(h.roots.searchoverlay.hidden, true);
+  releaseFollowupReset({}); await settle();
+  assert.equal(asks, 1, "closing fences the prepared follow-up before its ask request");
+});
+
 test("an owner rebound between chip warm-up and first Enter uses the new owner's cursor", async () => {
   let listCalls = 0;
   let asks = 0;
