@@ -1127,7 +1127,7 @@ export function createSearchFeature(deps){
 
   async function sendGenieQuestion(){
     const mode = genieState;
-    const question = String(fieldText() || "").trim();
+    const question = fieldText().trim();
     const context = mode.context ? { ...mode.context } : null;
     const contextPayload = genieAskContext(context);
     const askEpoch = ++mode.askEpoch;
@@ -1169,12 +1169,13 @@ export function createSearchFeature(deps){
         if (!stillCurrent()) return;
         const current = (Array.isArray(list?.genies) ? list.genies : [])
           .find(item => item.name.toLowerCase() === mode.name.toLowerCase());
+        if (!current) throw new Error("genie_unavailable");
         const ownerNodeID = current?.node_id || "";
         if (ownerNodeID !== mode.ownerNodeID) {
           mode.ownerNodeID = ownerNodeID;
           mode.next = 0;
         }
-        if (current) mode.genie = current;
+        mode.genie = current;
         const ready = await primeGenieCursor(mode, seq, { resetTurn: false });
         if (!stillCurrent()) return;
         if (!ready) throw new Error("answers_unavailable");
@@ -1183,9 +1184,10 @@ export function createSearchFeature(deps){
         if (!stillCurrent()) return;
         const current = (Array.isArray(list?.genies) ? list.genies : [])
           .find(item => item.name.toLowerCase() === mode.name.toLowerCase());
+        if (!current) throw new Error("genie_unavailable");
         const ownerNodeID = current?.node_id || "";
         const ownerChanged = ownerNodeID !== mode.ownerNodeID;
-        if (current) mode.genie = current;
+        mode.genie = current;
         if (ownerChanged) {
           mode.ownerNodeID = ownerNodeID;
           mode.next = 0;
@@ -1224,6 +1226,7 @@ export function createSearchFeature(deps){
         genieResetRequired.add(mode.name.toLowerCase());
         mode.status = `Could not reset ${mode.name}. Try again.`;
       }
+      else if (err?.message === "genie_unavailable") mode.status = `${mode.name} is unavailable. Try again.`;
       else if (reason === "trust_needed") { mode.trust_needed = true; mode.status = `Claude needs workspace trust for ${mode.name}.`; }
       else if (reason === "not_ready") {
         mode.status = `${mode.name} is starting…`;
