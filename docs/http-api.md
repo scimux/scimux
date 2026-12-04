@@ -1317,7 +1317,8 @@ Named Genies: one word, one harness, a model, an effort, Auto-approve, and at
 most one default for `ask:`. The list is server-owned in `~/.scimux/genies.json`
 (written atomically, owner-only) and never in browser storage. Every Genie has
 a private scratch folder at `~/.scimux/genies/<id>/scratch`, created when the
-record is saved. Deleting a Genie removes the record and keeps its folder.
+record is saved. Deleting a Genie removes its record and scimux-owned scratch
+folder; the Genie session log is retained.
 
 ```json
 {"genies": [
@@ -1368,8 +1369,9 @@ still apply. An unknown Genie is `404`; a launch or persistence failure is
 ### `POST /api/genies/{name}/ask`
 
 Sends one question to the Genie's warm session (found by name, case-insensitive).
-The body is `{"text": "...", "context": "..."}`; `context` is accepted and passed
-on by a later gate. The question is one user turn through the chat send path
+The body is `{"text": "...", "context": {"kind": "selection|section|message|draft", "text": "..."}}`;
+optional context metadata identifies the note/section or chat. Context is bounded
+to 8,000 Unicode code points and framed separately from the request. The question is one user turn through the chat send path
 (`POST /api/nodes/{id}/send`), so the agent's own delivery rules apply. A blank
 `text` is `400`; an unknown Genie is `404`. A question while the Genie is still
 answering the last one is `409` and reaches no agent. A Genie with no live
@@ -1510,10 +1512,21 @@ Partial update: only the fields present in the body are applied. Body fields
     finished (mid-edit debounced autosaves omit it so optional git does not
     snapshot every keystroke). Structural changes (title/order/add/delete)
     commit immediately without it. `commit` is a PATCH field, not a route.
+- `expected_hash` — optional SHA-256 of the current target section body. When
+  supplied with `section.body`, the server compares it while holding the note
+  lock and returns `409` without saving if the section changed. Genie note
+  replacement uses this guard; Undo sends the hash of the replacement body so
+  it cannot overwrite edits made after replacement. A stale Undo is refused.
 
 Returns the full document with an advanced `edited_at`. Malformed note or
 section id is `400`; unknown note is `404`; unknown section id is `400`; save
 failures are `500`. Bad JSON is `400`.
+
+For Genie note replacement, the expected hash guards the complete prior
+section body even when only a selected span is replaced. The current G4
+rework is adding the required durable application-owned snapshot to the
+Genie's ordinary session log before this guarded save; the prior context sent
+with `/ask` is not that snapshot.
 
 ### `DELETE /api/notes/{id}`
 

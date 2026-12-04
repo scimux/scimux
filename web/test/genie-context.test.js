@@ -7,6 +7,7 @@ test("context capture labels sources and clips by Unicode characters", () => {
   const context = captureGenieContext({ kind: "selection", text: "é🙂x", note: "Draft plan", section: "Next", limit: 2 });
   assert.deepEqual(context, {
     kind: "selection", text: "é🙂", note: "Draft plan", section: "Next", clipped: true,
+    selected: true,
     label: "📝 Selection · Draft plan › Next (first 2 characters)",
   });
   assert.equal(genieContextChip(context), context.label);
@@ -68,17 +69,18 @@ test("context source priority preserves note, selection, message, and draft sema
     anchorNode: { nodeType: 1, closest: selector => selector === ".turn" ? {} : null },
   };
   assert.deepEqual(captureGenieContextFromSources({ selection: selectedInChat, chat: "Ada" }), {
-    kind: "message", text: "chosen message", chat: "Ada",
+    kind: "message", text: "chosen message", chat: "Ada", selected: true,
   });
+  assert.equal(plainSearchSeed(captureGenieContext(captureGenieContextFromSources({ selection: selectedInChat, chat: "Ada" }))), "chosen message");
   const selectedInComposer = {
     isCollapsed: false, toString: () => "selected draft", anchorNode: { nodeType: 3, parentElement: null },
   };
   assert.deepEqual(captureGenieContextFromSources({
     activeElement: { id: "prompt" }, selection: selectedInComposer,
-  }), { kind: "draft", text: "selected draft" });
+  }), { kind: "draft", text: "selected draft", selected: true });
   assert.deepEqual(captureGenieContextFromSources({
     activeElement: { closest: selector => selector === "#prompt" ? {} : null }, selection: selectedInComposer,
-  }), { kind: "draft", text: "selected draft" });
+  }), { kind: "draft", text: "selected draft", selected: true });
   const collapsed = { isCollapsed: true, toString: () => "ignored" };
   const message = { kind: "message", text: "tapped", chat: "Ada" };
   assert.equal(captureGenieContextFromSources({ selection: collapsed, messageContext: message }), message);
