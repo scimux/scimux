@@ -5708,18 +5708,22 @@ test("Enter replaces only the selected note span through the hash guard and Undo
   assert.equal(calls[0][2], "abc X ghi");
   assert.equal(calls[0][3].length, 64, "the replacement carries a SHA-256 compare hash");
   assert.equal(toasts[0][0], "Replaced · ");
-  await toasts[0][1].onClick();
-  for (let i = 0; i < 200 && calls.length < 2; i++) await new Promise(resolve => setTimeout(resolve, 10));
-  assert.equal(calls[1][2], "abc def ghi", "Undo restores the exact original body");
   h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  for (let i = 0; i < 200 && calls.length < 2; i++) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(calls[1][2], "abc X ghi", "a second replacement clears the prior Undo timer");
+  await toasts[1][1].onClick();
   for (let i = 0; i < 200 && calls.length < 3; i++) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(calls[2][2], "abc def ghi", "Undo restores the exact original body");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  for (let i = 0; i < 200 && calls.length < 4; i++) await new Promise(resolve => setTimeout(resolve, 10));
   const keydown = h.document._listeners.keydown.find(item => item.fn)?.fn;
   assert.equal(typeof keydown, "function");
   keydown({ key: "z", metaKey: true, ctrlKey: false, altKey: false, preventDefault(){}, stopPropagation(){} });
-  for (let i = 0; i < 200 && calls.length < 4; i++) await new Promise(resolve => setTimeout(resolve, 10));
-  assert.equal(calls[3][2], "abc def ghi", "⌘Z uses the same guarded restore");
-  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
   for (let i = 0; i < 200 && calls.length < 5; i++) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(calls[4][2], "abc def ghi", "⌘Z uses the same guarded restore");
+  keydown({ key: "z", metaKey: true, ctrlKey: false, altKey: false, preventDefault(){}, stopPropagation(){} });
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  for (let i = 0; i < 200 && calls.length < 6; i++) await new Promise(resolve => setTimeout(resolve, 10));
   h.flush(3000);
 });
 
@@ -5801,6 +5805,68 @@ test("section replacement and Undo failures use the whole-section hash path", as
     for (let i = 0; i < 200 && toasts.length < 2; i++) await new Promise(resolve => setTimeout(resolve, 10));
     if (failure.status === 409) assert.equal(toasts[1][0], "The note changed — copy instead");
     else assert.equal(toasts[1][0], "Could not undo the replacement.");
+    h.feature.destroy();
+  }
+});
+
+test("stale answer polls and rejections are ignored after the Genie closes", async () => {
+  for (const reject of [false, true]) {
+    let answerReads = 0, pending;
+    const h = createFeature({ extraDeps: {
+      api: async path => {
+        if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+        if (path.endsWith("/warm")) return {};
+        if (path.includes("/answers?")) {
+          answerReads++;
+          if (answerReads === 1) return { answers: [], next: 0, busy: false };
+          return new Promise((resolve, rejectPromise) => { pending = { resolve, reject: rejectPromise }; });
+        }
+        if (path.endsWith("/ask")) return {};
+        return {};
+      },
+    } });
+    h.feature.bind(); h.feature.open(); await settle(); await inputSearch(h, "Ada: status"); await settle();
+    h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+    for (let i = 0; i < 200 && !pending; i++) await new Promise(resolve => setTimeout(resolve, 5));
+    assert.ok(pending, "the post-ask answer poll is pending");
+    h.roots.searchoverlay.dispatch("keydown", { key: "Escape", preventDefault(){}, stopPropagation(){} });
+    if (reject) pending.reject(new Error("synthetic poll failure"));
+    else pending.resolve({ answers: [{ seq: 1, text: "late" }], next: 1, busy: false });
+    await new Promise(resolve => setTimeout(resolve, 5));
+    assert.equal(h.roots.searchoverlay.hidden, true);
+    assert.doesNotMatch(h.roots.searchfeed.innerHTML, /late|Answers are temporarily unavailable/,
+      "a closed visit cannot render a stale answer or error");
+    h.feature.destroy();
+  }
+});
+
+test("note replacement reports unavailable hashing instead of sending a patch", async () => {
+  const toasts = [];
+  let asked = false, replaces = 0;
+  const h = createFeature({ extraDeps: {
+    captureContext: () => ({ kind: "selection", text: "old", note: "Plan", section: "Next",
+      noteId: "note-a", sectionId: "sec-a", originalBody: "old", start: 0, end: 3 }),
+    replaceNoteContext: async () => { replaces++; },
+    toast: (...args) => toasts.push(args),
+    api: async path => {
+      if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+      if (path.endsWith("/ask")) { asked = true; return {}; }
+      if (path.includes("/answers?")) return asked ? { answers: [{ seq: 1, text: "new" }], next: 1, busy: false } : { answers: [], next: 0, busy: false };
+      return {};
+    },
+  } });
+  const original = globalThis.TextEncoder;
+  Object.defineProperty(globalThis, "TextEncoder", { configurable: true, writable: true, value: undefined });
+  try {
+    h.feature.bind(); h.feature.open(); await settle(); await inputSearch(h, "Ada: rewrite");
+    h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+    h.roots.searchoverlay.dispatch("keydown", { key: "ArrowDown", preventDefault(){}, stopPropagation(){} });
+    h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+    for (let i = 0; i < 200 && !toasts.length; i++) await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(replaces, 0);
+    assert.equal(toasts[0][0], "Could not replace the note.");
+  } finally {
+    Object.defineProperty(globalThis, "TextEncoder", { configurable: true, writable: true, value: original });
     h.feature.destroy();
   }
 });
