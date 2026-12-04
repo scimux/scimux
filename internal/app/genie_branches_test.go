@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -205,13 +206,13 @@ func TestGenieEvictionWithoutABoundSessionIsANoOp(t *testing.T) {
 	if killed := proc.killedIDs(); len(killed) != 0 {
 		t.Fatalf("evicting an unbound Genie killed %v", killed)
 	}
-	if a.stopGenieSession("genie-missing") {
+	if stopped, err := a.stopGenieSession("genie-missing"); stopped || err != nil {
 		t.Fatal("stopping an unknown Genie reported a session")
 	}
 	if err := os.WriteFile(a.geniesPath, []byte("{not json"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if a.stopGenieSession(g.ID) {
+	if stopped, err := a.stopGenieSession(g.ID); stopped || err == nil {
 		t.Fatal("stopping with a damaged list reported a session")
 	}
 }
@@ -306,8 +307,8 @@ func TestGenieBranchCoverageForAbsentRuntimeNodeAndStoreOutcomes(t *testing.T) {
 	a.mu.Lock()
 	delete(a.byID, n.ID)
 	a.mu.Unlock()
-	if !a.stopGenieSession(g.ID) {
-		t.Fatal("a saved node without a muxer Node should still be stoppable")
+	if stopped, err := a.stopGenieSession(g.ID); stopped || err == nil {
+		t.Fatal("an unavailable saved owner must remain bound until ownership is known")
 	}
 
 	// setGenieNodeID's unknown-id arm is distinct from a damaged-file refusal.
@@ -455,6 +456,10 @@ func TestGenieEvictionAndDeleteRetainOwnedStateWhenKillFails(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			baseProc.setLive("active")
+			baseProc.stubProc.mu.Lock()
+			baseProc.stubProc.hasSession = true
+			baseProc.stubProc.mu.Unlock()
 			if err := os.MkdirAll(g.ScratchDir, 0o700); err != nil {
 				t.Fatal(err)
 			}
@@ -482,6 +487,41 @@ func TestGenieEvictionAndDeleteRetainOwnedStateWhenKillFails(t *testing.T) {
 				t.Fatalf("warm owner accounting after %s failure = %v", operation, warm)
 			}
 		})
+	}
+}
+
+func TestGenieFailedCapEvictionRetainsTheWarmSlotAndRefusesTheThirdOwner(t *testing.T) {
+	a := newTestApp(t, &fakeTmux{})
+	baseProc := &genieCountingProc{stubProc: &stubProc{}}
+	a.testProc = baseProc
+	var created []genie
+	for _, name := range []string{"Ada", "Ben", "Cleo"} {
+		g, err := a.createGenie(genieInput{Name: name, Harness: "codex"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		created = append(created, g)
+		if name != "Cleo" {
+			if _, err := a.genieWarmStart(g); err != nil {
+				t.Fatalf("warm %s: %v", name, err)
+			}
+		}
+	}
+	ada, _ := a.genieNamed("Ada")
+	baseProc.setLive("active")
+	a.testProc = &genieKillErrorProc{genieCountingProc: baseProc, err: errors.New("synthetic kill failure")}
+	if _, err := a.genieWarmStart(created[2]); err == nil {
+		t.Fatal("third warm succeeded while the least-recently-used owner could not be stopped")
+	}
+	saved, err := a.listGenies()
+	if err != nil || len(saved) != 3 || saved[0].NodeID == "" {
+		t.Fatalf("Genie records after refused cap transition = %+v, %v", saved, err)
+	}
+	if adaNow, _ := a.genieNamed("Ada"); adaNow.NodeID != ada.NodeID {
+		t.Fatalf("least-recently-used owner binding = %q, want %q", adaNow.NodeID, ada.NodeID)
+	}
+	if warm := a.genieWarm.warm(); !reflect.DeepEqual(warm, []string{created[1].ID, created[0].ID}) {
+		t.Fatalf("warm accounting after refused cap transition = %v", warm)
 	}
 }
 
