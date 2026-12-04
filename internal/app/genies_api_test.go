@@ -160,3 +160,57 @@ func TestGenieUpdateRejectsAMalformedBody(t *testing.T) {
 		t.Fatalf("PUT with a malformed body = %d, want 400", rec.Code)
 	}
 }
+
+func TestGenieConfigurationEditDefersBusyTurnAndRewarmsWithSavedConfig(t *testing.T) {
+	h, a := genieHandler(t)
+	proc := &genieCountingProc{stubProc: &stubProc{}}
+	a.testProc = proc
+	g, err := a.createGenie(genieInput{Name: "Ada", Harness: "codex", Model: "small", Effort: "low"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, err := a.genieWarmStart(g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !a.genieBeginTurn(g.ID) {
+		t.Fatal("could not mark the synthetic question in flight")
+	}
+	body := `{"name":"Ada","harness":"pi","model":"local/new","effort":"high","auto_approve":true}`
+	if rec := routeRequest(h, http.MethodPut, "/api/genies/"+g.ID, body, true); rec.Code != http.StatusConflict {
+		t.Fatalf("configuration edit during an answer = %d %s, want 409", rec.Code, rec.Body)
+	}
+	stillSaved, err := a.listGenies()
+	if err != nil || len(stillSaved) != 1 || stillSaved[0].Harness != "codex" || stillSaved[0].Model != "small" {
+		t.Fatalf("deferred edit changed the saved configuration: %+v, %v", stillSaved, err)
+	}
+	if got := proc.killedIDs(); len(got) != 0 {
+		t.Fatalf("deferred edit stopped the live session: %v", got)
+	}
+	a.genieEndTurn(g.ID)
+
+	if rec := routeRequest(h, http.MethodPut, "/api/genies/"+g.ID, body, true); rec.Code != http.StatusOK {
+		t.Fatalf("configuration edit = %d %s, want 200", rec.Code, rec.Body)
+	}
+	updated, ok := a.genieNamed("ada")
+	if !ok || updated.Harness != "pi" || updated.Model != "local/new" || updated.Effort != "high" || !updated.AutoApprove {
+		t.Fatalf("saved configuration = %+v, want edited fields", updated)
+	}
+	if updated.ScratchDir != g.ScratchDir {
+		t.Fatalf("edit changed stable scratch directory %q to %q", g.ScratchDir, updated.ScratchDir)
+	}
+	next, err := a.genieWarmStart(updated)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next.ID == old.ID || next.Agent != "pi" || next.Model != "local/new" || next.Effort != "high" {
+		t.Fatalf("next warm node = %+v; want a fresh node using the saved configuration", next)
+	}
+	if !containsString(updated.Nodes, old.ID) || !containsString(updated.Nodes, next.ID) {
+		t.Fatalf("configuration edit lost connected history: nodes=%v old=%q new=%q", updated.Nodes, old.ID, next.ID)
+	}
+	launches, prompts := proc.counts()
+	if launches != 2 || len(prompts) != 0 {
+		t.Fatalf("launches/prompts = %d/%q, want two prompt-free warm launches", launches, prompts)
+	}
+}
