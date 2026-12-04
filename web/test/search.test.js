@@ -5040,9 +5040,10 @@ test("Enter sends exactly the field text to the selected Genie and locks while b
 
 test("Enter freezes the submitted text while cold warm-up is held and ignores a second Enter", async () => {
   const calls = [];
+  let context = { kind: "selection", text: "frozen context", note: "Synthetic note", section: "Initial" };
   let releaseWarm;
   const warm = new Promise(resolve => { releaseWarm = resolve; });
-  const h = createFeature({ extraDeps: { api: async (path, opts = {}) => {
+  const h = createFeature({ extraDeps: { captureContext: () => context, api: async (path, opts = {}) => {
     calls.push([path, opts]);
     if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
     if (path.endsWith("/warm")) return warm;
@@ -5055,10 +5056,14 @@ test("Enter freezes the submitted text while cold warm-up is held and ignores a 
   assert.equal(h.roots.searchinput.readOnly, true, "the accepted question locks before preparation awaits");
   h.roots.searchinput.value = " typed without Enter";
   h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  h.roots.searchtokens.dispatch("click", { target: { closest(selector){ return selector === "[data-context-remove]" ? this : null; } } });
+  context = { kind: "selection", text: "later context", note: "Synthetic note", section: "Changed" };
   releaseWarm({}); await settle();
   const asks = calls.filter(([path]) => path.endsWith("/ask"));
   assert.equal(asks.length, 1);
-  assert.equal(JSON.parse(asks[0][1].body).text, "Entered question");
+  assert.deepEqual(JSON.parse(asks[0][1].body), {
+    text: "Entered question", context: { kind: "selection", text: "frozen context", note: "Synthetic note", section: "Initial" },
+  });
 });
 
 test("a delayed prior-turn idle poll cannot unlock or overwrite the next accepted question", async () => {
@@ -5844,7 +5849,11 @@ test("removing the chip during a pending ask suppresses late answer polling and 
     finishAsk(rejectAsk ? new Error("synthetic refusal") : {});
     await settle(16);
     assert.equal(calls.filter(path => path.includes("/answers?")).length, pollsBeforeAsk);
-    assert.ok(calls.indexOf("/api/genies/Ada/stop") < calls.indexOf("/api/genies/Ada/reset"));
+    const stopAt = calls.indexOf("/api/genies/Ada/stop");
+    const resetAt = calls.indexOf("/api/genies/Ada/reset");
+    assert.notEqual(stopAt, -1, "the active owner is stopped before chip removal completes");
+    if (rejectAsk) assert.equal(resetAt, -1, "failed stop does not reset or discard the live turn");
+    else assert.ok(stopAt < resetAt, "successful stop precedes reset");
   }
 });
 
