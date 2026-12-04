@@ -190,6 +190,7 @@ test("stageChipHTML and stageRowHTML markup/status", () => {
   assert.match(failed,/role="status"/);assert.match(failed,/Upload failed/);
 
   assert.equal(stageRowHTML([], { esc }), "");
+  assert.equal(stageRowHTML(), "");
   assert.match(stageRowHTML([{ key: 1, name: "x", status: "done" }], { esc, iconFile: "F" }), /stagechip/);
 });
 
