@@ -79,6 +79,20 @@ func genieTurnDone(events []sessionlog.Event, live string) bool {
 	return false
 }
 
+// genieTurnDoneAfter ignores completed answers already in the log when a new
+// Genie question has acquired the lock but has not written its own events yet.
+func genieTurnDoneAfter(events []sessionlog.Event, live string, after int) bool {
+	if after < 0 || live == "active" {
+		return false
+	}
+	for i := after; i < len(events); i++ {
+		if events[i].T == "assistant" && events[i].Text != "" {
+			return true
+		}
+	}
+	return false
+}
+
 // handleGenieAnswers reads the Genie's current turn: final answer rows from
 // the cursor on, a collapsed step count (and the steps themselves when
 // steps=1), the busy flag, and the next cursor. A finished turn releases the
@@ -111,7 +125,7 @@ func (a *app) handleGenieAnswers(w http.ResponseWriter, r *http.Request) {
 	}
 	rows, steps, next := genieAnswerRows(events, after)
 	busy := a.genieIsBusy(g.ID)
-	if busy && genieTurnDone(events, live) {
+	if busy && genieTurnDoneAfter(events, live, a.genieTurnStartCursor(g.ID)) {
 		a.genieEndTurn(g.ID)
 		busy = false
 	}

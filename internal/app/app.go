@@ -603,6 +603,7 @@ type app struct {
 	// genieWarm orders the warm Genies (GN-5); genieWarmMu guards it.
 	genieWarm       genieWarmSet
 	genieBusy       map[string]bool
+	genieBusyAfter  map[string]int
 	genieWarmMu     sync.Mutex
 	storageMu       sync.Mutex
 	storageSnapshot storagebudget.Status

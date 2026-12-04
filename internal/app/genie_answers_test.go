@@ -120,6 +120,7 @@ func TestGenieAnswersDoesNotReleaseANewTurnFromThePreviousAnswer(t *testing.T) {
 	if !a.genieBeginTurn(g.ID) {
 		t.Fatal("could not acquire the fresh turn lock")
 	}
+	a.genieSetTurnStart(g.ID, 2)
 	rec := routeRequest(h, http.MethodGet, "/api/genies/ada/answers?after=0", "", false)
 	var body struct {
 		Busy bool `json:"busy"`
@@ -129,6 +130,18 @@ func TestGenieAnswersDoesNotReleaseANewTurnFromThePreviousAnswer(t *testing.T) {
 	}
 	if !body.Busy {
 		t.Fatalf("previous completed answer released the new turn lock: %s", rec.Body)
+	}
+	appendTestLog(t, a.sessionLogPath(n.ID), sessionlog.Event{T: "assistant"})
+	rec = routeRequest(h, http.MethodGet, "/api/genies/ada/answers?after=0", "", false)
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &body) != nil || !body.Busy {
+		t.Fatalf("empty assistant event released the new turn lock: %d %s", rec.Code, rec.Body)
+	}
+	appendTestLog(t, a.sessionLogPath(n.ID),
+		sessionlog.Event{T: "user", Text: "second question"},
+		sessionlog.Event{T: "assistant", Text: "second answer"})
+	rec = routeRequest(h, http.MethodGet, "/api/genies/ada/answers?after=0", "", false)
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &body) != nil || body.Busy {
+		t.Fatalf("new completed answer did not release its turn: %d %s", rec.Code, rec.Body)
 	}
 }
 

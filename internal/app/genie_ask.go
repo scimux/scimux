@@ -13,6 +13,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/scimux/scimux/internal/sessionlog"
 )
 
 // genieAskInput is the question body. context is accepted now and framed and
@@ -58,6 +60,9 @@ func (a *app) handleGenieAsk(w http.ResponseWriter, r *http.Request) {
 		writeJSONStatus(w, http.StatusConflict, map[string]string{"reason": "not_ready"})
 		return
 	}
+	// The log can still end in the previous answer until this dispatch writes
+	// its own events. Do not let that old answer release the new turn lock.
+	a.genieSetTurnStart(g.ID, len(sessionlog.ReadEvents(a.sessionLogPath(n.ID))))
 	// One primed lease per question (GN-6): read-only unless Auto-approve is on.
 	// The send arms it; a refused send leaves nothing primed behind.
 	a.enableAutoApproveLease(n.ID, a.proc(n), !g.AutoApprove)
@@ -122,11 +127,31 @@ func (a *app) genieBeginTurn(id string) bool {
 	if a.genieBusy == nil {
 		a.genieBusy = map[string]bool{}
 	}
+	if a.genieBusyAfter == nil {
+		a.genieBusyAfter = map[string]int{}
+	}
 	if a.genieBusy[id] {
 		return false
 	}
 	a.genieBusy[id] = true
+	a.genieBusyAfter[id] = -1
 	return true
+}
+
+// genieSetTurnStart marks the log cursor after which this turn may complete.
+func (a *app) genieSetTurnStart(id string, after int) {
+	a.genieWarmMu.Lock()
+	defer a.genieWarmMu.Unlock()
+	if a.genieBusy[id] {
+		a.genieBusyAfter[id] = after
+	}
+}
+
+// genieTurnStartCursor returns -1 until this busy turn has been dispatched.
+func (a *app) genieTurnStartCursor(id string) int {
+	a.genieWarmMu.Lock()
+	defer a.genieWarmMu.Unlock()
+	return a.genieBusyAfter[id]
 }
 
 // genieEndTurn unlocks the Genie when its turn ends or never starts.
@@ -134,6 +159,7 @@ func (a *app) genieEndTurn(id string) {
 	a.genieWarmMu.Lock()
 	defer a.genieWarmMu.Unlock()
 	delete(a.genieBusy, id)
+	delete(a.genieBusyAfter, id)
 }
 
 // genieSend runs the existing send path for one Genie turn and returns its
