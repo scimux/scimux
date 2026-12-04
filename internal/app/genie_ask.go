@@ -177,7 +177,11 @@ func (a *app) genieSetTurnStart(id string, after int) {
 func (a *app) genieTurnStartCursor(id string) int {
 	a.genieWarmMu.Lock()
 	defer a.genieWarmMu.Unlock()
-	return a.genieBusyAfter[id]
+	after, ok := a.genieBusyAfter[id]
+	if !ok {
+		return -1
+	}
+	return after
 }
 
 // genieEndTurn unlocks the Genie when its turn ends or never starts.
