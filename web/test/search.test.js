@@ -2454,6 +2454,8 @@ test("G4 return from a note result gives fresh section context priority over its
   h.feature.open(); await settle();
   assert.equal(h.roots.searchinput.value, "", "fresh section context starts with a plain empty query");
   assert.match(h.roots.searchtokens.innerHTML, /Draft plan/);
+  assert.doesNotMatch(h.roots.searchtokens.innerHTML, /data-chip=/,
+    "the restored filter chip is removed from the fresh context visit");
   assert.equal(h.requests.length, requestCount, "the old filter-chip query is not restored or dispatched");
 });
 
