@@ -989,8 +989,7 @@ export function createSearchFeature(deps){
       busy: false, warming: false, accepted: false, cursorReady: false, cursorPromise: null,
       status: "", statusSource: "", zone: nav.ZONE_FIELD, selected: 0,
       ownerNodeID: g.node_id || "", hasAsked: false,
-      resetRequired: genieResetRequired.has(g.name.toLowerCase()), askEpoch: 0,
-      pollIssued: 0, pollApplied: 0 };
+      resetRequired: genieResetRequired.has(g.name.toLowerCase()), askEpoch: 0 };
     fnav = { ...fnav, zone: nav.ZONE_FIELD, chooser: null, rows: [], selected: 0, cursor: "", pending: 0 };
     root("searchpanel").dataset.mode = "genie";
     renderAll();
@@ -1082,11 +1081,10 @@ export function createSearchFeature(deps){
 
   function pollGenieAnswers(mode, seq){
     if (genieState !== mode || seq !== geniePollSeq || !isOpen()) return;
-    const pollID = ++mode.pollIssued;
     const path = `/api/genies/${encodeURIComponent(mode.name)}/answers?after=${encodeURIComponent(mode.next)}&steps=1`;
     Promise.resolve(genieAPI(path, { method: "GET" })).then((data) => {
       if (genieState !== mode || seq !== geniePollSeq) return;
-      const existing = new Set(mode.answers.map((answer) => `${answer.turnEpoch || mode.askEpoch}:${answer.seq}`));
+      const existing = new Set(mode.answers.map((answer) => `${answer.turnEpoch}:${answer.seq}`));
       for (const answer of Array.isArray(data?.answers) ? data.answers : []) {
         const answerKey = `${mode.askEpoch}:${answer.seq}`;
         if (mode.accepted && !existing.has(answerKey)) mode.answers.push({
@@ -1096,36 +1094,30 @@ export function createSearchFeature(deps){
           question: answer.question || mode.pendingQuestion,
         });
       }
-      const currentPoll = pollID > mode.pollApplied;
-      if (currentPoll) {
-        mode.pollApplied = pollID;
-        if (Number.isInteger(data?.next)) mode.next = Math.max(mode.next, data.next);
-        mode.steps = Number(data?.steps) || 0;
-        const earlierSteps = mode.step_list;
-        const newSteps = Array.isArray(data?.step_list) ? data.step_list : [];
-        mode.step_list = [...new Map([...earlierSteps, ...newSteps].map(step => [step.seq, step])).values()]
-          .sort((a, b) => a.seq - b.seq);
-        mode.pending_permission = data?.pending_permission || null;
-        mode.trust_needed = data?.trust_needed === true;
-        const wasBusy = mode.busy;
-        mode.busy = data?.busy === true;
-        if (wasBusy && !mode.busy && mode.accepted) {
-          // A provider can publish another final row shortly after the first
-          // one ends the busy period. Keep accepting rows for this question
-          // until the user explicitly starts the next question.
-          root("searchinput").value = "";
-        }
-        if (mode.statusSource === "poll") {
-          mode.status = "";
-          mode.statusSource = "";
-        }
+      if (Number.isInteger(data?.next)) mode.next = Math.max(mode.next, data.next);
+      mode.steps = Number(data?.steps) || 0;
+      const earlierSteps = mode.step_list;
+      const newSteps = Array.isArray(data?.step_list) ? data.step_list : [];
+      mode.step_list = [...new Map([...earlierSteps, ...newSteps].map(step => [step.seq, step])).values()]
+        .sort((a, b) => a.seq - b.seq);
+      mode.pending_permission = data?.pending_permission || null;
+      mode.trust_needed = data?.trust_needed === true;
+      const wasBusy = mode.busy;
+      mode.busy = data?.busy === true;
+      if (wasBusy && !mode.busy && mode.accepted) {
+        // A provider can publish another final row shortly after the first
+        // one ends the busy period. Keep accepting rows for this question
+        // until the user explicitly starts the next question.
+        root("searchinput").value = "";
+      }
+      if (mode.statusSource === "poll") {
+        mode.status = "";
+        mode.statusSource = "";
       }
       renderAll();
-      if (currentPoll) scheduleGeniePoll(mode, seq, mode.busy ? 450 : 1000);
+      scheduleGeniePoll(mode, seq, mode.busy ? 450 : 1000);
     }).catch(() => {
       if (genieState !== mode || seq !== geniePollSeq) return;
-      if (pollID < mode.pollApplied) return;
-      mode.pollApplied = pollID;
       mode.status = "Answers are temporarily unavailable.";
       mode.statusSource = "poll";
       renderAll();
@@ -1144,8 +1136,6 @@ export function createSearchFeature(deps){
     const seq = ++geniePollSeq;
     if (geniePollTimer) { clearTimeoutFn(geniePollTimer); geniePollTimer = null; }
     mode.preparing = true;
-    mode.pollIssued = 0;
-    mode.pollApplied = 0;
     mode.pendingQuestion = question;
     mode.pendingContext = context;
     mode.question = question;
