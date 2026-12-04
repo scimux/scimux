@@ -85,6 +85,37 @@ func TestGenieClaudeProgressClassificationUsesExactToolStamp(t *testing.T) {
 	}
 }
 
+func TestGenieClaudeCurrentQuestionIgnoresOldToolAndUnknownLegacyTool(t *testing.T) {
+	stamp := "2026-12-04T10:00:01Z"
+	t.Run("old equal-stamp tool does not suppress current final", func(t *testing.T) {
+		events := []sessionlog.Event{
+			{T: "user", Text: "earlier question"},
+			{T: "assistant", Time: stamp, Text: "old progress"},
+			{T: "tool", Time: stamp, Tool: &sessionlog.ToolEvent{ID: "old-call", Kind: "read"}},
+			{T: "user", Text: "current question"},
+			{T: "assistant", Time: stamp, Text: "current final"},
+		}
+		rows, steps, _ := genieAnswerRowsForAgent(events, 0, "claude")
+		if !reflect.DeepEqual(rows, []genieAnswer{{Seq: 4, Text: "current final"}}) || steps != 0 {
+			t.Errorf("current rows=%+v steps=%d; old same-stamp tool must not suppress the current final", rows, steps)
+		}
+	})
+	t.Run("unknown legacy tool without projection details", func(t *testing.T) {
+		legacy := []sessionlog.Event{
+			{T: "user", Text: "legacy question"},
+			{T: "assistant", Time: stamp, Text: "legacy answer"},
+			{T: "tool", Time: stamp}, // old records may have no projected Tool details
+		}
+		if genieClaudeProgressBeforeTool(legacy, 1) {
+			t.Error("tool without projection details must not classify an assistant row as Claude progress")
+		}
+		legacyRows, legacySteps, _ := genieAnswerRowsForAgent(legacy, 0, "claude")
+		if !reflect.DeepEqual(legacyRows, []genieAnswer{{Seq: 1, Text: "legacy answer"}}) || legacySteps != 1 {
+			t.Errorf("legacy rows=%+v steps=%d; want the answer and one collapsed unknown tool step", legacyRows, legacySteps)
+		}
+	})
+}
+
 func TestGenieTurnDoneAfterRequiresProviderCompletionAndPostCursorFinal(t *testing.T) {
 	events := []sessionlog.Event{{T: "assistant", Text: "old"}, {T: "user", Text: "new"}, {T: "assistant", Text: "final"}}
 	if genieTurnDoneAfter(events, true, -1, "codex") {
