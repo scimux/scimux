@@ -58,6 +58,8 @@ test("GW-16 Genie replacement hashes reuse the existing People SHA helper", () =
 test("GW-14 context chip bounds its label and keeps an accessible removal control", () => {
   const layout = readFileSync(join(__dirname, "../css/layout.css"), "utf8");
   assert.match(searchSrc, /class="geniecontextlabel"/);
+  assert.match(searchSrc, /class="geniecontextcut"/);
+  assert.match(layout, /\.geniecontextcut \{ flex: none; \}/);
   assert.match(searchSrc, /aria-label="Remove context \$\{esc\(contextState\.label\)\}"/);
   assert.match(layout, /\.geniecontextchip \{[^}]*max-width: 46%/s);
   assert.match(layout, /\.geniecontextlabel \{[^}]*text-overflow: ellipsis/s);
@@ -5672,7 +5674,7 @@ test("G4 GW-10 focused section context overrides a saved Find visit", async () =
   h.feature.close(false);
   context = { kind: "section", text: "", note: "Draft plan", section: "Next", noteId: "note-a", sectionId: "sec-a", originalBody: "complete body" };
   h.feature.open(); await settle();
-  assert.notEqual(h.roots.searchinput.value, "old query");
+  assert.equal(h.roots.searchinput.value, "", "a fresh section context starts with an empty plain-search query");
   assert.match(h.roots.searchtokens.innerHTML, /Draft plan/);
   assert.match(h.roots.searchtokens.innerHTML, /Draft plan/);
 });

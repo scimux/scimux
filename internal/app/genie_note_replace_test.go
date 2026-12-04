@@ -118,6 +118,23 @@ func TestGenieNoteSnapshotRefusesMissingOrDamagedIdentity(t *testing.T) {
 	}
 }
 
+func TestGenieNoteSnapshotNodeRequiresCompareHash(t *testing.T) {
+	a := newTestApp(t, &fakeTmux{})
+	note, err := a.notes.Create()
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := note.Sections[0].Body
+	patch := `{"snapshot_node_id":"missing-hash-node","section":{"id":"` + note.Sections[0].ID + `","body":"bypass"}}`
+	rec := routeRequest(newTestHandler(t, a), http.MethodPatch, "/api/notes/"+note.ID, patch, true)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("snapshot without expected_hash = %d %s, want 400", rec.Code, rec.Body)
+	}
+	if got := createGet(t, a, note.ID).Sections[0].Body; got != before {
+		t.Fatalf("missing-hash request mutated note to %q", got)
+	}
+}
+
 func TestNotePatchExpectedHashRejectsStaleReplaceAndAcceptsCurrent(t *testing.T) {
 	a := newTestApp(t, &fakeTmux{})
 	note, err := a.notes.Create()
