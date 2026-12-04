@@ -5399,12 +5399,12 @@ test("Escape cancels an already scheduled answer poll while stopping a busy Geni
 
 test("answer polling appends follow-ups in memory and keyboard, shortcut, and tap copy the right row", async () => {
   const calls = [], copies = [];
-  let askCount = 0, genieLists = 0;
+  let askCount = 0;
   const h = createFeature({ extraDeps: {
     copyText: text => copies.push(text),
     api: async (path, opts = {}) => {
       calls.push([path, opts]);
-      if (path === "/api/genies") return { genies: ++genieLists === 1 ? [{ name: "Ada", default: true }] : [] };
+      if (path === "/api/genies") return { genies: [{ name: "Ada", default: true, node_id: "node-ada" }] };
       if (path.endsWith("/ask")) { askCount++; return {}; }
       if (path.includes("/answers?")) {
         const after = new URLSearchParams(path.split("?")[1]).get("after");
