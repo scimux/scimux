@@ -31,6 +31,7 @@ var productionJSModules = []string{
 	"web/js/find-nav.js",
 	"web/js/find-query.js",
 	"web/js/genie-bar.js",
+	"web/js/genie-settings.js",
 	"web/js/format.js",
 	"web/js/fold.js",
 	"web/js/harness.js",

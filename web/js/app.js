@@ -127,6 +127,7 @@ import {
   jumpEntry, pushJumpEntry, popJumpEntry, jumpKeyDecision, jumpRestorePlan, JUMP_SKIPPED_TOAST,
 } from "./returnto.js";
 import { createSheetsFeature } from "./sheets.js";
+import { createGenieSettingsFeature } from "./genie-settings.js";
 import { createPairingFeature, createDeviceList, createUnlinkControl, createPairControl, createHomeScreenControl, homeScreenInstallable } from "./pairing-ui.js";
 import { createSharingSection } from "./team-ui.js";
 import { createShareFeature, SHARE_ICON } from "./team-share.js";
@@ -845,6 +846,7 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, readText, doc
   let notesFeature;
   let searchFeature;
   let sheetsFeature;
+  let genieSettingsFeature;
   const legacyMedia = own(createLegacyMediaResolver({
     api,
     onUpdate: () => setTimeout(() => {
@@ -1394,6 +1396,27 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, readText, doc
     },
   }));
 
+  /* Genie definitions stay server-owned. The feature shares the generic
+     sheet lifecycle and the New activity catalogs without storing form text. */
+  genieSettingsFeature = own(createGenieSettingsFeature({
+    roots: {
+      menu: $("#menu"), burger: $("#burger"), add: $("#m_genie_add"),
+      list: $("#m_genies_list"), list_status: $("#m_genies_status"),
+      list_retry: $("#m_genies_retry"), sheet: $("#genie_sheet"),
+      title: $("#genie_sheet_title"), name: $("#genie_name"),
+      name_error: $("#genie_name_error"), agent: $("#genie_agent"),
+      model: $("#genie_model"), effort: $("#genie_effort"),
+      auto_approve: $("#genie_auto_approve"), default: $("#genie_default"),
+      catalog_status: $("#genie_catalog_status"), catalog_retry: $("#genie_catalog_retry"),
+      status: $("#genie_status"), save: $("#genie_save"), cancel: $("#genie_cancel"),
+    },
+    document,
+    api,
+    esc,
+    openSheet: id => sheetsFeature.openSheet(id),
+    closeSheets: owner => sheetsFeature.closeSheets(owner),
+  }));
+
   /* Device pairing + the list of who holds a grant — Packet S8.
      Both take the generic api() and the document; pairing-ui.js owns every
      #pair_* root and #m_devices, and nothing else here writes into them. */
@@ -1908,6 +1931,7 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, readText, doc
   searchFeature.bind();
   /* Generic sheets + new-activity (Packet 7H). */
   sheetsFeature.bind();
+  genieSettingsFeature.bind();
   /* Pairing sheet + paired-device list (Packet S8). */
   pairingFeature.bind();
   deviceList.bind();
@@ -1978,7 +2002,7 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, readText, doc
     touch = captureTouchStart({
       x: t.clientX, y: t.clientY, clientWidth: innerWidth,
       localCard: !!e.target.closest("#cardlist .card"),
-      overlayOwned: wsOpen() || searchOpen() || previewOpen(),
+      overlayOwned: wsOpen() || searchOpen() || previewOpen() || !!e.target.closest("#menu"),
     });
   }, { passive: true });
   teardown.on(document, "touchend", e => {

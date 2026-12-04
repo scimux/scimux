@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 
-import { lexFind, newCommand } from "../js/find-query.js";
+import { lexFind, newCommand, reservedFindWord } from "../js/find-query.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const fixture = JSON.parse(
@@ -39,6 +39,7 @@ test("key recognition is case-insensitive, as the server's is", () => {
 
 test("reserved words are text to the browser's Find, and new: is its own command", () => {
   for (const w of fixture.reserved) {
+    assert.equal(reservedFindWord(w), true, `${w} is reserved for Genie names`);
     if (w === "new") {
       assert.equal(keyRead(w), null, "new: is not a Find key");
       assert.deepEqual(newCommand("new: x"), { text: "x" });
@@ -51,6 +52,7 @@ test("reserved words are text to the browser's Find, and new: is its own command
 
 test("words the fixture does not reserve are not read as keys", () => {
   for (const w of fixture.not_reserved) {
+    assert.equal(reservedFindWord(w), false, `${w} remains available for Genie names`);
     assert.equal(keyRead(w), null, `${w}: is not a key`);
   }
 });

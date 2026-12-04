@@ -3,7 +3,7 @@
  * The bar delegates fixed Find keys to find-query.js keyCompletion first. This
  * module adds only the dynamic Genie names and ask: alias to that vocabulary.
  */
-import { keyCompletion } from "./find-query.js";
+import { keyCompletion, reservedFindWord } from "./find-query.js";
 import { esc as escDefault } from "./format.js";
 
 function normalizedGenies(genies) {
@@ -26,6 +26,7 @@ export function parseGenieCommand(text, genies = []) {
     const g = defaultGenie(genies);
     return g ? { name: g.name, question: prompt, via: "default" } : null;
   }
+  if (reservedFindWord(token)) return null;
   const name = normalizedGenies(genies).find((g) => g.name.toLowerCase() === token.toLowerCase());
   return name ? { name: name.name, question: prompt, via: "name" } : null;
 }
