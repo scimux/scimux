@@ -1390,7 +1390,10 @@ export function createSearchFeature(deps){
         else { input.selectionStart = 0; input.selectionEnd = contextSeed.length; }
       }
       const val = composed();
-      if (normalizeSearchQuery(val).length < SEARCH_MIN && !bareCategory(val)) { searchBlank(); renderAll(); }
+      if (freshSelection) runFind("", false);
+      if (normalizeSearchQuery(val).length < SEARCH_MIN && !bareCategory(val)) {
+        if (!freshSelection) { searchBlank(); renderAll(); }
+      }
       else runFind(val, !!bareCategory(val));
     }
     rAF(() => focusZone());

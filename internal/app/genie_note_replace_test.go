@@ -118,6 +118,18 @@ func TestGenieNoteSnapshotRefusesMissingOrDamagedIdentity(t *testing.T) {
 	}
 }
 
+func TestGenieNoteSnapshotRefusesPopulatedGenieBoundToDifferentNode(t *testing.T) {
+	a := newTestApp(t, &fakeTmux{})
+	a.workers = &workerManager{entries: map[string]*workerEntry{}}
+	if err := a.writeGenies([]genie{{ID: "genie-test", Name: "Ada", Harness: "opencode", Model: "test", NodeID: "bound-node"}}); err != nil {
+		t.Fatal(err)
+	}
+	err := a.appendGenieNoteSnapshot("requested-node", "note", "section", "prior body")
+	if err == nil || err.Error() != "Genie identity changed" {
+		t.Fatalf("snapshot for a different node = %v, want identity-change refusal", err)
+	}
+}
+
 func TestGenieNoteSnapshotNodeRequiresCompareHash(t *testing.T) {
 	a := newTestApp(t, &fakeTmux{})
 	note, err := a.notes.Create()

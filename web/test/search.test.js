@@ -2456,6 +2456,8 @@ test("G4 return from a note result gives fresh section context priority over its
   assert.match(h.roots.searchtokens.innerHTML, /Draft plan/);
   assert.doesNotMatch(h.roots.searchtokens.innerHTML, /data-chip=/,
     "the restored filter chip is removed from the fresh context visit");
+  assert.doesNotMatch(h.roots.searchfeed.innerHTML, /data-row=/,
+    "the previous note result rows do not survive into the fresh section visit");
   assert.equal(h.requests.length, requestCount, "the old filter-chip query is not restored or dispatched");
 });
 
