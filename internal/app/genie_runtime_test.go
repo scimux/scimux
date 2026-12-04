@@ -373,12 +373,12 @@ func TestGenieSessionExitedUsesTheAvailableOwner(t *testing.T) {
 	}
 	a.workers = nil
 	structured := &Node{ID: "missing-structured", Agent: "codex", Transport: "codex"}
-	if !a.genieSessionExited(structured) {
-		t.Fatal("without a process owner, a saved structured node is exited")
+	if a.genieSessionExited(structured) {
+		t.Fatal("without a process owner, a saved structured node has uncertain liveness")
 	}
 	unknown := &Node{ID: "unsupported", Agent: "other", Transport: "other"}
-	if !a.genieSessionExited(unknown) {
-		t.Fatal("an unsupported node without an owner must be treated as exited")
+	if a.genieSessionExited(unknown) {
+		t.Fatal("an unsupported node without an owner has uncertain liveness")
 	}
 }
 
