@@ -51,6 +51,11 @@ for line in terminal_prompts():
  with open(path,'a') as f:
   f.write(json.dumps({'type':'user','timestamp':stamp(),'message':{'role':'user','content':text}})+'\n');f.flush()
   with open(os.environ['SCIMUX_SYNTHETIC_COUNTER'],'a') as count:count.write(json.dumps({'text':text})+'\n')
-  f.write(json.dumps({'type':'assistant','timestamp':stamp(),'message':{'role':'assistant','stop_reason':'end_turn','content':'Synthetic response '+str(sequence)}})+'\n');f.flush()
- print('Synthetic response '+str(sequence),end='\r\n',flush=True)
+  marker=os.environ.get('GENIE_TERMINAL_MARKER','')
+  if marker and marker in text:
+   f.write(json.dumps({'type':'assistant','timestamp':stamp(),'isApiErrorMessage':True,'error':'rate_limit','message':{'role':'assistant','stop_reason':'stop_sequence','content':'Synthetic provider limit'}})+'\n');f.flush()
+   print('Synthetic provider limit',end='\r\n',flush=True)
+  else:
+   f.write(json.dumps({'type':'assistant','timestamp':stamp(),'message':{'role':'assistant','stop_reason':'end_turn','content':'Synthetic response '+str(sequence)}})+'\n');f.flush()
+   print('Synthetic response '+str(sequence),end='\r\n',flush=True)
  hook('Stop',{'hook_event_name':'Stop','session_id':sid,'stop_hook_active':False})

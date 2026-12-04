@@ -851,6 +851,44 @@ func TestClaudeInterruptIsCompletedBoundary(t *testing.T) {
 	}
 }
 
+func TestLatestTerminalAPIErrorIsExactAndTerminalOnly(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "synthetic-terminal.jsonl")
+	terminal := `{"type":"assistant","isApiErrorMessage":true,"error":"rate_limit","message":{"role":"assistant","stop_reason":"stop_sequence","content":"Synthetic provider limit"}}`
+	if got, ok := TerminalAPIErrorLine([]byte(terminal)); !ok || got != "rate_limit" {
+		t.Fatalf("TerminalAPIErrorLine = (%q, %v), want rate_limit", got, ok)
+	}
+	for _, line := range []string{
+		`{"type":"assistant","error":"rate_limit","message":{"role":"assistant","stop_reason":"stop_sequence"}}`,
+		`{"type":"assistant","isApiErrorMessage":true,"error":"rate_limit","message":{"role":"assistant","stop_reason":"end_turn"}}`,
+		`{"type":"assistant","isApiErrorMessage":true,"error":"other","message":{"role":"assistant","stop_reason":"stop_sequence"}}`,
+		`{"type":"assistant","message":{"role":"assistant","stop_reason":"tool_use"}}`,
+		`{"type":"user","message":{"role":"user","content":"permission pending"}}`,
+	} {
+		if got, ok := TerminalAPIErrorLine([]byte(line)); ok {
+			t.Errorf("TerminalAPIErrorLine(%s) = %q, want no terminal API failure", line, got)
+		}
+	}
+	if err := os.WriteFile(path, []byte(terminal+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := LatestTerminalAPIError(path); !ok || got != "rate_limit" {
+		t.Fatalf("LatestTerminalAPIError = (%q, %v), want rate_limit", got, ok)
+	}
+	if err := os.WriteFile(path, []byte(terminal+"\n"+`{"type":"user","message":{"role":"user","content":"next question"}}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := LatestTerminalAPIError(path); ok {
+		t.Fatalf("a new user turn retained prior terminal error %q", got)
+	}
+	if err := os.WriteFile(path, []byte(terminal), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := LatestTerminalAPIError(path); ok {
+		t.Fatalf("an incomplete final record was accepted as terminal error %q", got)
+	}
+}
+
 func TestClaudeInterruptTextFallbackIsExact(t *testing.T) {
 	for _, tc := range []struct {
 		name    string

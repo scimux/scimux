@@ -8,6 +8,7 @@ import (
 	"strconv"
 
 	"github.com/scimux/scimux/internal/sessionlog"
+	"github.com/scimux/scimux/internal/transcript"
 )
 
 // genieAnswer is one final answer row of the current turn.
@@ -154,11 +155,14 @@ func (a *app) handleGenieAnswers(w http.ResponseWriter, r *http.Request) {
 	}
 	rows, steps, next := genieAnswerRowsForAgent(events, after, agent)
 	providerComplete := live != "active"
+	terminalError := ""
 	if n != nil && n.Agent == "claude" {
 		// Ask Claude's existing owner projection. Worker-managed sessions
 		// publish ReplyReady from the same chat projection; legacy sessions
 		// refresh that projection from their transcript tailer.
 		providerComplete = a.genieClaudeReplyReady(n)
+		terminalError = a.genieClaudeTerminalError(n)
+		providerComplete = providerComplete || terminalError != ""
 	}
 	if !providerComplete {
 		rows = nil
@@ -168,11 +172,16 @@ func (a *app) handleGenieAnswers(w http.ResponseWriter, r *http.Request) {
 		next = after
 	}
 	busy := a.genieIsBusy(g.ID)
-	if busy && genieTurnDoneAfter(events, providerComplete, a.genieTurnStartCursor(g.ID), agent) {
+	turnStart := a.genieTurnStartCursor(g.ID)
+	terminalForTurn := terminalError != "" && turnStart >= 0
+	if busy && (genieTurnDoneAfter(events, providerComplete, turnStart, agent) || (providerComplete && terminalForTurn)) {
 		a.genieEndTurn(g.ID)
 		busy = false
 	}
 	resp := map[string]any{"answers": rows, "steps": steps, "busy": busy, "next": next, "trust_needed": a.genieTrustNeeded(n)}
+	if terminalForTurn {
+		resp["terminal_error"] = terminalError
+	}
 	// Resolve through the existing lease and permission policy before exposing
 	// a human prompt. Ineligible, read-only, unknown, and failed requests remain
 	// pending and are still returned below for the inline decision UI.
@@ -186,6 +195,26 @@ func (a *app) handleGenieAnswers(w http.ResponseWriter, r *http.Request) {
 		resp["step_list"] = genieSteps(events, after)
 	}
 	writeJSON(w, resp)
+}
+
+func (a *app) genieClaudeTerminalError(n *Node) string {
+	if n == nil || n.Agent != "claude" {
+		return ""
+	}
+	path := n.Transcript
+	if !n.Adopted && a.workers != nil && a.workers.manages(n.ID) {
+		if workerPath := a.workers.State(n.ID).Transcript; workerPath != "" {
+			path = workerPath
+		}
+	}
+	if path == "" {
+		return ""
+	}
+	code, ok := transcript.LatestTerminalAPIError(path)
+	if !ok {
+		return ""
+	}
+	return code
 }
 
 func (a *app) genieClaudeReplyReady(n *Node) bool {

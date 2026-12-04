@@ -190,6 +190,76 @@ func ParseLine(line []byte) (Turn, bool) {
 	return Turn{}, false
 }
 
+// TerminalAPIErrorLine recognizes the one bounded terminal Claude API error
+// currently needed by Genie. It intentionally does not infer completion from
+// quiet output, tool boundaries, permission waits, or stop_sequence alone.
+func TerminalAPIErrorLine(line []byte) (string, bool) {
+	var row struct {
+		Type              string          `json:"type"`
+		IsAPIErrorMessage bool            `json:"isApiErrorMessage"`
+		Error             string          `json:"error"`
+		Message           json.RawMessage `json:"message"`
+	}
+	if json.Unmarshal(line, &row) != nil || row.Type != "assistant" {
+		return "", false
+	}
+	var msg struct {
+		Role              string `json:"role"`
+		StopReason        string `json:"stop_reason"`
+		IsAPIErrorMessage bool   `json:"isApiErrorMessage"`
+		Error             string `json:"error"`
+	}
+	if json.Unmarshal(row.Message, &msg) != nil || msg.Role != "assistant" || msg.StopReason != "stop_sequence" || !(row.IsAPIErrorMessage || msg.IsAPIErrorMessage) {
+		return "", false
+	}
+	code := row.Error
+	if code == "" {
+		code = msg.Error
+	}
+	if code != "rate_limit" {
+		return "", false
+	}
+	return code, true
+}
+
+// LatestTerminalAPIError reads only the final complete JSONL record. Transcript
+// files may be large, so answer polling never scans a full conversation.
+func LatestTerminalAPIError(path string) (string, bool) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", false
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || info.Size() == 0 {
+		return "", false
+	}
+	const tailLimit = 64 * 1024
+	start := info.Size() - tailLimit
+	if start < 0 {
+		start = 0
+	}
+	buf := make([]byte, info.Size()-start)
+	if _, err := f.ReadAt(buf, start); err != nil && err != io.EOF {
+		return "", false
+	}
+	if start > 0 {
+		if cut := bytes.IndexByte(buf, '\n'); cut >= 0 {
+			buf = buf[cut+1:]
+		} else {
+			return "", false
+		}
+	}
+	if len(buf) == 0 || buf[len(buf)-1] != '\n' {
+		return "", false
+	}
+	lines := bytes.Split(bytes.TrimSpace(buf), []byte{'\n'})
+	if len(lines) == 0 {
+		return "", false
+	}
+	return TerminalAPIErrorLine(lines[len(lines)-1])
+}
+
 const claudePastedContentPrefix = `<pasted_content id="`
 
 // unwrapClaudePastedContent removes Claude Code's transcript-only wrapper for

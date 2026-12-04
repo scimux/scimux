@@ -6754,6 +6754,36 @@ test("GW44 terminal API failure keeps the accepted question for one explicit ret
   h.feature.destroy();
 });
 
+test("an idle poll from the prior question cannot unlock or populate a newly accepted question", async () => {
+  let releaseOldPoll;
+  let asks = 0, answerReads = 0;
+  const h = createFeature({ extraDeps: { api: async path => {
+    if (path === "/api/genies") return { genies: [{ id: "ada-id", name: "Ada", default: true, node_id: "node-ada" }] };
+    if (path.endsWith("/warm")) return {};
+    if (path.endsWith("/ask")) { asks++; return {}; }
+    if (path.includes("/answers?")) {
+      answerReads++;
+      if (asks === 1 && answerReads === 4) return new Promise(resolve => { releaseOldPoll = resolve; });
+      if (asks === 1 && answerReads > 4) return { answers: [{ seq: 1, text: "First question answer" }], next: 1, busy: false };
+      if (asks === 2) return { answers: [], next: 1, busy: true };
+      return { answers: [], next: 0, busy: false };
+    }
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle(); await inputSearch(h, "Ada: first");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  h.flush(1000); await settle();
+  assert.equal(typeof releaseOldPoll, "function", "the prior idle poll is in flight");
+  await inputSearch(h, "second");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  assert.equal(asks, 2);
+  assert.equal(h.roots.searchinput.readOnly, true, "the accepted second question is locked");
+  releaseOldPoll({ answers: [{ seq: 2, text: "Late first-question alternative" }], next: 2, busy: false }); await settle();
+  assert.equal(h.roots.searchinput.readOnly, true, "late prior idle status cannot unlock the second question");
+  assert.doesNotMatch(h.roots.searchfeed.innerHTML, /Late first-question alternative/, "a prior owner answer is never attributed to the second question");
+  h.feature.destroy();
+});
+
 test("note replacement reports unavailable hashing instead of sending a patch", async () => {
   const toasts = [];
   let asked = false, replaces = 0;

@@ -1120,9 +1120,15 @@ export function createSearchFeature(deps){
         .sort((a, b) => a.seq - b.seq);
       mode.pending_permission = data?.pending_permission || null;
       mode.trust_needed = data?.trust_needed === true;
+      const terminalError = mode.accepted && data?.terminal_error === "rate_limit" ? data.terminal_error : "";
+      if (terminalError) {
+        mode.terminalError = terminalError;
+        mode.status = `${mode.name}: Claude hit a provider limit. Try again.`;
+        mode.statusSource = "terminal";
+      }
       const wasBusy = mode.busy;
       mode.busy = data?.busy === true;
-      if (wasBusy && !mode.busy && mode.accepted) {
+      if (wasBusy && !mode.busy && mode.accepted && !terminalError) {
         // A provider can publish another final row shortly after the first
         // one ends the busy period. Keep accepting rows for this question
         // until the user explicitly starts the next question.
@@ -1135,7 +1141,7 @@ export function createSearchFeature(deps){
       renderAll();
       scheduleGeniePoll(mode, seq, mode.busy ? 450 : 1000);
     }).catch(() => {
-      if (genieState !== mode || seq !== geniePollSeq) return;
+      if (genieState !== mode || seq !== geniePollSeq || revision !== mode.pollRevision) return;
       mode.status = "Answers are temporarily unavailable.";
       mode.statusSource = "poll";
       renderAll();
@@ -1163,6 +1169,7 @@ export function createSearchFeature(deps){
     mode.steps = 0;
     mode.step_list = [];
     mode.busy = true;
+    mode.terminalError = "";
     mode.status = "";
     mode.statusSource = "";
     root("searchinput").value = question;
@@ -1281,6 +1288,7 @@ export function createSearchFeature(deps){
       // definition. Its absence is the only name-independent proof of stop.
       mode.busy = false;
       mode.askDispatched = false;
+      mode.terminalError = "";
       mode.resetRequired = false;
       genieResetRequired.delete(mode.name.toLowerCase());
       return;
