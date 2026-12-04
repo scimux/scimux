@@ -1,6 +1,8 @@
 package app
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
@@ -149,10 +151,11 @@ func (a *app) handleNoteCreate(w http.ResponseWriter, r *http.Request) {
 // disturbs the title or another section — that is the partial-update contract
 // that makes concurrent rename + autosave safe.
 type notePatch struct {
-	Title      *string      `json:"title"`       // rename the note
-	Order      *int         `json:"order"`       // reposition the note among notes
-	AddSection *string      `json:"add_section"` // append a section with this title ("" → "Section N")
-	Section    *sectionEdit `json:"section"`
+	Title        *string      `json:"title"`       // rename the note
+	Order        *int         `json:"order"`       // reposition the note among notes
+	AddSection   *string      `json:"add_section"` // append a section with this title ("" → "Section N")
+	Section      *sectionEdit `json:"section"`
+	ExpectedHash string       `json:"expected_hash,omitempty"` // conditional body replacement (Genie context)
 }
 
 // sectionEdit targets one existing section by id: delete removes it, otherwise
@@ -193,6 +196,28 @@ func (a *app) handleNotePatch(w http.ResponseWriter, r *http.Request) {
 		a.noteError(w, err)
 		return
 	}
+	if body.ExpectedHash != "" {
+		if body.Section == nil || body.Section.Body == nil {
+			http.Error(w, "expected_hash requires a section body", http.StatusBadRequest)
+			return
+		}
+		current := ""
+		found := false
+		for i := range sh.Sections {
+			if sh.Sections[i].ID == body.Section.ID {
+				current, found = sh.Sections[i].Body, true
+				break
+			}
+		}
+		if !found {
+			http.Error(w, "note section not found", http.StatusNotFound)
+			return
+		}
+		if noteBodyHash(current) != body.ExpectedHash {
+			http.Error(w, "note changed", http.StatusConflict)
+			return
+		}
+	}
 	if body.Title != nil {
 		sh.Title = *body.Title
 	}
@@ -224,6 +249,11 @@ func (a *app) handleNotePatch(w http.ResponseWriter, r *http.Request) {
 		a.notes.TryCommit(id, notePatchCommitMessage(body))
 	}
 	writeJSON(w, sh)
+}
+
+func noteBodyHash(body string) string {
+	sum := sha256.Sum256([]byte(body))
+	return hex.EncodeToString(sum[:])
 }
 
 // notePatchWantsCommit reports whether this mutation is a versioning boundary.

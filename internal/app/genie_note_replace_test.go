@@ -1,26 +1,21 @@
 package app
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"net/http"
 	"testing"
-
-	"github.com/scimux/scimux/internal/notestore"
 )
-
-func noteBodyHash(text string) string {
-	sum := sha256.Sum256([]byte(text))
-	return hex.EncodeToString(sum[:])
-}
 
 func TestNotePatchExpectedHashRejectsStaleReplaceAndAcceptsCurrent(t *testing.T) {
 	a := newTestApp(t, &fakeTmux{})
 	note, err := a.notes.Create()
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	sec := note.AddSection("Plan")
 	sec.Body = "Original section"
-	if err := a.notes.Save(note); err != nil { t.Fatal(err) }
+	if err := a.notes.Save(note); err != nil {
+		t.Fatal(err)
+	}
 	h := newTestHandler(t, a)
 	stale := `{"expected_hash":"` + noteBodyHash("older section") + `","section":{"id":"` + sec.ID + `","body":"bad replacement","commit":true}}`
 	if rec := routeRequest(h, http.MethodPatch, "/api/notes/"+note.ID, stale, true); rec.Code != http.StatusConflict {
@@ -31,7 +26,13 @@ func TestNotePatchExpectedHashRejectsStaleReplaceAndAcceptsCurrent(t *testing.T)
 		t.Fatalf("current replacement = %d %s, want 200", rec.Code, rec.Body)
 	}
 	got, err := a.notes.Get(note.ID)
-	if err != nil { t.Fatal(err) }
-	if got.Sections[0].Body != "Replaced section" { t.Fatalf("body = %q", got.Sections[0].Body) }
-	_ = notestore.ErrNotFound
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, section := range got.Sections {
+		if section.ID == sec.ID && section.Body == "Replaced section" {
+			return
+		}
+	}
+	t.Fatalf("replacement missing from sections: %#v", got.Sections)
 }
