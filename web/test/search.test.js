@@ -5340,6 +5340,24 @@ test("Genie discovery and warm failures stay in the bar and answer polling repor
   assert.match(poll.roots.searchfeed.innerHTML, /Answers are temporarily unavailable/);
 });
 
+test("Genie ask keeps the question and reports a named retry status when its fresh cursor cannot load", async () => {
+  const calls = [];
+  const h = createFeature({ extraDeps: { api: async path => {
+    calls.push(path);
+    if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+    if (path.includes("/answers?")) throw new Error("offline");
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle();
+  nativeInputFocus(h);
+  await inputSearch(h, "Ada: count files"); await settle();
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  await settle();
+  assert.equal(h.roots.searchinput.value, "count files", "the question stays available to retry");
+  assert.match(h.roots.searchfeed.innerHTML, /Ada: Answers are temporarily unavailable\. Try again\./);
+  assert.equal(calls.some(path => path.endsWith("/ask")), false, "cursor failure never submits the prompt");
+});
+
 test("closing during warm invalidates late warm and answer responses before they can render", async () => {
   let releaseWarm, releaseAnswers;
   const warmPending = new Promise(resolve => { releaseWarm = resolve; });
