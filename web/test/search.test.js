@@ -49,6 +49,21 @@ test("search.js exports factory and pure helpers; no later-feature imports", () 
   assert.doesNotMatch(searchSrc, /test\/debug accessors|getSearchSeq|_openHit/);
 });
 
+test("GW-16 Genie replacement hashes reuse the existing People SHA helper", () => {
+  assert.match(searchSrc, /import \{ sha256Hex \} from "\.\/people-preparation\.js"/);
+  assert.match(searchSrc, /sha256Hex\(new TextEncoder\(\)\.encode\(text\), subtle\)/);
+  assert.doesNotMatch(searchSrc, /padStart\(2, "0"\)/);
+});
+
+test("GW-14 context chip bounds its label and keeps an accessible removal control", () => {
+  const layout = readFileSync(join(__dirname, "../css/layout.css"), "utf8");
+  assert.match(searchSrc, /class="geniecontextlabel"/);
+  assert.match(searchSrc, /aria-label="Remove context \$\{esc\(contextState\.label\)\}"/);
+  assert.match(layout, /\.geniecontextchip \{[^}]*max-width: 46%/s);
+  assert.match(layout, /\.geniecontextlabel \{[^}]*text-overflow: ellipsis/s);
+  assert.match(layout, /\.geniecontextremove \{ flex: none; \}/);
+});
+
 test("constants: min/max/debounce/recents caps and labels", () => {
   assert.equal(SEARCH_MIN, 2);
   assert.equal(SEARCH_MAX, 128);
