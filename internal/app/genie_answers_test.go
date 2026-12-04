@@ -249,6 +249,20 @@ func TestGenieWorkerClaudeUsesOwnerReplyReadyAfterProgressPoll(t *testing.T) {
 	}
 }
 
+func TestGenieClaudeReplyReadyFallsBackToTheLegacyChatProjection(t *testing.T) {
+	a := newTestApp(t, &fakeTmux{})
+	transcriptPath := filepath.Join(t.TempDir(), "adopted-claude.jsonl")
+	stamp := "2026-12-04T10:00:03Z"
+	appendLines(t, transcriptPath,
+		`{"type":"user","timestamp":"`+stamp+`","message":{"role":"user","content":"synthetic question"}}`,
+		`{"type":"assistant","timestamp":"`+stamp+`","message":{"role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"Completed answer."}]}}`,
+	)
+	n := &Node{ID: "adopted-claude", Agent: "claude", Adopted: true, Transcript: transcriptPath}
+	if !a.genieClaudeReplyReady(n) {
+		t.Fatal("adopted Claude reply readiness did not use the refreshed legacy chat projection")
+	}
+}
+
 func TestGenieClaudeShowsOnlyTranscriptCompletedAnswersAndKeepsSnapshotNeutral(t *testing.T) {
 	a := newTestApp(t, &fakeTmux{})
 	proc := &genieCountingProc{stubProc: &stubProc{}}
