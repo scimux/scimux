@@ -120,7 +120,7 @@ export function createGenieSettingsFeature(deps = {}){
     if (typeof doc?.createElement !== "function") return;
     const option = doc.createElement("option");
     option.value = value;
-    option.textContent = label || `Saved choice: ${value}`;
+    option.textContent = label;
     option.dataset.savedChoice = "true";
     select.appendChild(option);
   }
@@ -322,7 +322,6 @@ export function createGenieSettingsFeature(deps = {}){
     });
   }
   async function deleteGenie(id){
-    if (!api) return;
     setListStatus("Deleting Genie…");
     try {
       await api(`/api/genies/${encodeURIComponent(id)}`, { method: "DELETE" });
@@ -337,7 +336,7 @@ export function createGenieSettingsFeature(deps = {}){
   }
   async function trustGenie(id){
     const g = genies.find(item => item && item.id === id);
-    if (!g || !api) return;
+    if (!g) return;
     setListStatus(`Trusting ${g.name}’s folder…`);
     try {
       await api(`/api/genies/${encodeURIComponent(g.name)}/trust`, { method: "POST" });
