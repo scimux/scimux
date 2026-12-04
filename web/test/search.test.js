@@ -6692,6 +6692,42 @@ test("GW42 a confirmed deleted stable Genie id can close its old bar", async () 
   h.feature.destroy();
 });
 
+test("GW43 an Allow-triggered poll owns same-question status over an older pending reply", async () => {
+  let releaseOld, releaseCurrent;
+  let polls = 0, allow = false, asked = false;
+  const h = createFeature({ extraDeps: { api: async path => {
+    if (path === "/api/genies") return { genies: [{ id: "ada-id", name: "Ada", default: true }] };
+    if (path.endsWith("/ask")) { asked = true; return {}; }
+    if (path.endsWith("/key")) { allow = true; return {}; }
+    if (path.includes("/answers?")) {
+      polls++;
+      if (!asked) return { answers: [], busy: false, next: 0,
+        pending_permission: { request_id: "p1", title: "Read", options: [{ key: "y", kind: "allow" }] } };
+      if (polls === 2) return new Promise(resolve => { releaseOld = resolve; });
+      if (allow && polls === 3) return new Promise(resolve => { releaseCurrent = resolve; });
+      return allow ? { answers: [{ seq: 1, text: "Synthetic final" }], next: 1, busy: false }
+        : { answers: [], next: 0, busy: true, pending_permission: { request_id: "p1", title: "Read", options: [{ key: "y", kind: "allow" }] } };
+    }
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle(); await inputSearch(h, "Ada: inspect");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  for (let i = 0; i < 30 && !releaseOld; i++) await Promise.resolve();
+  assert.equal(typeof releaseOld, "function", "the older same-question poll is pending");
+  h.roots.searchoverlay.dispatch("keydown", { key: "ArrowDown", preventDefault(){}, stopPropagation(){} });
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  releaseOld({ answers: [], busy: true, next: 0,
+    pending_permission: { request_id: "p1", title: "Read", options: [{ key: "y", kind: "allow" }] } });
+  for (let i = 0; i < 30 && !releaseCurrent; i++) await Promise.resolve();
+  assert.equal(typeof releaseCurrent, "function", "the action's authoritative poll follows the older request");
+  assert.doesNotMatch(h.roots.searchfeed.innerHTML, /geniepermission/, "older permission state cannot repaint after Allow");
+  assert.equal(h.roots.searchinput.readOnly, true, "older busy state cannot unlock while authoritative poll is pending");
+  releaseCurrent({ answers: [{ seq: 1, text: "Synthetic final" }], next: 1, busy: false }); await settle();
+  assert.equal(h.roots.searchinput.readOnly, false);
+  assert.match(h.roots.searchfeed.innerHTML, /Synthetic final/);
+  h.feature.destroy();
+});
+
 test("note replacement reports unavailable hashing instead of sending a patch", async () => {
   const toasts = [];
   let asked = false, replaces = 0;
