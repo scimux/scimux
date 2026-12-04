@@ -208,6 +208,10 @@ test("bookmarkTabsHTML default escape and lane-color adapters", () => {
   const html = bookmarkTabsHTML("GENERAL", [{ id: "lane", name: "Lane" }]);
   assert.match(html, /data-ntab="lane"/);
   assert.match(html, /background:/);
+  const ctx = createFeature({ deps: { laneList: undefined } });
+  ctx.feature.bind();
+  ctx.feature.render();
+  ctx.feature.destroy();
 });
 
 test("bookmarkListHTML: empty, jump gate, comment class, action order", () => {
