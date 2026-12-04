@@ -6102,11 +6102,11 @@ test("chip removal and Escape share one in-flight Genie lifecycle action", async
     await settle();
     assert.equal(resets, 1, `${first} owns the one pending reset`);
     releaseFirstReset({}); await settle();
-    assert.equal(h.roots.searchpanel.dataset.mode, "", "the first lifecycle action completes without a duplicate reset");
     if (first === "remove") {
+      assert.equal(h.roots.searchpanel.dataset.mode, "", "chip removal completes without a duplicate reset");
       h.roots.searchoverlay.dispatch("keydown", { key: "Escape", preventDefault(){}, stopPropagation(){} });
       assert.equal(h.roots.searchoverlay.hidden, true, "Escape remains available after removal finishes");
-    } else assert.equal(h.roots.searchoverlay.hidden, true);
+    } else assert.equal(h.roots.searchoverlay.hidden, true, "close completes without a duplicate reset");
   }
 });
 

@@ -1275,7 +1275,7 @@ export function createSearchFeature(deps){
     if (!genieState) return;
     const mode = genieState;
     const question = mode.question || "";
-    if (mode.stopping) return;
+    if (mode.stopping || mode.closing) return;
     mode.stopping = true;
     endGenieSession(mode).then(() => {
       if (genieState !== mode) return;
@@ -1560,7 +1560,7 @@ export function createSearchFeature(deps){
     if (!isOpen()) return;
     if (genieState) {
       const mode = genieState;
-      if (mode.closing) return;
+      if (mode.closing || mode.stopping) return;
       mode.closing = true;
       ++geniePollSeq;
       if (geniePollTimer) { clearTimeoutFn(geniePollTimer); geniePollTimer = null; }
