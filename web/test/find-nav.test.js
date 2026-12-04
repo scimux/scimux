@@ -529,4 +529,7 @@ test("a hidden node with a retained log UID opens the ordinary preview; an unava
   assert.equal(findJumpTarget({ node: "deleted-chat", uid: "log-deleted" }, available), "preview");
   assert.equal(findJumpTarget({ node: "deleted-chat" }, available), "unavailable");
   assert.equal(findJumpTarget({ node: "visible-node", uid: "log-live" }, available), "chat");
+  assert.equal(findJumpTarget({ uid: "log-without-node" }, available), "preview");
+  assert.equal(findJumpTarget({}, available), "unavailable");
+  assert.equal(findJumpTarget(undefined, available), "unavailable");
 });
