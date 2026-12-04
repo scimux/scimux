@@ -4,6 +4,7 @@
 package app
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 
@@ -33,8 +34,25 @@ func (a *app) genieWarmStart(g genie) (*Node, error) {
 	for _, id := range evicted {
 		a.genieEvict(id)
 	}
-	if n := a.genieNode(g); n != nil && !a.genieSessionExited(n) {
-		return n, nil
+	if n := a.genieNode(g); n != nil {
+		if !a.genieSessionExited(n) {
+			if genieNodeMatches(n, g) {
+				return n, nil
+			}
+			if a.genieIsBusy(g.ID) {
+				return nil, errGenieBusy
+			}
+			pm := a.proc(n)
+			if pm == nil {
+				return nil, errors.New("cannot safely replace the warm Genie session: its owner is unavailable")
+			}
+			if err := pm.Kill(n.ID); err != nil {
+				return nil, fmt.Errorf("cannot replace the warm Genie session: %w", err)
+			}
+			if err := a.setGenieNodeID(g.ID, ""); err != nil {
+				return nil, err
+			}
+		}
 	}
 	n := &Node{Title: g.Name, Agent: g.Harness, Model: g.Model, Effort: g.Effort, Dir: g.ScratchDir}
 	if status, _, err := a.createNodeFor(n, nil, true); err != nil {
@@ -48,6 +66,10 @@ func (a *app) genieWarmStart(g genie) (*Node, error) {
 		return nil, err
 	}
 	return n, nil
+}
+
+func genieNodeMatches(n *Node, g genie) bool {
+	return n != nil && n.Agent == g.Harness && n.Model == g.Model && n.Effort == g.Effort && n.Dir == g.ScratchDir
 }
 
 // genieSessionExited checks the existing process manager's liveness before

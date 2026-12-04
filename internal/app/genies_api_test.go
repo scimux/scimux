@@ -206,8 +206,9 @@ func TestGenieConfigurationEditDefersBusyTurnAndRewarmsWithSavedConfig(t *testin
 	if next.ID == old.ID || next.Agent != "pi" || next.Model != "local/new" || next.Effort != "high" {
 		t.Fatalf("next warm node = %+v; want a fresh node using the saved configuration", next)
 	}
-	if !containsString(updated.Nodes, old.ID) || !containsString(updated.Nodes, next.ID) {
-		t.Fatalf("configuration edit lost connected history: nodes=%v old=%q new=%q", updated.Nodes, old.ID, next.ID)
+	afterWarm, err := a.listGenies()
+	if err != nil || len(afterWarm) != 1 || !containsString(afterWarm[0].Nodes, old.ID) || !containsString(afterWarm[0].Nodes, next.ID) {
+		t.Fatalf("configuration edit lost connected history: saved=%+v old=%q new=%q err=%v", afterWarm, old.ID, next.ID, err)
 	}
 	launches, prompts := proc.counts()
 	if launches != 2 || len(prompts) != 0 {

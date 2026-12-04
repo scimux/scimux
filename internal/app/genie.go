@@ -134,6 +134,7 @@ func (r genieRefusal) Error() string { return "genie refused: " + r.Reason }
 
 var (
 	errGenieNotFound = errors.New("genie not found")
+	errGenieBusy     = errors.New("Genie is answering; retry when it is done")
 	// errGeniesDamaged is returned for a genies.json that cannot be read. Such a
 	// file is never overwritten, so a write cannot silently lose the Genies.
 	errGeniesDamaged = errors.New("genies.json is damaged and is not overwritten")

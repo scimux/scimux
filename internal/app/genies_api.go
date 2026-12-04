@@ -67,7 +67,17 @@ func (a *app) handleGenieUpdate(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "genie must be a JSON object", http.StatusBadRequest)
 		return
 	}
+	// Serialize the in-flight check with genieBeginTurn. Once the saved config
+	// changes, genieWarmStart can retire a mismatched warm node before any next
+	// question is delivered.
+	a.genieWarmMu.Lock()
+	if a.genieBusy[r.PathValue("id")] {
+		a.genieWarmMu.Unlock()
+		http.Error(w, "Genie is answering; retry the edit when it is done", http.StatusConflict)
+		return
+	}
 	g, err := a.updateGenie(r.PathValue("id"), in)
+	a.genieWarmMu.Unlock()
 	if err != nil {
 		genieStoreError(w, err)
 		return
@@ -95,6 +105,8 @@ func genieStoreError(w http.ResponseWriter, err error) {
 		writeJSONStatus(w, http.StatusBadRequest, refusal)
 	case errors.Is(err, errGenieNotFound):
 		http.Error(w, err.Error(), http.StatusNotFound)
+	case errors.Is(err, errGenieBusy):
+		http.Error(w, err.Error(), http.StatusConflict)
 	default:
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 	}
