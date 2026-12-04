@@ -599,6 +599,44 @@ func TestGenieEvictionReportsAStorageFailureAfterStoppingOwner(t *testing.T) {
 	}
 }
 
+func TestGenieEvictionEndsAnUndispatchedTurn(t *testing.T) {
+	a := newTestApp(t, &fakeTmux{})
+	proc := &genieCountingProc{stubProc: &stubProc{}}
+	a.testProc = proc
+	g, err := a.createGenie(genieInput{Name: "Ada", Harness: "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.genieWarmStart(g); err != nil {
+		t.Fatal(err)
+	}
+	proc.setLive("active")
+	proc.stubProc.mu.Lock()
+	proc.stubProc.hasSession = true
+	proc.stubProc.mu.Unlock()
+	if !a.genieBeginTurn(g.ID) {
+		t.Fatal("begin synthetic preparation turn")
+	}
+	if got := a.genieTurnStartCursor(g.ID); got != -1 {
+		t.Fatalf("preparation cursor = %d, want undispatched", got)
+	}
+	if err := a.genieEvict(g.ID); err != nil {
+		t.Fatalf("evict preparation owner: %v", err)
+	}
+	a.genieWarmMu.Lock()
+	busy := a.genieBusy[g.ID]
+	a.genieWarmMu.Unlock()
+	if busy {
+		t.Fatal("successful owner eviction left the undispatched turn locked")
+	}
+	if got := a.genieWarm.warm(); len(got) != 0 {
+		t.Fatalf("warm owners after eviction = %v, want none", got)
+	}
+	if _, prompts := proc.counts(); len(prompts) != 0 {
+		t.Fatalf("eviction sent prompts during preparation: %v", prompts)
+	}
+}
+
 func TestGenieDeleteWhileTurnIsBusyRetainsTheRecord(t *testing.T) {
 	a := newTestApp(t, &fakeTmux{})
 	g, err := a.createGenie(genieInput{Name: "Ada", Harness: "codex"})
