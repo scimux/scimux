@@ -66,6 +66,7 @@ export function captureGenieContext(value = {}){
   for (const key of ["noteId", "sectionId", "originalBody", "start", "end"]){
     if (value[key] !== undefined) context[key] = value[key];
   }
+  if (value.selected === true || kind === "selection") context.selected = true;
   context.label = contextChipLabel(context, limit);
   return context;
 }
@@ -79,7 +80,7 @@ function contextChipLabel(context, limit = GENIE_CONTEXT_LIMIT){
 }
 
 export function genieContextChip(context){ return context?.label || ""; }
-export function plainSearchSeed(context){ return context?.kind === "selection" ? String(context.text || "") : ""; }
+export function plainSearchSeed(context){ return context?.kind === "selection" || context?.selected === true ? String(context.text || "") : ""; }
 
 export function addContextToVisit(visit = {}, context){
   return { ...visit, context: context || null };
@@ -100,9 +101,9 @@ export function captureGenieContextFromSources({ activeElement, noteContext, sel
   if (selectedText){
     const anchor = selection.anchorNode?.nodeType === 1 ? selection.anchorNode : selection.anchorNode?.parentElement;
     const turn = anchor?.closest?.(".turn");
-    if (turn) return { kind: "message", text: selectedText, chat };
+    if (turn) return { kind: "message", text: selectedText, chat, selected: true };
     if (activeElement?.id === "prompt" || activeElement?.closest?.("#prompt"))
-      return { kind: "draft", text: selectedText };
+      return { kind: "draft", text: selectedText, selected: true };
   }
   if (messageContext) return messageContext;
   return draft ? { kind: "draft", text: draft } : null;

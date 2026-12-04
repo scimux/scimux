@@ -1366,19 +1366,27 @@ export function createSearchFeature(deps){
     /* The focus starts in the field. A visit that was left comes back as it was (U-7);
        any other open is a new visit with its own frozen origin. */
     const visit = fnav.returnTo;
+    const freshSelection = capturedContext && (capturedContext.kind === "selection" || capturedContext.selected === true);
     fnav = { ...fnav, zone: nav.ZONE_FIELD, chooser: null };
     syncWide();
-    if (visit) restoreVisit(visit);
+    if (visit && !freshSelection) restoreVisit(visit);
     else {
       /* a new visit: its origin is frozen now (a dismissed visit already left the field empty) */
+      if (freshSelection) fnav = { ...fnav, returnTo: null };
       origin = typeof d.origin === "function" ? d.origin() : null;
       visitNow = now();
       contextState = capturedContext ? captureGenieContext(capturedContext) : null;
       contextSeed = plainSearchSeed(contextState);
-      if (contextSeed) root("searchinput").value = contextSeed;
+      if (contextSeed) {
+        const input = root("searchinput");
+        input.value = contextSeed;
+        /* Native typing and paste replace the selected seed while the context chip stays. */
+        if (typeof input.setSelectionRange === "function") input.setSelectionRange(0, contextSeed.length);
+        else { input.selectionStart = 0; input.selectionEnd = contextSeed.length; }
+      }
       const val = composed();
-      if (normalizeSearchQuery(val).length < SEARCH_MIN && !bareCategory(val)) searchBlank();
-      renderAll();
+      if (normalizeSearchQuery(val).length < SEARCH_MIN && !bareCategory(val)) { searchBlank(); renderAll(); }
+      else runFind(val, !!bareCategory(val));
     }
     rAF(() => focusZone());
   }

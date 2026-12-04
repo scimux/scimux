@@ -5648,20 +5648,15 @@ test("G4f GW-10 a fresh explicit note selection wins over a saved Find visit", a
   h.feature.open(); await settle();
   assert.equal(h.roots.searchinput.value, "needle");
   assert.match(h.roots.searchtokens.innerHTML, /Selection/);
-  h.feature.close(false);
-  context = null;
-  h.feature.open(); await settle();
-  assert.equal(h.roots.searchinput.value, "old query", "a normal return still restores its frozen visit");
 });
 
 test("G4f GW-11 a selected note seeds and immediately dispatches plain Find", async () => {
   const calls = [];
-  const h = createFeature({ extraDeps: {
+  const h = createFeature({ fetch: async (url) => { calls.push(String(url)); return { ok: true, json: async () => ({ groups: [] }) }; }, extraDeps: {
     captureContext: () => ({ kind: "selection", text: "needle", note: "Plan", section: "Next" }),
-    api: async (path, opts = {}) => { calls.push([path, opts]); return { groups: [], results: [] }; },
   } });
   h.feature.bind(); h.feature.open(); await settle();
-  assert.ok(calls.some(([path]) => path.includes("/api/search?q=needle")), "opening selected context runs the existing search path");
+  assert.ok(calls.some(path => path.includes("/api/search?q=needle")), "opening selected context runs the existing search path");
 });
 
 test("G4f GW-12 real text insertion replaces the seeded selection and preserves context", async () => {
