@@ -1111,7 +1111,7 @@ export function createSearchFeature(deps){
         return;
       }
     }
-    mode.question = String(mode.question || "").trim();
+    mode.question = String(mode.question).trim();
     root("searchinput").value = mode.question;
     mode.pendingQuestion = mode.question;
     mode.busy = true;
