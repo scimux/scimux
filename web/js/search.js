@@ -980,7 +980,7 @@ export function createSearchFeature(deps){
       defaultPlaceholder: input.dataset?.defaultPlaceholder || input.placeholder || "Search, or type type: in: from:",
       answers: [], steps: 0, step_list: [], next: 0, pending_permission: null, trust_needed: false,
       busy: false, warming: false, accepted: false, cursorReady: false, cursorPromise: null,
-      status: "", zone: nav.ZONE_FIELD, selected: 0 };
+      status: "", statusSource: "", zone: nav.ZONE_FIELD, selected: 0 };
     fnav = { ...fnav, zone: nav.ZONE_FIELD, chooser: null, rows: [], selected: 0, cursor: "", pending: 0 };
     root("searchpanel").dataset.mode = "genie";
     renderAll();
@@ -1093,12 +1093,16 @@ export function createSearchFeature(deps){
         mode.pendingQuestion = "";
         root("searchinput").value = "";
       }
-      mode.status = "";
+      if (mode.statusSource === "poll") {
+        mode.status = "";
+        mode.statusSource = "";
+      }
       renderAll();
       scheduleGeniePoll(mode, seq, mode.busy ? 450 : 1000);
     }).catch(() => {
       if (genieState !== mode || seq !== geniePollSeq) return;
       mode.status = "Answers are temporarily unavailable.";
+      mode.statusSource = "poll";
       renderAll();
       scheduleGeniePoll(mode, seq, 1200);
     });
@@ -1123,6 +1127,7 @@ export function createSearchFeature(deps){
     mode.pendingQuestion = mode.question;
     mode.busy = true;
     mode.status = "";
+    mode.statusSource = "";
     renderAll();
     try {
       mode.askPromise = Promise.resolve(genieAPI(`/api/genies/${encodeURIComponent(mode.name)}/ask`, {
@@ -1226,6 +1231,7 @@ export function createSearchFeature(deps){
       if (genieState !== mode || !mode) return;
       if (err?.status === 409) {
         mode.status = "The note changed — copy instead";
+        mode.statusSource = "action";
         renderAll();
       } else if (typeof d.toast === "function") d.toast("Could not replace the note.");
     }
