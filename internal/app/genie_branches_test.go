@@ -327,6 +327,88 @@ func TestGenieBranchCoverageForAbsentRuntimeNodeAndStoreOutcomes(t *testing.T) {
 	}
 }
 
+func TestGenieAskFreshConfigurationRejectsDamagedAndMissingRecords(t *testing.T) {
+	a := newTestApp(t, &fakeTmux{})
+	g, err := a.createGenie(genieInput{Name: "Ada", Harness: "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(a.geniesPath, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.genieAskFreshConfiguration(g); !errors.Is(err, errGeniesDamaged) {
+		t.Fatalf("fresh configuration from damaged file = %v, want damaged", err)
+	}
+	if err := a.writeGenies(nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.genieAskFreshConfiguration(g); !errors.Is(err, errGenieNotFound) {
+		t.Fatalf("fresh configuration after deletion = %v, want not found", err)
+	}
+}
+
+type genieKillErrorProc struct {
+	*genieCountingProc
+	err    error
+	damage string
+}
+
+func (p *genieKillErrorProc) Kill(id string) error {
+	if p.damage != "" {
+		_ = os.WriteFile(p.damage, []byte("{not json"), 0o600)
+	}
+	if p.err != nil {
+		return p.err
+	}
+	return p.genieCountingProc.Kill(id)
+}
+
+func TestGenieWarmReplacementRefusesBusyOrUnknownOwnership(t *testing.T) {
+	for _, mode := range []string{"busy", "owner unavailable", "kill failed", "binding failed"} {
+		t.Run(mode, func(t *testing.T) {
+			a := newTestApp(t, &fakeTmux{})
+			baseProc := &genieCountingProc{stubProc: &stubProc{}}
+			a.testProc = baseProc
+			g, err := a.createGenie(genieInput{Name: "Ada", Harness: "codex"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			n, err := a.genieWarmStart(g)
+			if err != nil {
+				t.Fatal(err)
+			}
+			updated, err := a.updateGenie(g.ID, genieInput{Name: "Ada", Harness: "claude", Model: "claude-sonnet"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if mode == "busy" {
+				if !a.genieBeginTurn(g.ID) {
+					t.Fatal("setup: turn did not acquire lock")
+				}
+				defer a.genieEndTurn(g.ID)
+			} else if mode == "owner unavailable" {
+				a.testProc = nil
+				a.mu.Lock()
+				a.live[n.ID] = "active"
+				a.mu.Unlock()
+			} else if mode == "kill failed" {
+				a.testProc = &genieKillErrorProc{genieCountingProc: baseProc, err: errors.New("synthetic kill failure")}
+			} else {
+				a.testProc = &genieKillErrorProc{genieCountingProc: baseProc, damage: a.geniesPath}
+			}
+			if _, err := a.genieWarmStart(updated); err == nil {
+				t.Fatalf("%s replacement unexpectedly succeeded", mode)
+			}
+			if mode == "busy" || mode == "owner unavailable" || mode == "kill failed" {
+				current, readErr := a.listGenies()
+				if readErr != nil || len(current) != 1 || current[0].Harness != "claude" {
+					t.Fatalf("saved configuration changed on %s refusal: %+v, %v", mode, current, readErr)
+				}
+			}
+		})
+	}
+}
+
 func TestGenieBranchCoverageForDamagedIndexAndWriteReads(t *testing.T) {
 	a := genieApp(t)
 	if err := os.MkdirAll(filepath.Dir(a.geniesPath), 0o700); err != nil {
