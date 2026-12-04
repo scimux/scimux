@@ -31,11 +31,11 @@ test('structural parsing skips comments without joining fragments into new eleme
   assert.equal(ids.get('visible').text, 'kept');
 });
 
-test('five native menu sections have exact order, defaults, unique IDs and content ownership', () => {
+test('six native menu sections have exact order, defaults, unique IDs and content ownership', () => {
   const { ids } = markup(), menu = ids.get('menu');
   const sections = menu.children.filter(e => e.tag === 'details');
-  assert.deepEqual(sections.map(e => e.children[0].text.trim()), ['ABOUT', 'REMOTE', 'SHARING', 'HARNESSES', 'PREFERENCES']);
-  assert.deepEqual(sections.map(e => 'open' in e.attrs), [true, false, false, false, false]);
+  assert.deepEqual(sections.map(e => e.children[0].text.trim()), ['ABOUT', 'REMOTE', 'SHARING', 'HARNESSES', 'GENIES', 'PREFERENCES']);
+  assert.deepEqual(sections.map(e => 'open' in e.attrs), [true, false, false, false, false, false]);
   assert.ok('hidden' in ids.get('m_remote').attrs);
   assert.ok('hidden' in ids.get('m_sharing').attrs);
   assert.ok(sections.every(e => !('name' in e.attrs)), 'sections must expand independently');
@@ -43,6 +43,7 @@ test('five native menu sections have exact order, defaults, unique IDs and conte
   for (const id of ['m_devices', 'm_pair', 'm_pair_note', 'm_unlink', 'm_unlink_note', 'm_homescreen']) assert.equal(owner(ids.get(id)), 'm_remote', id);
   for (const id of ['m_team_servers', 'm_team_add', 'm_team_form', 'm_team_link', 'm_team_name', 'm_team_join', 'm_team_cancel', 'm_team_note', 'm_team_live']) assert.equal(owner(ids.get(id)), 'm_sharing', id);
   for (const id of ['m_harnesses', 'm_vibe_inspect_row', 'm_vibe_inspect', 'm_hnote', 'm_hcheck']) assert.equal(owner(ids.get(id)), 'm_harness_section', id);
+  for (const id of ['m_genies_list', 'm_genies_status', 'm_genies_retry', 'm_genie_add']) assert.equal(owner(ids.get(id)), 'm_genies', id);
   for (const id of ['m_external_attachments', 'm_external_attachments_note', 'm_accent_harness_logos']) assert.equal(owner(ids.get(id)), 'm_attachment_settings', id);
   const harness = ids.get('m_harness_section');
   assert.equal(harness.children.at(-1).attrs.id, 'm_hcheck');
