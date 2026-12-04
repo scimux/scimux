@@ -1401,12 +1401,17 @@ Genie is `404`.
 
 Reads the Genie's current turn from its ordinary session log. `after` is a
 cursor (default `0`); rows with a sequence number at or after it are returned,
-and `next` is the cursor for the following poll. `answers` holds the final
-assistant text rows after the last question, so a Genie may return several
-alternatives. Tool steps are a collapsed `steps` count; `steps=1` adds
+and `next` is the cursor for the following poll. `answers` holds completed
+assistant answer rows after the last question, so a Genie may return several
+alternatives. Provider progress/commentary is withheld until the turn's
+completion boundary is available. Assistant records before a structured tool
+step are not answer rows; the Claude transcript's explicit `end_turn` boundary
+and user tool-result boundary are used for Claude. Application-owned
+`application_snapshot` tool records remain non-turn audit entries and do not
+hide a completed answer or count as a Genie step. Tool steps are a collapsed `steps` count; `steps=1` adds
 `step_list` with each step's `seq`, `title` and `kind`. `busy` is true while the
-question runs. When the turn has finished (an answer follows the question and
-the agent is not active), the lock is released and `busy` is false. A bad
+question runs. Once the provider completion boundary and a final answer are
+available, the lock is released and `busy` is false. A bad
 `after` is `400`; an unknown Genie is `404`. The response also includes `trust_needed` while a Claude Genie waits for workspace trust.
 
 `pending_permission` is present while the Genie's agent waits on a permission

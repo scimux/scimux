@@ -37,14 +37,29 @@ func genieTurnStart(events []sessionlog.Event) int {
 // genieAnswerRows returns the final assistant rows of the current turn with
 // seq >= after, the number of tool steps in the turn, and the next cursor.
 func genieAnswerRows(events []sessionlog.Event, after int) ([]genieAnswer, int, int) {
+	return genieAnswerRowsForAgent(events, after, "")
+}
+
+func genieAnswerRowsForAgent(events []sessionlog.Event, after int, agent string) ([]genieAnswer, int, int) {
 	rows := []genieAnswer{}
 	steps := 0
 	for i := genieTurnStart(events) + 1; i < len(events); i++ {
 		switch events[i].T {
 		case "tool":
+			if events[i].Tool != nil && events[i].Tool.Kind == "application_snapshot" {
+				continue
+			}
 			steps++
+			// Structured provider projections preserve event order: an
+			// assistant message before a tool belongs to progress, while the
+			// completed messages after the last tool are the answer set. Claude
+			// transcript mirroring records tool stamps after its turns, so its
+			// canonical tool timestamp filters the corresponding assistant row.
+			if agent != "claude" {
+				rows = rows[:0]
+			}
 		case "assistant":
-			if i >= after && events[i].Text != "" {
+			if i >= after && events[i].Text != "" && !(agent == "claude" && genieClaudeProgressBeforeTool(events, i)) {
 				rows = append(rows, genieAnswer{Seq: i, Text: events[i].Text})
 			}
 		}
@@ -52,45 +67,53 @@ func genieAnswerRows(events []sessionlog.Event, after int) ([]genieAnswer, int, 
 	return rows, steps, len(events)
 }
 
+// genieClaudeProgressBeforeTool uses the canonical transcript projection's
+// shared timestamp for a Claude assistant tool-use record and its ToolStamp.
+// The mirror appends tool stamps after turns, so timestamps preserve the only
+// source-owned ordering evidence available in the unchanged session-log shape.
+func genieClaudeProgressBeforeTool(events []sessionlog.Event, assistant int) bool {
+	stamp := events[assistant].Time
+	if stamp == "" {
+		return false
+	}
+	for i := range events {
+		if events[i].T == "tool" && events[i].Tool != nil && events[i].Tool.Kind != "application_snapshot" && events[i].Time == stamp {
+			return true
+		}
+	}
+	return false
+}
+
 // genieSteps lists the tool steps of the current turn with seq >= after. It is
 // returned only when the caller opts in; the collapsed count is the default.
 func genieSteps(events []sessionlog.Event, after int) []genieStep {
 	steps := []genieStep{}
 	for i := genieTurnStart(events) + 1; i < len(events); i++ {
-		if events[i].T == "tool" && events[i].Tool != nil && i >= after {
+		if events[i].T == "tool" && events[i].Tool != nil && events[i].Tool.Kind != "application_snapshot" && i >= after {
 			steps = append(steps, genieStep{Seq: i, Title: events[i].Tool.Title, Kind: events[i].Tool.Kind})
 		}
 	}
 	return steps
 }
 
-// genieTurnDone reports whether the current turn has finished: an answer
-// follows the last question, and the agent is not active.
+// genieTurnDone reports whether the current turn has a completed answer and
+// the structured provider is quiet.
 func genieTurnDone(events []sessionlog.Event, live string) bool {
-	start := genieTurnStart(events)
-	if start < 0 || live == "active" {
+	if live == "active" {
 		return false
 	}
-	for i := start + 1; i < len(events); i++ {
-		if events[i].T == "assistant" && events[i].Text != "" {
-			return true
-		}
-	}
-	return false
+	rows, _, _ := genieAnswerRows(events, 0)
+	return len(rows) > 0
 }
 
 // genieTurnDoneAfter ignores completed answers already in the log when a new
 // Genie question has acquired the lock but has not written its own events yet.
-func genieTurnDoneAfter(events []sessionlog.Event, live string, after int) bool {
-	if after < 0 || live == "active" {
+func genieTurnDoneAfter(events []sessionlog.Event, providerComplete bool, after int, agent string) bool {
+	if after < 0 || !providerComplete {
 		return false
 	}
-	for i := after; i < len(events); i++ {
-		if events[i].T == "assistant" && events[i].Text != "" {
-			return true
-		}
-	}
-	return false
+	rows, _, _ := genieAnswerRowsForAgent(events, after, agent)
+	return len(rows) > 0
 }
 
 // handleGenieAnswers reads the Genie's current turn: final answer rows from
@@ -123,9 +146,24 @@ func (a *app) handleGenieAnswers(w http.ResponseWriter, r *http.Request) {
 			live = pm.Live(n.ID)
 		}
 	}
-	rows, steps, next := genieAnswerRows(events, after)
+	agent := ""
+	if n != nil {
+		agent = n.Agent
+	}
+	rows, steps, next := genieAnswerRowsForAgent(events, after, agent)
+	providerComplete := live != "active"
+	if n != nil && n.Agent == "claude" {
+		// Claude can be quiet while it is waiting on a tool result. Its
+		// transcript tailer exposes the provider's explicit end_turn boundary;
+		// a visible assistant role alone is not completion evidence.
+		tl := a.tailerFor(n)
+		providerComplete = tl != nil && tl.EndTurn()
+	}
+	if !providerComplete {
+		rows = nil
+	}
 	busy := a.genieIsBusy(g.ID)
-	if busy && genieTurnDoneAfter(events, live, a.genieTurnStartCursor(g.ID)) {
+	if busy && genieTurnDoneAfter(events, providerComplete, a.genieTurnStartCursor(g.ID), agent) {
 		a.genieEndTurn(g.ID)
 		busy = false
 	}

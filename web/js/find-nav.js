@@ -12,6 +12,8 @@
  * request, so a late page of an older query or generation never repaints.
  */
 
+import { jumpAddressDecision } from "./bookmarks.js";
+
 export const ZONE_FIELD = "field";
 export const ZONE_LIST = "list";
 export const ZONE_PREVIEW = "preview";
@@ -23,9 +25,10 @@ export const PREFETCH = 5;
    Activities list. Prefer the normal live preview for that address; it keeps
    the deleted/unavailable decision in the existing preview endpoint. */
 export function findJumpTarget(result, nodeAvailable) {
-  if (!result?.node) return result?.uid ? "preview" : "unavailable";
-  if (nodeAvailable(result.node)) return "chat";
-  return result.uid ? "preview" : "unavailable";
+  const decision = jumpAddressDecision(result, nodeAvailable);
+  if (decision.kind === "live") return "chat";
+  if (decision.kind === "archived") return "preview";
+  return "unavailable";
 }
 
 const NAV_EFFECT = Object.freeze({ focus: "focus", show: "show", jump: "jump", preview: "preview",

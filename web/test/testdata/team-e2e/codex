@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 # Synthetic offline JSON-RPC fixture. Never delegates to an installed CLI.
-import json, os, sys, time
+import base64, json, os, sys, time
 if os.path.basename(sys.argv[0]) != 'codex': sys.exit(127)
 if sys.argv[1:] == ['--version']:
     print('synthetic-codex 1.0'); sys.exit(0)
@@ -48,6 +48,13 @@ def wait_for_held_interrupt(thread_id, turn_id):
 def synthetic_svg():
     with open(os.path.join(os.getcwd(),'synthetic-answer.svg'),'w') as image:
         image.write('<svg xmlns="http://www.w3.org/2000/svg" width="96" height="48" viewBox="0 0 96 48"><rect width="96" height="48" fill="#dcefeb"/><path d="M8 38 30 22l16 9 22-20 20 15" fill="none" stroke="#087e78" stroke-width="4"/></svg>')
+def synthetic_answer_assets():
+    # A tiny independently synthetic 2×2 PNG plus real UTF-8 text bytes for
+    # the existing asset ingest and attachment-rendering paths.
+    with open(os.path.join(os.getcwd(),'synthetic-answer.png'),'wb') as image:
+        image.write(base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEUlEQVR4nGP4z8DwH4QZYAwAR8oH+WdZbrcAAAAASUVORK5CYII='))
+    with open(os.path.join(os.getcwd(),'synthetic-answer.txt'),'w',encoding='utf-8',newline='') as text:
+        text.write('Synthetic text asset for rendering.\n')
 for line in sys.stdin:
     req=json.loads(line); method=req.get('method'); params=req.get('params',{})
     if method == 'initialize': result={'userAgent':'synthetic'}
@@ -78,7 +85,15 @@ for line in sys.stdin:
         if '[tool-step]' in text:
             completed(params['threadId'],tid,{'type':'reasoning','id':'reason-'+str(turn),'text':'Synthetic private reasoning'})
             completed(params['threadId'],tid,{'type':'commandExecution','id':'read-'+str(turn),'command':'synthetic read','status':'completed'})
-        if '[write-permission]' in text:
+        if '[progress-tool-finals]' in text:
+            completed(params['threadId'],tid,{'type':'agentMessage','id':'progress-'+str(turn),'text':'Synthetic progress commentary.'})
+            completed(params['threadId'],tid,{'type':'commandExecution','id':'progress-read-'+str(turn),'command':'synthetic read','status':'completed'})
+            completed(params['threadId'],tid,{'type':'agentMessage','id':'final-'+str(turn)+'-a','text':'Synthetic completed answer A.'})
+            completed(params['threadId'],tid,{'type':'agentMessage','id':'final-'+str(turn)+'-b','text':'Synthetic completed answer B.'})
+        elif '[asset-answer]' in text:
+            synthetic_answer_assets()
+            completed(params['threadId'],tid,{'type':'agentMessage','id':'asset-'+str(turn),'text':'Synthetic assets: ![Synthetic raster](synthetic-answer.png) · [Synthetic notes](synthetic-answer.txt)'})
+        elif '[write-permission]' in text:
             decision=approval_decision(params['threadId'],tid,turn)
             if decision == 'interrupt':
                 note('turn/completed',{'threadId':params['threadId'],'turn':{'id':tid,'status':'interrupted'}})
@@ -99,6 +114,7 @@ for line in sys.stdin:
             answer=os.environ.get('SCIMUX_SYNTHETIC_ANSWER','Synthetic response '+str(turn))
             completed(params['threadId'],tid,{'type':'agentMessage','id':'msg-'+str(turn),'text':answer})
         note('turn/completed',{'threadId':params['threadId'],'turn':{'id':tid,'status':'completed'}})
+        if os.environ.get('SCIMUX_SYNTHETIC_ONESHOT') == '1': break
         continue
     elif method == 'turn/interrupt':
         with open(os.environ['SCIMUX_SYNTHETIC_COUNTER']+'.controls','a') as out: out.write(json.dumps({'method':method})+'\n')

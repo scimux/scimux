@@ -19,7 +19,7 @@ function runTurn(prompt, { decision = "", env = {} } = {}) {
   if (decision) requests.push({ id: "synthetic-approval-1", result: { decision } });
   const child = spawnSync("python3", [fixture, "app-server", "--stdio"], {
     cwd,
-    env: { ...process.env, SCIMUX_SYNTHETIC_COUNTER: counter, ...env },
+    env: { ...process.env, SCIMUX_SYNTHETIC_COUNTER: counter, SCIMUX_SYNTHETIC_ONESHOT: "1", ...env },
     input: requests.map(request => JSON.stringify(request)).join("\n") + "\n",
     encoding: "utf8",
     timeout: 5000,
@@ -122,7 +122,7 @@ test("synthetic Codex fixture acknowledges an interrupt during a held turn and a
   ];
   try {
     const child = spawnSync("python3", [fixture, "app-server", "--stdio"], {
-      cwd, env: { ...process.env, SCIMUX_SYNTHETIC_COUNTER: counter },
+      cwd, env: { ...process.env, SCIMUX_SYNTHETIC_COUNTER: counter, SCIMUX_SYNTHETIC_ONESHOT: "1" },
       input: requests.map(request => JSON.stringify(request)).join("\n") + "\n",
       encoding: "utf8", timeout: 5000,
     });

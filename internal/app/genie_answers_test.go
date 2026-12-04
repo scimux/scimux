@@ -48,6 +48,57 @@ func TestGenieAnswerRowsDiscardProgressBeforeToolsAndKeepFinalsAfterSnapshot(t *
 	}
 }
 
+func TestGenieAnswerRowsHandlesToolWithoutProjectionDetails(t *testing.T) {
+	events := []sessionlog.Event{
+		{T: "user", Text: "question"},
+		{T: "tool"},
+		{T: "assistant", Text: "final"},
+	}
+	rows, steps, _ := genieAnswerRows(events, 0)
+	if len(rows) != 1 || rows[0].Text != "final" || steps != 1 {
+		t.Fatalf("rows=%+v steps=%d; an unknown tool record remains a collapsed step", rows, steps)
+	}
+}
+
+func TestGenieClaudeProgressClassificationUsesExactToolStamp(t *testing.T) {
+	assistant := sessionlog.Event{T: "assistant", Time: "2026-12-04T10:00:01Z", Text: "commentary"}
+	if genieClaudeProgressBeforeTool([]sessionlog.Event{assistant}, 0) {
+		t.Fatal("assistant without a tool timestamp was classified as progress")
+	}
+	assistant.Time = ""
+	events := []sessionlog.Event{
+		assistant,
+		{T: "tool", Time: "2026-12-04T10:00:02Z", Tool: &sessionlog.ToolEvent{ID: "different-time"}},
+		{T: "tool", Time: "", Tool: &sessionlog.ToolEvent{ID: "empty-time"}},
+		{T: "tool", Time: "", Tool: &sessionlog.ToolEvent{ID: "snapshot", Kind: "application_snapshot"}},
+	}
+	if genieClaudeProgressBeforeTool(events, 0) {
+		t.Fatal("empty or audit-only timestamps classified assistant output as progress")
+	}
+	assistant.Time = "2026-12-04T10:00:01Z"
+	events[0] = assistant
+	events = append(events, sessionlog.Event{T: "tool", Time: assistant.Time, Tool: &sessionlog.ToolEvent{ID: "matching-tool"}})
+	if !genieClaudeProgressBeforeTool(events, 0) {
+		t.Fatal("assistant sharing the canonical tool stamp was not classified as progress")
+	}
+}
+
+func TestGenieTurnDoneAfterRequiresProviderCompletionAndPostCursorFinal(t *testing.T) {
+	events := []sessionlog.Event{{T: "assistant", Text: "old"}, {T: "user", Text: "new"}, {T: "assistant", Text: "final"}}
+	if genieTurnDoneAfter(events, true, -1, "codex") {
+		t.Fatal("negative cursor accepted")
+	}
+	if genieTurnDoneAfter(events, false, 1, "codex") {
+		t.Fatal("incomplete provider turn released the lock")
+	}
+	if !genieTurnDoneAfter(events, true, 1, "codex") {
+		t.Fatal("completed provider turn with a post-cursor final stayed locked")
+	}
+	if genieTurnDoneAfter(events[:2], true, 1, "codex") {
+		t.Fatal("provider completion without a final row released the lock")
+	}
+}
+
 func TestGenieTurnIsDoneOnlyWhenAnswerFollowsTheQuestionAndAgentIsQuiet(t *testing.T) {
 	question := sessionlog.Event{T: "user", Text: "q"}
 	answer := sessionlog.Event{T: "assistant", Text: "a"}
@@ -125,7 +176,11 @@ func TestGenieAnswersRouteReadsTheTurnAndReleasesTheLock(t *testing.T) {
 
 func TestGenieClaudeShowsOnlyTranscriptCompletedAnswersAndKeepsSnapshotNeutral(t *testing.T) {
 	a := newTestApp(t, &fakeTmux{})
-	a.testProc = &genieCountingProc{stubProc: &stubProc{}}
+	proc := &genieCountingProc{stubProc: &stubProc{}}
+	a.testProc = proc
+	proc.stubProc.mu.Lock()
+	proc.stubProc.live = "active"
+	proc.stubProc.mu.Unlock()
 	g, err := a.createGenie(genieInput{Name: "Ada", Harness: "claude"})
 	if err != nil {
 		t.Fatal(err)
@@ -162,19 +217,22 @@ func TestGenieClaudeShowsOnlyTranscriptCompletedAnswersAndKeepsSnapshotNeutral(t
 	}
 	appendProviderProjection(turns, tools)
 	a.mu.Lock()
+	a.byID[n.ID].Transcript = transcriptPath
 	a.tailers[n.ID] = tailer
 	a.mu.Unlock()
 	h := newTestHandler(t, a)
-	read := func() ([]genieAnswer, string) {
+	read := func(query string) ([]genieAnswer, string) {
 		t.Helper()
-		rec := routeRequest(h, http.MethodGet, "/api/genies/ada/answers?after=0", "", false)
-		var body struct { Answers []genieAnswer `json:"answers"` }
+		rec := routeRequest(h, http.MethodGet, "/api/genies/ada/answers?after=0"+query, "", false)
+		var body struct {
+			Answers []genieAnswer `json:"answers"`
+		}
 		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &body) != nil {
 			t.Fatalf("answers = %d %s", rec.Code, rec.Body)
 		}
 		return body.Answers, rec.Body.String()
 	}
-	if got, payload := read(); len(got) != 0 {
+	if got, payload := read(""); len(got) != 0 {
 		t.Fatalf("active provider progress escaped as final: %+v (%s)", got, payload)
 	}
 	if err := os.WriteFile(transcriptPath, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
@@ -182,13 +240,23 @@ func TestGenieClaudeShowsOnlyTranscriptCompletedAnswersAndKeepsSnapshotNeutral(t
 	}
 	allTurns := tailer.Poll()
 	appendProviderProjection(allTurns[len(turns):], tailer.ToolStamps()[len(tools):])
+	proc.stubProc.mu.Lock()
+	proc.stubProc.live = "quiet"
+	proc.stubProc.mu.Unlock()
 	appendTestLog(t, a.sessionLogPath(n.ID), sessionlog.Event{T: "tool", Tool: &sessionlog.ToolEvent{
 		ID: "snapshot", Title: "Genie note replacement snapshot", Kind: "application_snapshot", Status: "completed",
 	}})
-	got, payload := read()
+	got, payload := read("&steps=1")
 	want := []genieAnswer{{Seq: 4, Text: "Completed answer A."}, {Seq: 5, Text: "Completed answer B."}}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("completed provider rows = %+v, want %+v; payload %s; events %+v", got, want, payload, sessionlog.ReadEvents(a.sessionLogPath(n.ID)))
+	}
+	var expanded struct {
+		Steps    int         `json:"steps"`
+		StepList []genieStep `json:"step_list"`
+	}
+	if err := json.Unmarshal([]byte(payload), &expanded); err != nil || expanded.Steps != 2 || len(expanded.StepList) != 2 {
+		t.Fatalf("provider steps = %+v err=%v; application snapshot must stay outside the two tool steps", expanded, err)
 	}
 }
 
