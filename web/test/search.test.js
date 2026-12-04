@@ -5209,6 +5209,50 @@ test("an owner rebound between chip warm-up and first Enter uses the new owner's
   assert.equal(asks, 1);
 });
 
+test("closing during follow-up warm, owner lookup, or cursor prime never dispatches that question", async () => {
+  for (const stage of ["warm", "list", "cursor"]) {
+    const calls = [];
+    let asks = 0;
+    let warms = 0;
+    let followupStarted = false;
+    let releasePreparation;
+    const preparation = new Promise(resolve => { releasePreparation = resolve; });
+    const h = createFeature({ extraDeps: { api: async (path, opts = {}) => {
+      calls.push([path, opts]);
+      if (path === "/api/genies") {
+        if (followupStarted && stage === "list") return preparation;
+        return { genies: [{ name: "Ada", default: true, node_id: stage === "cursor" && followupStarted ? "node-B" : "node-A" }] };
+      }
+      if (path.endsWith("/warm")) {
+        warms++;
+        if (stage === "warm" && warms === 2) return preparation;
+        return {};
+      }
+      if (path.endsWith("/ask")) { asks++; return {}; }
+      if (path.includes("/answers?")) {
+        if (stage === "cursor" && followupStarted) return preparation;
+        return { answers: [], busy: false, next: asks };
+      }
+      return {};
+    } } });
+    h.feature.bind(); h.feature.open(); await settle();
+    await inputSearch(h, "Ada: first");
+    h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+    h.roots.searchinput.value = "second";
+    h.roots.searchinput.dispatch("input", { target: h.roots.searchinput }); await settle();
+    followupStarted = true;
+    h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+    assert.ok(calls.some(([path]) => stage === "warm" ? path.endsWith("/warm") && warms === 2 :
+      stage === "list" ? path === "/api/genies" : path.includes("/answers?")), `${stage} preparation was reached`);
+    h.feature.close(true); await settle();
+    releasePreparation({ genies: [{ name: "Ada", default: true, node_id: "node-B" }], answers: [], busy: false, next: 0 });
+    await settle();
+    assert.equal(asks, 1, `${stage} close cancels the follow-up before /ask`);
+    assert.equal(calls.filter(([path]) => path.endsWith("/stop")).length, 0, `${stage} had not dispatched a follow-up to interrupt`);
+    assert.equal(h.roots.searchoverlay.hidden, true, `${stage} close finishes after preparation unwinds`);
+  }
+});
+
 test("a rebound owner can show its new answer when its log reuses an earlier sequence", async () => {
   let owner = "node-A";
   let asks = 0;
