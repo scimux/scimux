@@ -27,6 +27,18 @@ type genieLaunchProc struct {
 	damage string
 }
 
+type genieCorruptOnKillProc struct {
+	*genieCountingProc
+	path string
+}
+
+func (p *genieCorruptOnKillProc) Kill(id string) error {
+	if err := os.WriteFile(p.path, []byte("{not json"), 0o600); err != nil {
+		return err
+	}
+	return p.genieCountingProc.Kill(id)
+}
+
 func (p *genieLaunchProc) Launch(a, b, c, d, e string) (string, error) {
 	if p.damage != "" {
 		_ = os.WriteFile(p.damage, []byte("{not json"), 0o600)
@@ -522,6 +534,86 @@ func TestGenieFailedCapEvictionRetainsTheWarmSlotAndRefusesTheThirdOwner(t *test
 	}
 	if warm := a.genieWarm.warm(); !reflect.DeepEqual(warm, []string{created[1].ID, created[0].ID}) {
 		t.Fatalf("warm accounting after refused cap transition = %v", warm)
+	}
+}
+
+func TestGenieStopRefusesAdoptedOrUnverifiableOwners(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		adopted bool
+	}{
+		{name: "adopted", adopted: true},
+		{name: "unknown process owner"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newTestApp(t, &fakeTmux{})
+			g, err := a.createGenie(genieInput{Name: "Ada", Harness: "codex"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			n := &Node{ID: "genie-owner", Agent: "other", Transport: "other", Adopted: tc.adopted}
+			a.mu.Lock()
+			a.byID[n.ID] = n
+			a.mu.Unlock()
+			if err := a.setGenieNodeID(g.ID, n.ID); err != nil {
+				t.Fatal(err)
+			}
+			a.genieWarm.touch(g.ID)
+			if tc.name == "unknown process owner" {
+				a.testProc = nil
+				a.workers = nil
+			}
+			stopped, err := a.stopGenieSession(g.ID)
+			if stopped || err == nil {
+				t.Fatalf("stopGenieSession = (%v, %v), want an ownership refusal", stopped, err)
+			}
+			saved, ok := a.genieNamed(g.Name)
+			if !ok || saved.NodeID != n.ID {
+				t.Fatalf("owner binding after refusal = %+v, found=%v", saved, ok)
+			}
+			if warm := a.genieWarm.warm(); len(warm) != 1 || warm[0] != g.ID {
+				t.Fatalf("warm accounting after refusal = %v", warm)
+			}
+		})
+	}
+}
+
+func TestGenieEvictionReportsAStorageFailureAfterStoppingOwner(t *testing.T) {
+	a := newTestApp(t, &fakeTmux{})
+	baseProc := &genieCountingProc{stubProc: &stubProc{}}
+	a.testProc = baseProc
+	g, err := a.createGenie(genieInput{Name: "Ada", Harness: "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.genieWarmStart(g); err != nil {
+		t.Fatal(err)
+	}
+	baseProc.setLive("active")
+	baseProc.stubProc.mu.Lock()
+	baseProc.stubProc.hasSession = true
+	baseProc.stubProc.mu.Unlock()
+	a.testProc = &genieCorruptOnKillProc{genieCountingProc: baseProc, path: a.geniesPath}
+	if err := a.genieEvict(g.ID); err == nil {
+		t.Fatal("eviction with failed unbind persistence reported success")
+	}
+}
+
+func TestGenieDeleteWhileTurnIsBusyRetainsTheRecord(t *testing.T) {
+	a := newTestApp(t, &fakeTmux{})
+	g, err := a.createGenie(genieInput{Name: "Ada", Harness: "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !a.genieBeginTurn(g.ID) {
+		t.Fatal("begin synthetic active turn")
+	}
+	rec := routeRequest(newTestHandler(t, a), http.MethodDelete, "/api/genies/"+g.ID, "", true)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("DELETE during active turn = %d, want 409", rec.Code)
+	}
+	if _, ok := a.genieNamed(g.Name); !ok {
+		t.Fatal("DELETE during active turn removed the Genie record")
 	}
 }
 

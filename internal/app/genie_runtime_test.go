@@ -390,6 +390,23 @@ func TestGenieSessionExitedUsesTheAvailableOwner(t *testing.T) {
 	}
 }
 
+func TestGenieTurnStartCursorIsUnstartedUntilDispatched(t *testing.T) {
+	a := newTestApp(t, &fakeTmux{})
+	if got := a.genieTurnStartCursor("idle-genie"); got != -1 {
+		t.Fatalf("idle Genie cursor = %d, want -1 until a question is dispatched", got)
+	}
+	if !a.genieBeginTurn("pending-genie") {
+		t.Fatal("begin pending turn")
+	}
+	if got := a.genieTurnStartCursor("pending-genie"); got != -1 {
+		t.Fatalf("undispatched Genie cursor = %d, want -1", got)
+	}
+	a.genieSetTurnStart("pending-genie", 7)
+	if got := a.genieTurnStartCursor("pending-genie"); got != 7 {
+		t.Fatalf("dispatched Genie cursor = %d, want 7", got)
+	}
+}
+
 func TestGenieWarmAndAskRecoverWhenBoundSessionWorkerExited(t *testing.T) {
 	t.Run("warm replaces dead bound node without prompting", func(t *testing.T) {
 		a := newTestApp(t, &fakeTmux{})
