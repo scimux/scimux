@@ -6784,6 +6784,73 @@ test("an idle poll from the prior question cannot unlock or populate a newly acc
   h.feature.destroy();
 });
 
+test("GW42 a deleted active Genie owner can close after its stop reports missing", async () => {
+  let deleted = false, asked = false;
+  const h = createFeature({ extraDeps: { api: async path => {
+    if (path === "/api/genies") return { genies: deleted ? [] : [{ id: "ada-id", name: "Ada", default: true, node_id: "node-ada" }] };
+    if (path.endsWith("/ask")) { asked = true; return {}; }
+    if (path.endsWith("/stop")) { deleted = true; throw Object.assign(new Error("missing"), { status: 404 }); }
+    if (path.includes("/answers?")) return { answers: [], busy: asked, next: 0 };
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle(); await inputSearch(h, "Ada: stop later");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  assert.equal(h.roots.searchinput.readOnly, true);
+  h.roots.searchoverlay.dispatch("keydown", { key: "Escape", preventDefault(){}, stopPropagation(){} }); await settle();
+  assert.equal(h.roots.searchoverlay.hidden, true, "stable-id absence confirms the owner was deleted by the other view");
+  h.feature.destroy();
+});
+
+test("GW42 a definition deleted during reset can close after reset reports missing", async () => {
+  let deleted = false, asked = false;
+  const h = createFeature({ extraDeps: { api: async path => {
+    if (path === "/api/genies") return { genies: deleted ? [] : [{ id: "ada-id", name: "Ada", default: true }] };
+    if (path.endsWith("/ask")) { asked = true; return {}; }
+    if (path.endsWith("/reset")) { deleted = true; throw Object.assign(new Error("missing"), { status: 404 }); }
+    if (path.includes("/answers?")) return { answers: [], busy: false, next: asked ? 1 : 0 };
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle(); await inputSearch(h, "Ada: reset later");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  h.roots.searchoverlay.dispatch("keydown", { key: "Escape", preventDefault(){}, stopPropagation(){} }); await settle();
+  assert.equal(h.roots.searchoverlay.hidden, true, "the confirming list distinguishes deletion from reset failure");
+  h.feature.destroy();
+});
+
+test("a Genie rename follows stable identity while an unreadable current list keeps recovery visible", async () => {
+  for (const outcome of ["renamed", "unreadable", "invalid"]) {
+    let renamed = false, lookupFails = false, lookups = 0;
+    const calls = [];
+    const h = createFeature({ extraDeps: { api: async path => {
+      calls.push(path);
+      if (path === "/api/genies") {
+        lookups++;
+        if (lookupFails) {
+          if (outcome === "unreadable") throw new Error("synthetic config read failure");
+          if (outcome === "invalid") return { genies: null };
+        }
+        return { genies: [{ id: "ada-id", name: renamed ? "Bea" : "Ada", default: true }] };
+      }
+      if (path.endsWith("/ask")) return {};
+      return {};
+    } } });
+    h.feature.bind(); h.feature.open(); await settle(); await inputSearch(h, "Ada: check");
+    if (outcome === "renamed") {
+      renamed = true;
+      h.roots.searchoverlay.dispatch("keydown", { key: "Escape", preventDefault(){}, stopPropagation(){} }); await settle();
+      assert.ok(calls.includes("/api/genies/Bea/reset"), "reset follows the current name for the same stable id");
+      assert.equal(h.roots.searchoverlay.hidden, true);
+    } else {
+      lookupFails = true;
+      h.roots.searchoverlay.dispatch("keydown", { key: "Escape", preventDefault(){}, stopPropagation(){} }); await settle();
+      assert.equal(h.roots.searchoverlay.hidden, false, `${outcome} current-list failure retains a retryable visit`);
+      assert.match(h.roots.searchfeed.innerHTML, /Could not check Ada\. Try again\./);
+      assert.equal(calls.some(path => path.endsWith("/reset")), false, "unknown ownership never guesses a reset target");
+    }
+    h.feature.destroy();
+  }
+});
+
 test("note replacement reports unavailable hashing instead of sending a patch", async () => {
   const toasts = [];
   let asked = false, replaces = 0;
