@@ -180,6 +180,12 @@ test("Genie delete confirm stays inside a scrolled menu sheet", async () => {
     { offset: 40, menuHeight: 200, scrollTop: 492 },
   );
   assert.deepEqual(fitsBelow, { top: 706, left: 40 });
+  const flipsAbove = menu.menuPlacement(
+    { top: 680, bottom: 708, left: 80, right: 120, width: 40, height: 28 },
+    { top: 118, left: 0, width: 400, height: 760 },
+    { offset: 40, menuHeight: 200, scrollTop: 492 },
+  );
+  assert.deepEqual(flipsAbove, { top: 850, left: 40 });
 
   const rect = { top: 24, bottom: 52, left: 80, right: 120, width: 40, height: 28 };
   const panelRect = { top: 118, left: 0, width: 400, height: 760 };
