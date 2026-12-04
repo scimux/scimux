@@ -69,9 +69,14 @@ test("Genie answer feed escapes rows, collapses steps, and exposes permission/tr
   assert.match(html, /data-genie-trust/);
 });
 
-test("Genie answer feed places and trims each submitted question above its answer", () => {
-  const html = genieFeedHTML({ answers: [{ seq: 4, question: "  Summarize files  ", text: "Synthetic answer" }] });
+test("Genie answer feed places each submitted question above its answer", () => {
+  const html = genieFeedHTML({ answers: [{ seq: 4, question: "Summarize files", text: "Synthetic answer" }] });
   assert.match(html, /class="geniequestion"[^>]*>Summarize files<\/div>[\s\S]*class="genieanswer/);
+});
+
+test("Genie answer feed trims whitespace from the shown question", () => {
+  const html = genieFeedHTML({ answers: [{ seq: 4, question: "  Summarize files  ", text: "Synthetic answer" }] });
+  assert.match(html, /class="geniequestion"[^>]*>Summarize files<\/div>/);
   assert.doesNotMatch(html, /class="geniequestion"[^>]*>\s/);
 });
 
@@ -85,11 +90,11 @@ test("Genie command edge inputs cover unavailable and ambiguous configuration", 
   assert.equal(parseGenieCommand(null, null), null);
   assert.equal(parseGenieCommand("ask: check", [{ name: "Ada", default: true }, { name: "Ben", default: true }]), null);
   assert.equal(genieNameCompletion(null, genies), null);
-  assert.equal(genieNameCompletion('"as', genies), null);
-  assert.equal(genieNameCompletion('text " as', genies), null);
-  assert.equal(genieNameCompletion("ad", null), null);
-  assert.equal(genieNameCompletion("as", []), null);
-  assert.equal(genieNameCompletion("Ada:", genies), null);
+  assert.equal(genieNameCompletion('"as', genies), null, "quoted text is not a command completion");
+  assert.equal(genieNameCompletion('text " as', genies), null, "a completion inside quotes is not a command");
+  assert.equal(genieNameCompletion("ad", null), null, "missing Genie data is not a completion source");
+  assert.equal(genieNameCompletion("as", []), null, "ask requires exactly one default");
+  assert.equal(genieNameCompletion("Ada:", genies), null, "a completed key has no ghost");
   assert.equal(genieNameCompletion("ad", [{ name: "Ada" }, null, { name: 7 }]).key, "Ada:");
   assert.equal(genieNameCompletion("ad", [{ name: "Ada" }, { name: "" }, {}]).key, "Ada:");
 });
@@ -108,7 +113,9 @@ test("Genie action guards cover composition, empty copy, modifier variants, and 
 });
 
 test("Genie feed handles empty steps, absent choices, fallback labels, and unavailable rows", () => {
-  const empty = genieFeedHTML({ answers: null, steps: 2, step_list: null, pending_permission: { options: null }, trust_needed: true, status: "<waiting>" });
+  const empty = genieFeedHTML({ answers: null, steps: 2, step_list: null, pending_permission: {
+    options: null,
+  }, trust_needed: true, status: "<waiting>" });
   assert.match(empty, /Show steps \(2\)/);
   assert.doesNotMatch(empty, /<ol>/);
   assert.match(empty, /data-genie-allow="" disabled/);
@@ -125,6 +132,7 @@ test("Genie feed handles empty steps, absent choices, fallback labels, and unava
     ] },
   }, text => `!${text}!`);
   assert.match(defaults, /class="genieanswer selected"/);
+  assert.match(defaults, /class="genieanswer"/);
   assert.match(defaults, /!Step!/);
   assert.match(defaults, /data-genie-allow="!A!"/);
   assert.match(defaults, /data-genie-deny="!D!"/);
