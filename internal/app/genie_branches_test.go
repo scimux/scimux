@@ -341,8 +341,9 @@ func TestGenieAskFreshConfigurationRejectsDamagedAndMissingRecords(t *testing.T)
 		t.Fatal("setup: the Genie should be unlocked")
 	}
 	rec := httptest.NewRecorder()
-	if _, ok := a.genieAskFreshConfiguration(rec, g); ok || rec.Code != http.StatusInternalServerError {
-		t.Fatalf("fresh configuration from damaged file = ok:%t status:%d, want 500", ok, rec.Code)
+	a.genieAskFreshConfiguration(rec, g, nil)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("fresh configuration from damaged file = status:%d, want 500", rec.Code)
 	}
 	a.genieEndTurn(g.ID)
 	if err := os.Remove(a.geniesPath); err != nil {
@@ -355,8 +356,9 @@ func TestGenieAskFreshConfigurationRejectsDamagedAndMissingRecords(t *testing.T)
 		t.Fatal("setup: the Genie should be unlocked after refusal")
 	}
 	rec = httptest.NewRecorder()
-	if _, ok := a.genieAskFreshConfiguration(rec, g); ok || rec.Code != http.StatusNotFound {
-		t.Fatalf("fresh configuration after deletion = ok:%t status:%d, want 404", ok, rec.Code)
+	a.genieAskFreshConfiguration(rec, g, nil)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("fresh configuration after deletion = status:%d, want 404", rec.Code)
 	}
 	if a.genieIsBusy(g.ID) { t.Fatal("not-found refusal left the turn locked") }
 }
