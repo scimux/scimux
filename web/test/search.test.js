@@ -5066,6 +5066,27 @@ test("Enter freezes the submitted text while cold warm-up is held and ignores a 
   });
 });
 
+test("closing during cold Genie preparation cancels without sending a prompt or stop", async () => {
+  const calls = [];
+  let releaseWarm;
+  const warm = new Promise(resolve => { releaseWarm = resolve; });
+  const h = createFeature({ extraDeps: { api: async (path, opts = {}) => {
+    calls.push([path, opts]);
+    if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+    if (path.endsWith("/warm")) return warm;
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle();
+  await inputSearch(h, "Ada: Entered question");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  h.feature.close(true);
+  releaseWarm({}); await settle();
+  assert.equal(calls.filter(([path]) => path.endsWith("/ask")).length, 0, "close cancels the prepared prompt");
+  assert.equal(calls.filter(([path]) => path.endsWith("/stop")).length, 0, "an undispatched question has nothing to interrupt");
+  assert.equal(calls.filter(([path]) => path.endsWith("/reset")).length, 1, "close still clears the warm session");
+  assert.equal(h.roots.searchoverlay.hidden, true);
+});
+
 test("a delayed prior-turn idle poll cannot unlock or overwrite the next accepted question", async () => {
   const calls = [];
   let releaseOldPoll;
