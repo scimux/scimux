@@ -5038,6 +5038,87 @@ test("Enter sends exactly the field text to the selected Genie and locks while b
   assert.equal(calls.filter(([path]) => path.endsWith("/ask")).length, 1, "busy Enter cannot send a second prompt");
 });
 
+test("Enter freezes the submitted text while cold warm-up is held and ignores a second Enter", async () => {
+  const calls = [];
+  let releaseWarm;
+  const warm = new Promise(resolve => { releaseWarm = resolve; });
+  const h = createFeature({ extraDeps: { api: async (path, opts = {}) => {
+    calls.push([path, opts]);
+    if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+    if (path.endsWith("/warm")) return warm;
+    if (path.includes("/answers?")) return { answers: [], busy: true, next: 0 };
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle();
+  await inputSearch(h, "Ada: Entered question");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  assert.equal(h.roots.searchinput.readOnly, true, "the accepted question locks before preparation awaits");
+  h.roots.searchinput.value = " typed without Enter";
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  releaseWarm({}); await settle();
+  const asks = calls.filter(([path]) => path.endsWith("/ask"));
+  assert.equal(asks.length, 1);
+  assert.equal(JSON.parse(asks[0][1].body).text, "Entered question");
+});
+
+test("a delayed prior-turn idle poll cannot unlock or overwrite the next accepted question", async () => {
+  const calls = [];
+  const heldPolls = [];
+  let askCount = 0;
+  const h = createFeature({ extraDeps: { api: async (path, opts = {}) => {
+    calls.push([path, opts]);
+    if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+    if (path.endsWith("/ask")) { askCount++; return {}; }
+    if (path.includes("/answers?")) {
+      if (askCount === 1) return { answers: [], busy: false, next: 1 };
+      if (askCount === 2) return { answers: [], busy: true, next: 1 };
+      return new Promise(resolve => heldPolls.push(resolve));
+    }
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle();
+  await inputSearch(h, "Ada: first");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  await settle();
+  h.roots.searchinput.value = "second";
+  h.roots.searchinput.dispatch("input", { target: h.roots.searchinput }); await settle();
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  await settle();
+  assert.equal(h.roots.searchinput.readOnly, true, "the current accepted turn remains locked");
+  for (const resolve of heldPolls) resolve({ answers: [{ seq: 1, text: "late first answer" }], busy: false, next: 2 });
+  await settle();
+  assert.equal(h.roots.searchinput.readOnly, true, "late prior poll cannot release the current turn");
+  assert.doesNotMatch(h.roots.searchfeed.innerHTML, /late first answer/);
+});
+
+test("failed close reset keeps a visible Genie visit and gates the next question on reset", async () => {
+  const calls = [];
+  let failReset = false;
+  const h = createFeature({ extraDeps: { api: async (path, opts = {}) => {
+    calls.push([path, opts]);
+    if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+    if (path.endsWith("/ask")) return {};
+    if (path.endsWith("/reset") && failReset) throw new Error("synthetic reset failure");
+    if (path.includes("/answers?")) return { answers: [], busy: false, next: 1 };
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle();
+  await inputSearch(h, "Ada: first");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  failReset = true;
+  h.feature.close(true); await settle();
+  assert.equal(h.roots.searchoverlay.hidden, false, "a failed reset leaves a retryable visible visit");
+  assert.match(h.roots.searchfeed.innerHTML, /reset|clear|retry/i);
+  failReset = false;
+  h.roots.searchoverlay.dispatch("keydown", { key: "Escape", preventDefault(){}, stopPropagation(){} }); await settle();
+  assert.equal(h.roots.searchoverlay.hidden, true, "successful reset permits dismissal");
+  h.feature.open(); await settle();
+  await inputSearch(h, "Ada: second");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  const paths = calls.map(([path]) => path);
+  assert.ok(paths.lastIndexOf("/api/genies/ada/reset") < paths.lastIndexOf("/api/genies/ada/ask"));
+});
+
 test("Escape stops an active Genie before closing the bar, then resets it", async () => {
   const calls = [];
   let asked = false;

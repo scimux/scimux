@@ -441,6 +441,50 @@ func TestGenieWarmReplacementRefusesBusyOrUnknownOwnership(t *testing.T) {
 	}
 }
 
+func TestGenieEvictionAndDeleteRetainOwnedStateWhenKillFails(t *testing.T) {
+	for _, operation := range []string{"evict", "delete"} {
+		t.Run(operation, func(t *testing.T) {
+			a := newTestApp(t, &fakeTmux{})
+			baseProc := &genieCountingProc{stubProc: &stubProc{}}
+			a.testProc = baseProc
+			g, err := a.createGenie(genieInput{Name: "Ada", Harness: "codex"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			n, err := a.genieWarmStart(g)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(g.ScratchDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			a.testProc = &genieKillErrorProc{genieCountingProc: baseProc, err: errors.New("synthetic kill failure")}
+			if operation == "evict" {
+				a.genieEvict(g.ID)
+			} else {
+				rec := routeRequest(newTestHandler(t, a), http.MethodDelete, "/api/genies/"+g.ID, "", true)
+				if rec.Code != http.StatusInternalServerError {
+					t.Fatalf("DELETE with uncertain owner = %d, want 500", rec.Code)
+				}
+			}
+			saved, err := a.listGenies()
+			if err != nil || len(saved) != 1 || saved[0].NodeID != n.ID {
+				t.Fatalf("Genie binding lost after %s failure: %+v, %v", operation, saved, err)
+			}
+			if _, ok := a.byID[n.ID]; !ok {
+				t.Fatalf("owned node %s removed after %s failure", n.ID, operation)
+			}
+			if _, err := os.Stat(g.ScratchDir); err != nil {
+				t.Fatalf("scratch removed after %s failure: %v", operation, err)
+			}
+			warm := a.genieWarm.warm()
+			if len(warm) != 1 || warm[0] != g.ID {
+				t.Fatalf("warm owner accounting after %s failure = %v", operation, warm)
+			}
+		})
+	}
+}
+
 func TestGenieBranchCoverageForDamagedIndexAndWriteReads(t *testing.T) {
 	a := genieApp(t)
 	if err := os.MkdirAll(filepath.Dir(a.geniesPath), 0o700); err != nil {
