@@ -130,6 +130,12 @@ func (a *app) handleGenieAnswers(w http.ResponseWriter, r *http.Request) {
 		busy = false
 	}
 	resp := map[string]any{"answers": rows, "steps": steps, "busy": busy, "next": next, "trust_needed": a.genieTrustNeeded(n)}
+	// Resolve through the existing lease and permission policy before exposing
+	// a human prompt. Ineligible, read-only, unknown, and failed requests remain
+	// pending and are still returned below for the inline decision UI.
+	if n != nil {
+		a.maybeAutoApprove(n, a.proc(n))
+	}
 	if perm := a.geniePendingPermission(n); perm != nil {
 		resp["pending_permission"] = perm
 	}

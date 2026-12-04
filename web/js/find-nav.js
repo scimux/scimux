@@ -19,6 +19,15 @@ export const ZONE_PREVIEW = "preview";
 /* Rows before the end of the loaded list at which the next page is requested. */
 export const PREFETCH = 5;
 
+/* A result can name a retained log whose node is intentionally absent from the
+   Activities list. Prefer the normal live preview for that address; it keeps
+   the deleted/unavailable decision in the existing preview endpoint. */
+export function findJumpTarget(result, nodeAvailable) {
+  if (!result?.node) return result?.uid ? "preview" : "unavailable";
+  if (nodeAvailable(result.node)) return "chat";
+  return result.uid ? "preview" : "unavailable";
+}
+
 const NAV_EFFECT = Object.freeze({ focus: "focus", show: "show", jump: "jump", preview: "preview",
   download: "download", close: "close", append: "append", caret: "caret", search: "search",
   page: "page", chooser: "chooser", copy: "copy", viewer: "viewer" });

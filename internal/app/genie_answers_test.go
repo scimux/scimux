@@ -237,10 +237,9 @@ func TestGenieAnswersKeepAlternativesAndCollapseToolStepsByDefault(t *testing.T)
 	}
 }
 
-
 func TestGenieAnswersResolveAnEligibleAutoApproveBeforePublishingHumanPrompt(t *testing.T) {
 	a := newTestApp(t, &fakeTmux{})
-	proc := &genieCountingProc{stubProc: &stubProc{live: "active", hasSession: true, boundarySet: true, boundaryIncarn: "inc"}}
+	proc := &genieCountingProc{stubProc: &stubProc{live: "active", hasSession: true, boundarySet: true, boundaryIncarn: "inc", clearOnDeliver: true}}
 	a.testProc = proc
 	h := newTestHandler(t, a)
 	g, err := a.createGenie(genieInput{Name: "Ada", Harness: "codex", AutoApprove: true})
@@ -251,19 +250,35 @@ func TestGenieAnswersResolveAnEligibleAutoApproveBeforePublishingHumanPrompt(t *
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !autoApproveSupported(n) {
+		t.Fatalf("Genie node transport %q is not structured for auto-approval", n.transport())
+	}
+	a.enableAutoApproveLease(n.ID, proc, false)
 	proc.mu.Lock()
 	proc.hasPending = true
 	proc.pending = allowPending("inc:9")
 	proc.pending.ToolKind = "execute"
 	proc.mu.Unlock()
-	a.enableAutoApproveLease(n.ID, proc, false)
+	a.mu.Lock()
+	lease := a.autoApprove[n.ID]
+	a.mu.Unlock()
+	if lease == nil || lease.Phase != autoPhaseArmed {
+		t.Fatalf("auto-approval lease = %+v, want armed", lease)
+	}
+	appendTestLog(t, a.sessionLogPath(n.ID), sessionlog.Event{T: "user", Text: "run tests"})
 
 	rec := routeRequest(h, http.MethodGet, "/api/genies/ada/answers", "", false)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("answers = %d %s", rec.Code, rec.Body)
 	}
 	if perm := decodeAnswerPermission(t, rec.Body.Bytes()); perm != nil {
-		t.Fatalf("auto-approved request was published as a human prompt: %v", perm)
+		a.mu.Lock()
+		currentLease := a.autoApprove[n.ID]
+		a.mu.Unlock()
+		proc.mu.Lock()
+		prepareCalls, deliverCalls := proc.prepareCalls, proc.deliverCalls
+		proc.mu.Unlock()
+		t.Fatalf("auto-approved request was published as a human prompt: %v; lease=%+v prepare=%d deliver=%d", perm, currentLease, prepareCalls, deliverCalls)
 	}
 	proc.mu.Lock()
 	delivered := proc.deliverCalls

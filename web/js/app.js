@@ -119,6 +119,7 @@ import {
 import { createMenuReleaseView } from "./burger-menu.js";
 import { createAssetPreview, bindAssetPreviewLinks, resolveAsset, downloadAsset } from "./asset-preview.js";
 import { createSearchFeature, buildPendingJump, bookmarkGoneMessage, noteGoneMessage, jumpLanding, FA_USERS } from "./search.js";
+import { findJumpTarget } from "./find-nav.js";
 import { captureGenieContextFromSources } from "./genie-bar.js";
 import {
   makeReturnContext, returnAfterSelection, chatBackState, returnPillState,
@@ -1286,9 +1287,13 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, readText, doc
     if (t.people) return findJumpPeople(t);
     if (t.kind === "note") return void notesFeature.openAt({ note_id: t.noteId, section_id: t.sectionId });
     if (t.kind === "bookmark" && t.sourceUid) return void openPreview(t.sourceUid, t.segment, t.record, t.time, RETURN_SEARCH);
-    if (t.node){
-      /* the chat was removed after the answer: Find stays open with its visit (item 5) */
-      if (!nodeById(t.node)){ toast("That chat is no longer here."); return false; }
+    const jumpTarget = findJumpTarget(t, id => !!nodeById(id));
+    if (jumpTarget === "preview") return void openPreview(t.uid, t.segment, t.record, t.time, RETURN_SEARCH);
+    if (jumpTarget === "unavailable"){
+      /* the chat was removed and has no retained log address */
+      if (t.node) { toast("That chat is no longer here."); return false; }
+    }
+    if (t.node && jumpTarget === "chat"){
       if (t.kind !== "chat"){ pendingJump = buildPendingJump(t.node, t.time, { uid: t.uid, segment: t.segment, record: t.record }, Date.now()); chatFeature.invalidate(); }
       setReturnContext(RETURN_SEARCH); selectShowingChat(t.node, "jump");
       return;

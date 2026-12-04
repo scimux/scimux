@@ -32,6 +32,19 @@ def approval_decision(thread_id, turn_id, number):
             append_counter('.controls',{'method':'turn/interrupt'})
             if 'id' in incoming: emit({'id':incoming['id'],'result':{}})
             return 'interrupt'
+def wait_for_held_interrupt(thread_id, turn_id):
+    # This dedicated deterministic mode blocks on protocol input, not a sleep
+    # loop, so the real owner can send and observe turn/interrupt promptly.
+    while True:
+        line=sys.stdin.readline()
+        if not line: return False
+        try: incoming=json.loads(line)
+        except Exception: continue
+        if incoming.get('method') != 'turn/interrupt': continue
+        append_counter('.controls',{'method':'turn/interrupt'})
+        if 'id' in incoming: emit({'id':incoming['id'],'result':{}})
+        note('turn/completed',{'threadId':thread_id,'turn':{'id':turn_id,'status':'interrupted'}})
+        return True
 def synthetic_svg():
     with open(os.path.join(os.getcwd(),'synthetic-answer.svg'),'w') as image:
         image.write('<svg xmlns="http://www.w3.org/2000/svg" width="96" height="48" viewBox="0 0 96 48"><rect width="96" height="48" fill="#dcefeb"/><path d="M8 38 30 22l16 9 22-20 20 15" fill="none" stroke="#087e78" stroke-width="4"/></svg>')
@@ -59,6 +72,9 @@ for line in sys.stdin:
             release=os.environ['SCIMUX_SYNTHETIC_COUNTER']+'.release-active'
             deadline=time.monotonic()+45
             while not os.path.exists(release) and time.monotonic()<deadline: time.sleep(.05)
+        if '[hold-interrupt]' in text:
+            wait_for_held_interrupt(params['threadId'],tid)
+            continue
         if '[tool-step]' in text:
             completed(params['threadId'],tid,{'type':'reasoning','id':'reason-'+str(turn),'text':'Synthetic private reasoning'})
             completed(params['threadId'],tid,{'type':'commandExecution','id':'read-'+str(turn),'command':'synthetic read','status':'completed'})

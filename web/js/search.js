@@ -1091,9 +1091,9 @@ export function createSearchFeature(deps){
       const wasBusy = mode.busy;
       mode.busy = data?.busy === true;
       if (wasBusy && !mode.busy && mode.accepted) {
-        mode.accepted = false;
-        mode.question = "";
-        mode.pendingQuestion = "";
+        // A provider can publish another final row shortly after the first
+        // one ends the busy period. Keep accepting rows for this question
+        // until the user explicitly starts the next question.
         root("searchinput").value = "";
       }
       if (mode.statusSource === "poll") {
@@ -1128,6 +1128,7 @@ export function createSearchFeature(deps){
     mode.question = String(mode.question).trim();
     root("searchinput").value = mode.question;
     mode.pendingQuestion = mode.question;
+    mode.accepted = false;
     mode.steps = 0;
     mode.step_list = [];
     mode.busy = true;
