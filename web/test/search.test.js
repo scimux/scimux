@@ -5900,6 +5900,33 @@ test("note replacement conflicts and failures report the correct short outcome",
   }
 });
 
+test("GW20 a successful idle answer poll preserves note conflict feedback", async () => {
+  let asked = false;
+  const h = createFeature({ extraDeps: {
+    captureContext: () => ({ kind: "selection", text: "old", note: "Plan", section: "Next",
+      noteId: "note-a", sectionId: "sec-a", originalBody: "old", start: 0, end: 3 }),
+    replaceNoteContext: async () => { throw { status: 409 }; },
+    api: async path => {
+      if (path === "/api/genies") return { genies: [{ name: "Ada", default: true, node_id: "genie-node" }] };
+      if (path.endsWith("/ask")) { asked = true; return {}; }
+      if (path.includes("/answers?")) return asked
+        ? { answers: [{ seq: 1, text: "new" }], next: 1, busy: false }
+        : { answers: [], next: 0, busy: false };
+      return {};
+    },
+  } });
+  h.feature.bind(); h.feature.open(); await settle();
+  await inputSearch(h, "Ada: rewrite");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  h.roots.searchoverlay.dispatch("keydown", { key: "ArrowDown", preventDefault(){}, stopPropagation(){} });
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  for (let i = 0; i < 200 && !h.roots.searchfeed.innerHTML.includes("The note changed"); i++) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.match(h.roots.searchfeed.innerHTML, /The note changed — copy instead/, "the failed stale save explains the safe next action");
+  h.flush(1000); await settle();
+  assert.match(h.roots.searchfeed.innerHTML, /The note changed — copy instead/, "an unrelated successful idle poll preserves that refusal");
+  h.feature.destroy();
+});
+
 test("G4 GW-15 a stale replacement response after close is ignored", async () => {
   let release; const pending = new Promise((resolve, reject) => { release = () => reject({ status: 409 }); });
   const h = createFeature({ extraDeps: {
