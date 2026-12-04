@@ -32,6 +32,7 @@ var productionJSURLs = []string{
 	"/js/fold.js",
 	"/js/harness.js",
 	"/js/insets.js",
+	"/js/jump-address.js",
 	"/js/lane-picker.js",
 	"/js/lanes.js",
 	"/js/lifecycle.js",

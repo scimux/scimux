@@ -12,7 +12,7 @@
  * request, so a late page of an older query or generation never repaints.
  */
 
-import { jumpAddressDecision } from "./bookmarks.js";
+import { jumpAddressDecision } from "./jump-address.js";
 
 export const ZONE_FIELD = "field";
 export const ZONE_LIST = "list";

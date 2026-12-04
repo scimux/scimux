@@ -115,6 +115,8 @@ import { hashStr as hashStrDefault } from "./lanes.js";
 import { sendableNodes } from "./map-model.js";
 import { focusAtEnd } from "./caret.js";
 import { addPendingForward, promptSourceKey, bindDraftIdentity } from "./storage.js";
+import { jumpAddressDecision } from "./jump-address.js";
+export { jumpAddressDecision } from "./jump-address.js";
 import { mediaTextAndTiles, legacyMediaTextAndTiles, hasSupportedImageMarker } from "./reference-media.js";
 import {
   createPopoverMenu,
@@ -447,39 +449,6 @@ export function manualBookmarkPayload({ text, t, bookmarkAnchor, bookmarkTab }){
   if (bookmarkAnchor) bookmark.anchor = bookmarkAnchor;
   else if (bookmarkTab && bookmarkTab !== "GENERAL") bookmark.lane = bookmarkTab;
   return bookmark;
-}
-
-/* ---------- pure: jump preparation decision ---------- */
-
-/**
- * Decide how to resolve a jump address.
- * Returns { kind: "live"|"archived"|"fail", pendingJump?, uid?, segment?, record?, turnTime? }.
- */
-export function jumpAddressDecision(a, nodeById){
-  if (a && a.node && typeof nodeById === "function" && nodeById(a.node)){
-    return {
-      kind: "live",
-      pendingJump: {
-        node: a.node,
-        turnTime: a.turnTime || "",
-        text: a.text || "",
-        uid: a.uid || "",
-        segment: a.segment,
-        record: a.record,
-        ...(a.textPrefix ? { textPrefix: true } : {}),
-      },
-    };
-  }
-  if (a && a.uid){
-    return {
-      kind: "archived",
-      uid: a.uid,
-      segment: a.segment,
-      record: a.record,
-      turnTime: a.turnTime || "",
-    };
-  }
-  return { kind: "fail" };
 }
 
 /* ---------- factory ---------- */

@@ -241,10 +241,11 @@ func TestGenieWorkerClaudeUsesOwnerReplyReadyAfterProgressPoll(t *testing.T) {
 		sessionlog.Event{T: "assistant", Text: "Completed answer A.", Time: "2026-12-04T10:00:03Z"},
 		sessionlog.Event{T: "assistant", Text: "Completed answer B.", Time: "2026-12-04T10:00:04Z"},
 	)
+	a.workers.invalidate(n.ID)
 	completed := read(active.Next)
 	want := []genieAnswer{{Seq: 3, Text: "Completed answer A."}, {Seq: 4, Text: "Completed answer B."}}
 	if !reflect.DeepEqual(completed.Answers, want) {
-		t.Fatalf("worker owner completed rows = %+v, want %+v", completed.Answers, want)
+		t.Fatalf("worker owner completed rows = %+v, want %+v (agent=%q adopted=%v managed=%v ownerReady=%v cursor=%d)", completed.Answers, want, n.Agent, n.Adopted, a.workers.manages(n.ID), a.workers.State(n.ID).ReplyReady, active.Next)
 	}
 }
 

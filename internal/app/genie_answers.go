@@ -153,14 +153,17 @@ func (a *app) handleGenieAnswers(w http.ResponseWriter, r *http.Request) {
 	rows, steps, next := genieAnswerRowsForAgent(events, after, agent)
 	providerComplete := live != "active"
 	if n != nil && n.Agent == "claude" {
-		// Claude can be quiet while it is waiting on a tool result. Its
-		// transcript tailer exposes the provider's explicit end_turn boundary;
-		// a visible assistant role alone is not completion evidence.
-		tl := a.tailerFor(n)
-		providerComplete = tl != nil && tl.EndTurn()
+		// Ask Claude's existing owner projection. Worker-managed sessions
+		// publish ReplyReady from the same chat projection; legacy sessions
+		// refresh that projection from their transcript tailer.
+		providerComplete = a.genieClaudeReplyReady(n)
 	}
 	if !providerComplete {
 		rows = nil
+		// The cursor acknowledges answer rows as well as ordinary progress.
+		// Keep it at the caller's position while the provider still owns this
+		// turn so the next poll can receive every completed row.
+		next = after
 	}
 	busy := a.genieIsBusy(g.ID)
 	if busy && genieTurnDoneAfter(events, providerComplete, a.genieTurnStartCursor(g.ID), agent) {
@@ -181,6 +184,15 @@ func (a *app) handleGenieAnswers(w http.ResponseWriter, r *http.Request) {
 		resp["step_list"] = genieSteps(events, after)
 	}
 	writeJSON(w, resp)
+}
+
+func (a *app) genieClaudeReplyReady(n *Node) bool {
+	if !n.Adopted && a.workers != nil && a.workers.manages(n.ID) {
+		return a.workers.State(n.ID).ReplyReady
+	}
+	projection := map[string]any{}
+	a.tmuxChatInto(projection, n, a.segment(n))
+	return boolValue(projection["reply_ready"])
 }
 
 // geniePendingPermission is the Genie's permission request the bar must show

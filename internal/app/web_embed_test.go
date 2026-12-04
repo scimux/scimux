@@ -36,6 +36,7 @@ var productionJSModules = []string{
 	"web/js/fold.js",
 	"web/js/harness.js",
 	"web/js/insets.js",
+	"web/js/jump-address.js",
 	"web/js/lane-picker.js",
 	"web/js/lanes.js",
 	"web/js/lifecycle.js",

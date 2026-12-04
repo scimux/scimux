@@ -1404,9 +1404,11 @@ cursor (default `0`); rows with a sequence number at or after it are returned,
 and `next` is the cursor for the following poll. `answers` holds completed
 assistant answer rows after the last question, so a Genie may return several
 alternatives. Provider progress/commentary is withheld until the turn's
-completion boundary is available. Assistant records before a structured tool
-step are not answer rows; the Claude transcript's explicit `end_turn` boundary
-and user tool-result boundary are used for Claude. Application-owned
+completion boundary is available; while answers are withheld, `next` stays at
+the supplied cursor so completed rows are not acknowledged away. Assistant
+records before a structured tool step are not answer rows. Worker-managed
+Claude uses its existing `reply_ready` owner projection; the legacy Claude
+path refreshes the same chat projection from its transcript. Application-owned
 `application_snapshot` tool records remain non-turn audit entries and do not
 hide a completed answer or count as a Genie step. Tool steps are a collapsed `steps` count; `steps=1` adds
 `step_list` with each step's `seq`, `title` and `kind`. `busy` is true while the
