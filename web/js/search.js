@@ -1082,7 +1082,7 @@ export function createSearchFeature(deps){
       }
       mode.next = Number.isInteger(data?.next) ? data.next : mode.next;
       mode.steps = Number(data?.steps) || 0;
-      const earlierSteps = Array.isArray(mode.step_list) ? mode.step_list : [];
+      const earlierSteps = mode.step_list;
       const newSteps = Array.isArray(data?.step_list) ? data.step_list : [];
       mode.step_list = [...new Map([...earlierSteps, ...newSteps].map(step => [step.seq, step])).values()]
         .sort((a, b) => a.seq - b.seq);

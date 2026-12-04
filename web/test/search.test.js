@@ -5157,7 +5157,8 @@ test("Show steps retains tool records across answer polls in the same question",
       if (!asked) return { answers: [], steps: 0, step_list: [], next: 0, busy: false };
       answerPolls++;
       if (answerPolls === 1) return { answers: [], steps: 1, step_list: [{ seq: 2, title: "Read docs" }], next: 3, busy: true };
-      return { answers: [{ seq: 4, text: "There are twelve docs." }], steps: 1, step_list: [], next: 5, busy: false };
+      return { answers: [{ seq: 4, text: "There are twelve docs." }], steps: 2,
+        step_list: [{ seq: 2, title: "Read docs" }, { seq: 3, title: "Search files" }], next: 5, busy: false };
     }
     return {};
   } } });
@@ -5168,7 +5169,7 @@ test("Show steps retains tool records across answer polls in the same question",
   assert.match(h.roots.searchfeed.innerHTML, /Show steps \(1\)/);
   h.flush(450); await settle();
   assert.match(h.roots.searchfeed.innerHTML, /There are twelve docs\./);
-  assert.match(h.roots.searchfeed.innerHTML, /<details class="geniesteps"><summary>Show steps \(1\)<\/summary><ol><li>Read docs<\/li>/);
+  assert.match(h.roots.searchfeed.innerHTML, /<details class="geniesteps"><summary>Show steps \(2\)<\/summary><ol><li>Read docs<\/li><li>Search files<\/li><\/ol><\/details>/);
   assert.doesNotMatch(h.roots.searchfeed.innerHTML, /<details class="geniesteps" open/);
 });
 

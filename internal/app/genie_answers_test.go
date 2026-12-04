@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/scimux/scimux/internal/sessionlog"
@@ -167,5 +168,71 @@ func appendTestLog(t *testing.T, path string, events ...sessionlog.Event) {
 		if _, err := f.Write(append(line, '\n')); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+// G6 coverage/characterization: the canonical Codex projection sends completed
+// agentMessage items as assistant, command items as tool, and discards reasoning.
+// This route exposes only final assistant rows; the count is available by default
+// and the ordered tool list requires the existing steps=1 opt-in.
+func TestGenieAnswersKeepAlternativesAndCollapseToolStepsByDefault(t *testing.T) {
+	a := newTestApp(t, &fakeTmux{})
+	a.testProc = &genieCountingProc{stubProc: &stubProc{}}
+	g, err := a.createGenie(genieInput{Name: "Ada", Harness: "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := a.genieWarmStart(g)
+	if err != nil {
+		t.Fatalf("warm: %v", err)
+	}
+	appendTestLog(t, a.sessionLogPath(n.ID),
+		sessionlog.NewMeta(n.ID, n.Agent, n.Model, n.Effort, n.Dir),
+		sessionlog.Event{T: "user", Text: "prior question"},
+		sessionlog.Event{T: "assistant", Text: "prior answer"},
+		sessionlog.Event{T: "source", Source: &sessionlog.SourceEvent{Reason: "clear"}},
+		sessionlog.Event{T: "user", Text: "current question"},
+		sessionlog.Event{T: "reasoning", Text: "private reasoning must not render"},
+		sessionlog.Event{T: "tool", Tool: &sessionlog.ToolEvent{ID: "step-1", Title: "Read docs", Kind: "read"}},
+		sessionlog.Event{T: "tool", Tool: &sessionlog.ToolEvent{ID: "step-2", Title: "Count files", Kind: "search"}},
+		sessionlog.Event{T: "assistant", Text: "First final answer"},
+		sessionlog.Event{T: "assistant", Text: "Second final alternative"},
+	)
+	h := newTestHandler(t, a)
+	plain := routeRequest(h, http.MethodGet, "/api/genies/ada/answers?after=0", "", false)
+	var compact map[string]json.RawMessage
+	if plain.Code != http.StatusOK || json.Unmarshal(plain.Body.Bytes(), &compact) != nil {
+		t.Fatalf("collapsed answers = %d %s", plain.Code, plain.Body)
+	}
+	var answers []genieAnswer
+	if err := json.Unmarshal(compact["answers"], &answers); err != nil {
+		t.Fatal(err)
+	}
+	var steps int
+	if err := json.Unmarshal(compact["steps"], &steps); err != nil {
+		t.Fatal(err)
+	}
+	if len(answers) != 2 || answers[0].Text != "First final answer" || answers[1].Text != "Second final alternative" || steps != 2 {
+		t.Fatalf("collapsed current turn = answers %+v, steps %d", answers, steps)
+	}
+	if _, present := compact["step_list"]; present {
+		t.Fatalf("collapsed default included step list: %s", plain.Body)
+	}
+	if strings.Contains(plain.Body.String(), "private reasoning") || strings.Contains(plain.Body.String(), "Read docs") {
+		t.Fatalf("collapsed answer payload exposed non-final content: %s", plain.Body)
+	}
+
+	expanded := routeRequest(h, http.MethodGet, "/api/genies/ada/answers?after=0&steps=1", "", false)
+	var detail struct {
+		Answers  []genieAnswer `json:"answers"`
+		Steps    int           `json:"steps"`
+		StepList []genieStep   `json:"step_list"`
+	}
+	if expanded.Code != http.StatusOK || json.Unmarshal(expanded.Body.Bytes(), &detail) != nil {
+		t.Fatalf("expanded answers = %d %s", expanded.Code, expanded.Body)
+	}
+	if len(detail.Answers) != 2 || detail.Steps != 2 || len(detail.StepList) != 2 ||
+		detail.StepList[0].Title != "Read docs" || detail.StepList[1].Title != "Count files" {
+		t.Fatalf("expanded current turn = %+v, want two final rows and two ordered steps", detail)
 	}
 }
