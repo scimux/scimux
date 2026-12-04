@@ -237,8 +237,12 @@ func TestGenieWorkerClaudeUsesOwnerReplyReadyAfterProgressPoll(t *testing.T) {
 	harness.state.ReplyReady = true
 	harness.state.TurnInFlight = false
 	harness.mu.Unlock()
+	appendTestLog(t, a.sessionLogPath(n.ID),
+		sessionlog.Event{T: "assistant", Text: "Completed answer A.", Time: "2026-12-04T10:00:03Z"},
+		sessionlog.Event{T: "assistant", Text: "Completed answer B.", Time: "2026-12-04T10:00:04Z"},
+	)
 	completed := read(active.Next)
-	want := []genieAnswer{{Seq: 4, Text: "Completed answer A."}, {Seq: 5, Text: "Completed answer B."}}
+	want := []genieAnswer{{Seq: 3, Text: "Completed answer A."}, {Seq: 4, Text: "Completed answer B."}}
 	if !reflect.DeepEqual(completed.Answers, want) {
 		t.Fatalf("worker owner completed rows = %+v, want %+v", completed.Answers, want)
 	}
