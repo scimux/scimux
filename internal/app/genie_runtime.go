@@ -140,7 +140,6 @@ func (a *app) forgetGenieWarm(id string) {
 // genieEvict stops a Genie's warm session and unbinds its node, so the next
 // question starts a new warm session on demand. The node's log stays.
 func (a *app) genieEvict(id string) error {
-	dispatched := a.genieTurnStartCursor(id) >= 0
 	stopped, err := a.stopGenieSession(id)
 	if err != nil || !stopped {
 		return err
@@ -148,9 +147,9 @@ func (a *app) genieEvict(id string) error {
 	if err := a.setGenieNodeID(id, ""); err != nil {
 		return err
 	}
-	if dispatched {
-		a.genieEndTurn(id)
-	}
+	// Successful eviction closes the owned process. Release any local turn too,
+	// including a turn canceled before the question was dispatched.
+	a.genieEndTurn(id)
 	return nil
 }
 
