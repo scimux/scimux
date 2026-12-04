@@ -63,6 +63,16 @@ test("synthetic Codex fixture can emit multiple final alternatives", () => {
   } finally { run.cleanup(); }
 });
 
+test("synthetic Codex fixture emits provider-shaped progress, a tool, then final alternatives", () => {
+  const run = runTurn("[progress-tool-finals] inspect the sample");
+  try {
+    const items = completedItems(run.frames);
+    assert.deepEqual(items.map(item => item.type), ["agentMessage", "commandExecution", "agentMessage", "agentMessage"]);
+    assert.equal(items[0].text, "Synthetic progress commentary.");
+    assert.deepEqual(items.slice(2).map(item => item.text), ["Synthetic completed answer A.", "Synthetic completed answer B."]);
+  } finally { run.cleanup(); }
+});
+
 test("synthetic Codex write approval waits for and follows Allow or Deny", () => {
   for (const [decision, outcome] of [["accept", "allowed"], ["decline", "denied"]]) {
     const run = runTurn("[write-permission] make a change", { decision });
@@ -85,6 +95,18 @@ test("synthetic Codex fixture can return controlled text and an owned synthetic 
     assert.ok(completedItems(image.frames).some(item => item.type === "agentMessage" && item.text.includes("![Synthetic chart](synthetic-answer.svg)")));
     assert.match(readFileSync(join(image.cwd, "synthetic-answer.svg"), "utf8"), /<svg[\s>]/);
   } finally { image.cleanup(); }
+});
+
+test("synthetic Codex answer assets include a valid raster and real text-file bytes", () => {
+  const run = runTurn("[asset-answer] show the sample assets");
+  try {
+    const answer = completedItems(run.frames).find(item => item.type === "agentMessage")?.text || "";
+    assert.match(answer, /!\[Synthetic raster\]\(synthetic-answer\.png\)/);
+    assert.match(answer, /\[Synthetic notes\]\(synthetic-answer\.txt\)/);
+    const png = readFileSync(join(run.cwd, "synthetic-answer.png"));
+    assert.equal(png.subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
+    assert.equal(readFileSync(join(run.cwd, "synthetic-answer.txt"), "utf8"), "Synthetic text asset for rendering.\n");
+  } finally { run.cleanup(); }
 });
 
 

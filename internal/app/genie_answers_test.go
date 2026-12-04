@@ -31,6 +31,22 @@ func TestGenieAnswerRowsKeepTheFinalAnswersAfterTheLastQuestion(t *testing.T) {
 	}
 }
 
+func TestGenieAnswerRowsDiscardProgressBeforeToolsAndKeepFinalsAfterSnapshot(t *testing.T) {
+	events := []sessionlog.Event{
+		{T: "user", Text: "question"},
+		{T: "assistant", Text: "Progress commentary."},
+		{T: "tool", Tool: &sessionlog.ToolEvent{ID: "read", Title: "Read", Kind: "read"}},
+		{T: "assistant", Text: "Final answer A."},
+		{T: "assistant", Text: "Final answer B."},
+		{T: "tool", Tool: &sessionlog.ToolEvent{ID: "snapshot", Title: "Application snapshot", Kind: "application_snapshot"}},
+	}
+	rows, steps, _ := genieAnswerRows(events, 0)
+	want := []genieAnswer{{Seq: 3, Text: "Final answer A."}, {Seq: 4, Text: "Final answer B."}}
+	if !reflect.DeepEqual(rows, want) || steps != 1 {
+		t.Fatalf("rows=%v steps=%d; want only completed finals %v and one agent step", rows, steps, want)
+	}
+}
+
 func TestGenieTurnIsDoneOnlyWhenAnswerFollowsTheQuestionAndAgentIsQuiet(t *testing.T) {
 	question := sessionlog.Event{T: "user", Text: "q"}
 	answer := sessionlog.Event{T: "assistant", Text: "a"}
@@ -87,8 +103,8 @@ func TestGenieAnswersRouteReadsTheTurnAndReleasesTheLock(t *testing.T) {
 	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &body) != nil {
 		t.Fatalf("answers = %d %s", rec.Code, rec.Body)
 	}
-	if len(body.Answers) != 1 || !body.Busy {
-		t.Fatalf("while active: %+v, want the answer row and busy", body)
+	if len(body.Answers) != 0 || !body.Busy {
+		t.Fatalf("while active: %+v, want progress withheld and turn busy", body)
 	}
 
 	proc.stubProc.mu.Lock()
@@ -97,6 +113,9 @@ func TestGenieAnswersRouteReadsTheTurnAndReleasesTheLock(t *testing.T) {
 	rec = routeRequest(h, http.MethodGet, "/api/genies/ada/answers?after=0", "", false)
 	if json.Unmarshal(rec.Body.Bytes(), &body) != nil || body.Busy {
 		t.Fatalf("after the turn: %s, want not busy", rec.Body)
+	}
+	if len(body.Answers) != 1 || body.Answers[0].Text != "Twelve docs." {
+		t.Fatalf("after the turn: %+v, want the completed final", body)
 	}
 	if rec := routeRequest(h, http.MethodPost, "/api/genies/ada/ask", `{"text":"again"}`, true); rec.Code/100 != 2 {
 		t.Fatalf("ask after the turn released the lock = %d %s, want accepted", rec.Code, rec.Body)
