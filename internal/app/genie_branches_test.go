@@ -360,7 +360,9 @@ func TestGenieAskFreshConfigurationRejectsDamagedAndMissingRecords(t *testing.T)
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("fresh configuration after deletion = status:%d, want 404", rec.Code)
 	}
-	if a.genieIsBusy(g.ID) { t.Fatal("not-found refusal left the turn locked") }
+	if a.genieIsBusy(g.ID) {
+		t.Fatal("not-found refusal left the turn locked")
+	}
 }
 
 type genieKillErrorProc struct {
@@ -422,8 +424,12 @@ func TestGenieWarmReplacementRefusesBusyOrUnknownOwnership(t *testing.T) {
 			} else {
 				a.testProc = &genieKillErrorProc{genieCountingProc: baseProc, damage: a.geniesPath}
 			}
-			if _, err := a.genieWarmStart(updated); err == nil {
+			_, warmErr := a.genieWarmStart(updated)
+			if warmErr == nil {
 				t.Fatalf("%s replacement unexpectedly succeeded", mode)
+			}
+			if mode == "busy" && !errors.Is(warmErr, errGenieBusy) {
+				t.Fatalf("busy replacement error = %v, want errGenieBusy", warmErr)
 			}
 			if mode == "busy" || mode == "owner unavailable" || mode == "kill failed" {
 				current, readErr := a.listGenies()
