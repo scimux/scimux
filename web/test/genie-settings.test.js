@@ -574,6 +574,47 @@ test("a stale Genie save cannot close or overwrite a reopened editor", async () 
   h.feature.destroy();
 });
 
+test("a stale Genie save rejection cannot overwrite a reopened editor", async () => {
+  let rejectSave;
+  const h = makeSettingsHarness(async (path, opts = {}) => {
+    if (path === "/api/genies" && !opts.method) return { genies: [] };
+    if (path === "/api/agents") return { codex: { models: [], efforts: {} } };
+    if (path === "/api/genies" && opts.method === "POST")
+      return new Promise((resolve, reject) => { rejectSave = reject; });
+    throw new Error(`unexpected API call ${path}`);
+  });
+  h.feature.bind(); await flush(); h.feature.openAdd(); h.roots.name.value = "Old";
+  const oldSave = h.feature.save(); await flush();
+  h.feature.sheetsClosed("menu");
+  h.feature.openAdd(); h.roots.name.value = "New";
+  rejectSave(new Error("late server failure"));
+  await oldSave;
+  assert.equal(h.roots.name.value, "New");
+  assert.equal(h.roots.status.textContent, "");
+  assert.deepEqual(h.closed, []);
+  h.feature.destroy();
+});
+
+test("closing the sheet from a successful save does not stale that save", async () => {
+  let releaseSave;
+  const saved = [];
+  const h = makeSettingsHarness(async (path, opts = {}) => {
+    if (path === "/api/genies" && !opts.method) return { genies: saved };
+    if (path === "/api/agents") return { codex: { models: [], efforts: {} } };
+    if (path === "/api/genies" && opts.method === "POST")
+      return new Promise(resolve => { releaseSave = () => { saved.push({ id: "one", ...JSON.parse(opts.body) }); resolve(saved[0]); }; });
+    if (path.endsWith("/warm")) return null;
+    throw new Error(`unexpected API call ${path}`);
+  });
+  h.feature.bind(); await flush(); h.feature.openAdd(); h.roots.name.value = "Ada";
+  const save = h.feature.save(); await flush();
+  h.feature.sheetsClosed("genie-settings");
+  releaseSave(); await save;
+  assert.deepEqual(h.closed, ["genie-settings"]);
+  assert.equal(h.opened.at(-1), "#menu");
+  h.feature.destroy();
+});
+
 test("Genie settings exercise optional catalog, status, and saved-choice DOM paths", async () => {
   const priorDocument = globalThis.document;
   globalThis.document = { createElement: () => new FakeElement("", "option") };
