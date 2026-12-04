@@ -1256,7 +1256,7 @@ export function createSearchFeature(deps){
     if (geniePollTimer) { clearTimeoutFn(geniePollTimer); geniePollTimer = null; }
     if (mode.warmPromise) await mode.warmPromise.catch(() => {});
     if (mode.askPromise) await mode.askPromise.catch(() => {});
-    if (mode.busy && mode.askDispatched) {
+    if (mode.busy && (!mode.preparing || mode.askDispatched)) {
       try { await genieAPI(`/api/genies/${encodeURIComponent(mode.name)}/stop`, { method: "POST" }); }
       catch (cause) { throw Object.assign(new Error("stop"), { stage: "stop", cause }); }
       mode.busy = false;
