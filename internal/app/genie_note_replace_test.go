@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-func TestGenieNoteSnapshotRequirementsRed(t *testing.T) {
+func TestGenieNoteSnapshotRetainsFullBodyThroughWorker(t *testing.T) {
 	a := newTestApp(t, &fakeTmux{})
 	node := seedStructuredNode(t, a, "genie-snapshot-red", "opencode", "acp")
 	before := strings.Repeat("complete surrounding note text ", 400)
@@ -34,8 +34,12 @@ func TestGenieNoteSnapshotRequirementsRed(t *testing.T) {
 		t.Fatalf("worker append count = %d, want one full-body application snapshot", len(harness.events))
 	}
 	ev := harness.events[0]
-	if ev.T != "tool" || ev.Tool == nil || ev.Tool.Kind != "application_snapshot" {
-		t.Fatalf("not an application-owned existing-schema snapshot: %#v", ev)
+	if ev.T != "tool" || ev.Tool == nil || ev.Tool.Kind != "application_snapshot" ||
+		ev.Tool.Title != "Genie note replacement snapshot" || ev.Tool.Status != "completed" {
+		t.Fatalf("not an explicitly labeled existing-schema snapshot: %#v", ev)
+	}
+	if !strings.Contains(string(ev.Prov), `"source":"application"`) || !strings.Contains(string(ev.Prov), `"kind":"genie_note_snapshot"`) {
+		t.Fatalf("snapshot provenance = %s", ev.Prov)
 	}
 	raw, err := json.Marshal(ev.Tool.RawInput)
 	if err != nil {
@@ -45,8 +49,8 @@ func TestGenieNoteSnapshotRequirementsRed(t *testing.T) {
 	if err := json.Unmarshal(raw, &input); err != nil {
 		t.Fatal(err)
 	}
-	if input["before_body"] != before {
-		t.Fatalf("full prior body retention = %d bytes, want %d", len(input["before_body"]), len(before))
+	if input["before_body"] != before || input["note_id"] != note.ID || input["section_id"] != note.Sections[0].ID {
+		t.Fatalf("snapshot payload lost body or identity: body length %d, want %d; raw=%s", len(input["before_body"]), len(before), raw)
 	}
 }
 

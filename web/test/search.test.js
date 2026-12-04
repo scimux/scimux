@@ -5756,7 +5756,7 @@ test("removing context from an active Genie clears its ask context without askin
 
 test("Enter replaces only the selected note span through the hash guard and Undo restores it", async () => {
   const calls = [], toasts = [];
-  let asked = false;
+  let asked = false, askCount = 0;
   const context = { kind: "selection", text: "def", note: "Draft plan", section: "Next",
     noteId: "note-a", sectionId: "sec-a", originalBody: "abc def ghi", start: 4, end: 7 };
   const h = createFeature({ extraDeps: {
@@ -5765,7 +5765,7 @@ test("Enter replaces only the selected note span through the hash guard and Undo
     toast: (...args) => toasts.push(args),
     api: async (path, opts = {}) => {
       if (path === "/api/genies") return { genies: [{ name: "Ada", default: true, node_id: "node-snapshot" }] };
-      if (path.endsWith("/ask")) { asked = true; return {}; }
+      if (path.endsWith("/ask")) { asked = true; askCount++; return {}; }
       if (path.includes("/answers?")) return asked
         ? { answers: [{ seq: 1, question: "rewrite", text: "X" }], next: 1, busy: false }
         : { answers: [], next: 0, busy: false };
@@ -5786,6 +5786,7 @@ test("Enter replaces only the selected note span through the hash guard and Undo
   assert.equal(calls[0][2], "abc X ghi");
   assert.equal(calls[0][3].length, 64, "the replacement carries a SHA-256 compare hash");
   assert.equal(calls[0][4], "node-snapshot", "the original saved Genie node binds its durable snapshot");
+  assert.equal(askCount, 1, "replacement does not send an additional model turn");
   assert.equal(toasts[0][0], "Replaced · ");
   h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
   for (let i = 0; i < 200 && calls.length < 2; i++) await new Promise(resolve => setTimeout(resolve, 10));
@@ -5793,6 +5794,8 @@ test("Enter replaces only the selected note span through the hash guard and Undo
   await toasts[1][1].onClick();
   for (let i = 0; i < 200 && calls.length < 3; i++) await new Promise(resolve => setTimeout(resolve, 10));
   assert.equal(calls[2][2], "abc def ghi", "Undo restores the exact original body");
+  assert.equal(calls[2].length, 4, "Undo remains an ordinary compare-hash save without a new snapshot");
+  assert.equal(askCount, 1, "Undo does not send a model turn");
   h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
   for (let i = 0; i < 200 && calls.length < 4; i++) await new Promise(resolve => setTimeout(resolve, 10));
   const keydown = h.document._listeners.keydown.find(item => item.fn)?.fn;
