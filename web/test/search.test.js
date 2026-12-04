@@ -5277,6 +5277,28 @@ test("a rebound owner can show its new answer when its log reuses an earlier seq
   assert.match(h.roots.searchfeed.innerHTML, /Replacement owner answer/);
 });
 
+test("a follow-up refuses to dispatch when its current Genie owner is missing", async () => {
+  let listCalls = 0;
+  let asks = 0;
+  const h = createFeature({ extraDeps: { api: async (path) => {
+    if (path === "/api/genies") {
+      listCalls++;
+      return { genies: listCalls >= 4 ? [] : [{ name: "Ada", default: true, node_id: "node-A" }] };
+    }
+    if (path.endsWith("/ask")) { asks++; return {}; }
+    if (path.includes("/answers?")) return { answers: [], busy: false, next: asks };
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle();
+  await inputSearch(h, "Ada: first");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  h.roots.searchinput.value = "second";
+  h.roots.searchinput.dispatch("input", { target: h.roots.searchinput }); await settle();
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  assert.equal(asks, 1, "no follow-up is sent to a stale Genie binding");
+  assert.match(h.roots.searchfeed.innerHTML, /Ada.*unavailable|unavailable.*Ada/i);
+});
+
 test("Escape stops an active Genie before closing the bar, then resets it", async () => {
   const calls = [];
   let asked = false;
