@@ -56,4 +56,5 @@ test("context helper fallbacks and ask metadata are bounded and serializable", (
   assert.deepEqual(genieAskContext(section), { kind: "section", text: "" });
   assert.equal(captureGenieContext({ kind: "message", text: "x" }).label, "Message · Chat");
   assert.equal(plainSearchSeed(undefined), "");
+  assert.equal(plainSearchSeed({ kind: "selection", text: "" }), "");
 });

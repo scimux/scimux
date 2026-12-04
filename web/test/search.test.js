@@ -5661,6 +5661,21 @@ test("a Genie ask carries bounded context only after Enter", async () => {
   });
 });
 
+test("removing context from an active Genie clears its ask context without asking", async () => {
+  const calls = [];
+  const h = createFeature({ extraDeps: {
+    captureContext: () => ({ kind: "selection", text: "private synthetic text", note: "Plan", section: "Next" }),
+    api: async (path, opts = {}) => { calls.push([path, opts]); return { genies: [{ name: "Ada", default: true }] }; },
+  } });
+  h.feature.bind(); h.feature.open(); await settle(); await inputSearch(h, "Ada:");
+  assert.match(h.roots.searchtokens.innerHTML, /Selection/);
+  const remove = { closest: selector => selector === "[data-context-remove]" ? remove : null };
+  h.roots.searchtokens.dispatch("click", { target: remove });
+  assert.doesNotMatch(h.roots.searchtokens.innerHTML, /Selection/);
+  assert.equal(calls.some(([path]) => path.endsWith("/ask")), false);
+  h.feature.destroy();
+});
+
 test("Enter replaces only the selected note span through the hash guard and Undo restores it", async () => {
   const calls = [], toasts = [];
   let asked = false;
@@ -5696,6 +5711,13 @@ test("Enter replaces only the selected note span through the hash guard and Undo
   await toasts[0][1].onClick();
   for (let i = 0; i < 200 && calls.length < 2; i++) await new Promise(resolve => setTimeout(resolve, 10));
   assert.equal(calls[1][2], "abc def ghi", "Undo restores the exact original body");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  for (let i = 0; i < 200 && calls.length < 3; i++) await new Promise(resolve => setTimeout(resolve, 10));
+  const keydown = h.document._listeners.keydown.find(item => item.fn)?.fn;
+  assert.equal(typeof keydown, "function");
+  keydown({ key: "z", metaKey: true, ctrlKey: false, altKey: false, preventDefault(){}, stopPropagation(){} });
+  for (let i = 0; i < 200 && calls.length < 4; i++) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(calls[3][2], "abc def ghi", "⌘Z uses the same guarded restore");
 });
 
 test("⌘C copies an answer while note context is attached", async () => {
@@ -5745,6 +5767,37 @@ test("note replacement conflicts and failures report the correct short outcome",
       assert.match(h.roots.searchfeed.innerHTML, /The note changed — copy instead/);
       assert.equal(toasts.length, 0);
     } else assert.deepEqual(toasts, [["Could not replace the note."]]);
+    h.feature.destroy();
+  }
+});
+
+test("section replacement and Undo failures use the whole-section hash path", async () => {
+  for (const failure of [{ status: 409 }, { status: 500 }]) {
+    let asked = false, replaces = 0;
+    const calls = [], toasts = [];
+    const h = createFeature({ extraDeps: {
+      captureContext: () => ({ kind: "section", text: "whole", note: "Plan", section: "Next",
+        noteId: "note-a", sectionId: "sec-a", originalBody: "whole" }),
+      replaceNoteContext: async (...args) => { calls.push(args); if (replaces++ > 0) throw failure; },
+      toast: (...args) => toasts.push(args),
+      api: async path => {
+        if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+        if (path.endsWith("/ask")) { asked = true; return {}; }
+        if (path.includes("/answers?")) return asked ? { answers: [{ seq: 1, text: "new" }], next: 1, busy: false } : { answers: [], next: 0, busy: false };
+        return {};
+      },
+    } });
+    h.feature.bind(); h.feature.open(); await settle(); await inputSearch(h, "Ada: rewrite");
+    h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+    h.roots.searchoverlay.dispatch("keydown", { key: "ArrowDown", preventDefault(){}, stopPropagation(){} });
+    h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+    for (let i = 0; i < 200 && calls.length === 0; i++) await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(calls[0][2], "new", "section context replaces the complete prior body");
+    assert.equal(calls[0][3].length, 64);
+    await toasts[0][1].onClick();
+    for (let i = 0; i < 200 && toasts.length < 2; i++) await new Promise(resolve => setTimeout(resolve, 10));
+    if (failure.status === 409) assert.equal(toasts[1][0], "The note changed — copy instead");
+    else assert.equal(toasts[1][0], "Could not undo the replacement.");
     h.feature.destroy();
   }
 });

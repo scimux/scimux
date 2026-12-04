@@ -1479,6 +1479,7 @@ test("Genie note context capture handles missing section and caret fallback", as
     kind: "selection", text: "body", note: "Note", section: "Section", noteId: "n1", sectionId: "s1",
     originalBody: "body", start: 0, end: 4,
   });
+  assert.equal(noteSectionContext({ id: "n1" }, { id: "s1", body: "" }).text, "");
   const ctx = createFeature({
     notes: [{ id: "n1", title: "Plan", order: 0 }],
     docs: { n1: { id: "n1", title: "Plan", sections: [
@@ -1493,6 +1494,14 @@ test("Genie note context capture handles missing section and caret fallback", as
   section.querySelector = () => null;
   assert.equal(ctx.feature.captureContext(active).kind, "section");
   ctx.feature.destroy();
+
+  const noSections = createFeature({
+    notes: [{ id: "n2", title: "Empty", order: 0 }],
+    docs: { n2: { id: "n2", title: "Empty" } },
+  });
+  noSections.feature.bind(); noSections.feature.open(); await settle(); await openNote(noSections, "n2");
+  assert.equal(noSections.feature.captureContext(active), null);
+  noSections.feature.destroy();
 });
 
 test("usage index stays sparse until openAt fetches the chosen note and unfolds its section", async () => {
