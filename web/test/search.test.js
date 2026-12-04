@@ -5650,6 +5650,17 @@ test("G4f GW-10 a fresh explicit note selection wins over a saved Find visit", a
   assert.match(h.roots.searchtokens.innerHTML, /Selection/);
 });
 
+test("G4 GW-10 focused section context overrides a saved Find visit", async () => {
+  let context = null;
+  const h = createFeature({ extraDeps: { captureContext: () => context } });
+  h.feature.bind(); h.feature.open(); await inputSearch(h, "old query");
+  h.feature.close(false);
+  context = { kind: "section", text: "", note: "Draft plan", section: "Next", noteId: "note-a", sectionId: "sec-a", originalBody: "complete body" };
+  h.feature.open(); await settle();
+  assert.match(h.roots.searchinput.value, /Notes|section|complete/i);
+  assert.match(h.roots.searchtokens.innerHTML, /Draft plan/);
+});
+
 test("G4f GW-11 a selected note seeds and immediately dispatches plain Find", async () => {
   const calls = [];
   const h = createFeature({ fetch: async (url) => { calls.push(String(url)); return { ok: true, json: async () => ({ groups: [] }) }; }, extraDeps: {
@@ -5828,6 +5839,22 @@ test("note replacement conflicts and failures report the correct short outcome",
     } else assert.deepEqual(toasts, [["Could not replace the note."]]);
     h.feature.destroy();
   }
+});
+
+test("G4 GW-15 a stale replacement response after close is ignored", async () => {
+  let release; const pending = new Promise((resolve, reject) => { release = () => reject({ status: 409 }); });
+  const h = createFeature({ extraDeps: {
+    captureContext: () => ({ kind: "selection", text: "x", note: "Plan", section: "Next", noteId: "note-a", sectionId: "sec-a", originalBody: "x", start: 0, end: 1 }),
+    replaceNoteContext: () => pending,
+    api: async path => path === "/api/genies" ? { genies: [{ name: "Ada", default: true }] } : path.endsWith("/ask") ? {} : path.includes("/answers?") ? { answers: [{ seq: 1, text: "y" }], next: 1, busy: false } : {},
+  }});
+  h.feature.bind(); h.feature.open(); await settle(); await inputSearch(h, "Ada: rewrite");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  h.roots.searchoverlay.dispatch("keydown", { key: "ArrowDown", preventDefault(){}, stopPropagation(){} });
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  await new Promise(resolve => setTimeout(resolve, 10)); h.feature.close(false); release(); await settle();
+  assert.equal(h.roots.searchpanel.dataset.mode, "");
+  h.feature.destroy();
 });
 
 test("section replacement and Undo failures use the whole-section hash path", async () => {
