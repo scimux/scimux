@@ -124,6 +124,48 @@ test("rendered note selection resolves the exact repeated occurrence from its DO
   assert.equal(ctx.feature.captureContext({ closest: () => null }, selection), null,
     "a missing rendered anchor refuses the mapping");
 });
+
+test("note capture uses editor offsets first and falls back safely for empty rendered selections", async () => {
+  const body = "prefix needle suffix";
+  const ctx = createFeature({ notes: [{ id: "n1", title: "Draft plan", order: 0 }], docs: {
+    n1: { id: "n1", title: "Draft plan", sections: [{ id: "s1", title: "Next", body, order: 0, references: [] }] },
+  } });
+  ctx.feature.bind(); ctx.feature.open(); await settle(); await openNote(ctx, "n1");
+  const section = el("div", { className: "wssec", dataset: { sec: "s1" } });
+  section.dataset.sec = "s1";
+  section.closest = selector => selector === ".wssec" ? section : null;
+  const editor = { selectionStart: 7, selectionEnd: 13 };
+  section.querySelector = selector => selector === ".wssecedit" ? editor : null;
+  const globalText = { nodeType: 3, parentElement: section };
+  const selectedElsewhere = { anchorNode: globalText, isCollapsed: false, toString: () => "unrelated" };
+  const fromEditor = ctx.feature.captureContext({ closest: () => null }, selectedElsewhere);
+  assert.equal(fromEditor.text, "needle", "valid editor offsets take priority over the global selection");
+
+  section.querySelector = () => null;
+  const imageOnly = { anchorNode: globalText, isCollapsed: false, toString: () => "" };
+  assert.equal(ctx.feature.captureContext({ closest: () => null }, imageOnly).kind, "section",
+    "a noncollapsed selection with no text falls back to section context");
+  ctx.feature.destroy();
+});
+
+test("note capture refuses selected rendered text that cannot map into an empty body", async () => {
+  const ctx = createFeature({ notes: [{ id: "n1", title: "Draft plan", order: 0 }], docs: {
+    n1: { id: "n1", title: "Draft plan", sections: [{ id: "s1", title: "Next", body: "", order: 0, references: [] }] },
+  } });
+  ctx.feature.bind(); ctx.feature.open(); await settle(); await openNote(ctx, "n1");
+  const section = el("div", { className: "wssec", dataset: { sec: "s1" } });
+  section.dataset.sec = "s1"; section.closest = selector => selector === ".wssec" ? section : null;
+  const rendered = { nodeType: 1, textContent: "", closest: selector => selector === ".wssec" ? section : null };
+  section.querySelector = selector => selector === "[data-secrender]" ? rendered : null;
+  const text = { nodeType: 3, parentElement: rendered };
+  const selection = { anchorNode: text, isCollapsed: false, toString: () => "image", getRangeAt: () => ({
+    startContainer: text, startOffset: 0,
+    cloneRange: () => ({ selectNodeContents(){}, setEnd(){}, toString: () => "" }),
+  }) };
+  assert.equal(ctx.feature.captureContext({ closest: () => null }, selection), null,
+    "image text cannot be assigned an invented offset in an empty rendered body");
+  ctx.feature.destroy();
+});
 import { bookmarkLaneId, bookmarkSortKey, bookmarkClampState } from "../js/bookmarks.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));

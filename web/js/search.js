@@ -1219,7 +1219,7 @@ export function createSearchFeature(deps){
     const nextBody = originalBody.slice(0, start) + String(answer || "") + originalBody.slice(end);
     try {
       const expectedHash = await digestText(originalBody);
-      if (genieState !== mode || !mode) return;
+      if (genieState !== mode) return;
       const snapshotNodeID = mode.genie.node_id;
       if (!snapshotNodeID) { if (typeof d.toast === "function") d.toast("Could not replace the note."); return; }
       await d.replaceNoteContext(context.noteId, context.sectionId, nextBody, expectedHash, snapshotNodeID);

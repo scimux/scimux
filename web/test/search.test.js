@@ -2461,6 +2461,17 @@ test("G4 return from a note result gives fresh section context priority over its
   assert.equal(h.requests.length, requestCount, "the old filter-chip query is not restored or dispatched");
 });
 
+test("selected message or draft context also starts a fresh Find visit", async () => {
+  let context = null;
+  const h = findFlow({ captureContext: () => context });
+  await typeQuery(h, "poller"); key(h, "ArrowDown"); key(h, "Enter");
+  context = { kind: "draft", text: "fresh words", selected: true };
+  h.feature.open(); await settle();
+  assert.equal(h.roots.searchinput.value, "fresh words", "the explicit selection seed wins over the saved query");
+  assert.match(h.roots.searchtokens.innerHTML, /Draft/);
+  h.feature.destroy();
+});
+
 test("route: a note matched by its title opens the note with no section", async () => {
   const h = routeFlow({ kind: "note", id: "note|n-2", field: "title", time: "", excerpt: { before: "", match: "poller", after: "" },
     chat: {}, address: { note_id: "n-2" } });
@@ -5901,6 +5912,34 @@ test("note replacement conflicts and failures report the correct short outcome",
       assert.match(h.roots.searchfeed.innerHTML, /The note changed — copy instead/);
       assert.equal(toasts.length, 0);
     } else assert.deepEqual(toasts, [["Could not replace the note."]]);
+    h.feature.destroy();
+  }
+});
+
+test("note replacement refuses a missing Genie binding with or without an optional toast", async () => {
+  for (const withToast of [true, false]) {
+    let asked = false, replaces = 0;
+    const toasts = [];
+    const deps = {
+      captureContext: () => ({ kind: "selection", text: "old", note: "Plan", section: "Next",
+        noteId: "note-a", sectionId: "sec-a", originalBody: "old", start: 0, end: 3 }),
+      replaceNoteContext: async () => { replaces++; },
+      api: async path => {
+        if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+        if (path.endsWith("/ask")) { asked = true; return {}; }
+        if (path.includes("/answers?")) return asked ? { answers: [{ seq: 1, text: "new" }], next: 1 } : { answers: [], next: 0 };
+        return {};
+      },
+    };
+    if (withToast) deps.toast = (...args) => toasts.push(args);
+    const h = createFeature({ extraDeps: deps });
+    h.feature.bind(); h.feature.open(); await settle(); await inputSearch(h, "Ada: rewrite");
+    h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+    h.roots.searchoverlay.dispatch("keydown", { key: "ArrowDown", preventDefault(){}, stopPropagation(){} });
+    h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+    for (let i = 0; i < 100 && !replaces && !toasts.length; i++) await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(replaces, 0, "an unbound Genie never writes the note");
+    if (withToast) assert.deepEqual(toasts, [["Could not replace the note."]]);
     h.feature.destroy();
   }
 });

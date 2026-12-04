@@ -2319,7 +2319,8 @@ export function createNotesFeature(deps){
     let range = editor && Number.isInteger(editor.selectionStart) && Number.isInteger(editor.selectionEnd)
       ? { start: editor.selectionStart, end: editor.selectionEnd } : {};
     const selected = selection && !selection.isCollapsed ? String(selection.toString() || "") : "";
-    if (selected && !(Number.isInteger(range.start) && Number.isInteger(range.end) && range.end > range.start)){
+    /* range is either both integer offsets from the editor or the empty object. */
+    if (selected && !(range.end > range.start)){
       const body = String(section.body || "");
       const rendered = sectionEl.querySelector?.("[data-secrender]");
       if (!rendered || rendered.textContent !== body || typeof selection.getRangeAt !== "function") return null;
