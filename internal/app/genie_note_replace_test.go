@@ -2,6 +2,7 @@ package app
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -35,4 +36,28 @@ func TestNotePatchExpectedHashRejectsStaleReplaceAndAcceptsCurrent(t *testing.T)
 		}
 	}
 	t.Fatalf("replacement missing from sections: %#v", got.Sections)
+}
+
+func TestNotePatchExpectedHashRequiresAnExistingSectionBody(t *testing.T) {
+	a := newTestApp(t, &fakeTmux{})
+	note, err := a.notes.Create()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newTestHandler(t, a)
+	missingSection := "20261204T000000-00000000"
+	for _, patch := range []string{
+		`{"expected_hash":"hash"}`,
+		`{"expected_hash":"hash","section":{"id":"` + missingSection + `"}}`,
+		`{"expected_hash":"hash","section":{"id":"` + missingSection + `","body":"replacement"}}`,
+	} {
+		rec := routeRequest(h, http.MethodPatch, "/api/notes/"+note.ID, patch, true)
+		want := http.StatusBadRequest
+		if strings.Contains(patch, `"body"`) {
+			want = http.StatusNotFound
+		}
+		if rec.Code != want {
+			t.Errorf("patch %s = %d %s, want %d", patch, rec.Code, rec.Body, want)
+		}
+	}
 }
