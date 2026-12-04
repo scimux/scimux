@@ -71,12 +71,14 @@ func genieAnswerRowsForAgent(events []sessionlog.Event, after int, agent string)
 // shared timestamp for a Claude assistant tool-use record and its ToolStamp.
 // The mirror appends tool stamps after turns, so timestamps preserve the only
 // source-owned ordering evidence available in the unchanged session-log shape.
+// Restrict correlation to the current question; timestamps may repeat across
+// turns and record order owns the question boundary.
 func genieClaudeProgressBeforeTool(events []sessionlog.Event, assistant int) bool {
 	stamp := events[assistant].Time
 	if stamp == "" {
 		return false
 	}
-	for i := range events {
+	for i := genieTurnStart(events) + 1; i < len(events); i++ {
 		if events[i].T == "tool" && events[i].Tool != nil && events[i].Tool.Kind != "application_snapshot" && events[i].Time == stamp {
 			return true
 		}
