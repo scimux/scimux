@@ -1,0 +1,88 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const fixture = join(dirname(fileURLToPath(import.meta.url)), "..", "codex");
+
+function runTurn(prompt, { decision = "", env = {} } = {}) {
+  const cwd = mkdtempSync(join(tmpdir(), "scimux-g6-codex-fixture-"));
+  const counter = join(cwd, "counter");
+  const requests = [
+    { id: 1, method: "initialize", params: {} },
+    { id: 2, method: "thread/start", params: {} },
+    { id: 3, method: "turn/start", params: { threadId: "synthetic-thread-1", input: [{ text: prompt }] } },
+  ];
+  if (decision) requests.push({ id: "synthetic-approval-1", result: { decision } });
+  const child = spawnSync("python3", [fixture, "app-server", "--stdio"], {
+    cwd,
+    env: { ...process.env, SCIMUX_SYNTHETIC_COUNTER: counter, ...env },
+    input: requests.map(request => JSON.stringify(request)).join("\n") + "\n",
+    encoding: "utf8",
+    timeout: 5000,
+  });
+  assert.equal(child.status, 0, `synthetic fixture exit ${child.status}: ${child.stderr}`);
+  const frames = child.stdout.trim().split("\n").filter(Boolean).map(line => JSON.parse(line));
+  const readCounter = suffix => {
+    try { return readFileSync(counter + suffix, "utf8").trim().split("\n").filter(Boolean).map(JSON.parse); }
+    catch (error) { if (error.code === "ENOENT") return []; throw error; }
+  };
+  return { cwd, frames, dispatched: readCounter(""), attempts: readCounter(".attempts"), cleanup: () => rmSync(cwd, { recursive: true, force: true }) };
+}
+
+const completedItems = frames => frames.filter(frame => frame.method === "item/completed").map(frame => frame.params.item);
+
+test("synthetic Codex fixture keeps its plain single-response default and counters", () => {
+  const run = runTurn("ordinary synthetic prompt");
+  try {
+    const finals = completedItems(run.frames).filter(item => item.type === "agentMessage");
+    assert.deepEqual(finals.map(item => item.text), ["Synthetic response 1"]);
+    assert.deepEqual(run.dispatched, [{ method: "turn/start", text: "ordinary synthetic prompt" }]);
+    assert.deepEqual(run.attempts, [{ method: "turn/start", text: "ordinary synthetic prompt" }]);
+  } finally { run.cleanup(); }
+});
+
+test("synthetic Codex fixture can emit reasoning, a tool step, and a final answer", () => {
+  const run = runTurn("[tool-step] count files");
+  try {
+    const items = completedItems(run.frames);
+    assert.ok(items.some(item => item.type === "reasoning"), "the fixture emits a non-final reasoning item");
+    assert.ok(items.some(item => item.type === "commandExecution" && item.command === "synthetic read"));
+    assert.ok(items.some(item => item.type === "agentMessage" && item.text === "Synthetic response 1"));
+  } finally { run.cleanup(); }
+});
+
+test("synthetic Codex fixture can emit multiple final alternatives", () => {
+  const run = runTurn("[multiple-finals] compare choices");
+  try {
+    const finals = completedItems(run.frames).filter(item => item.type === "agentMessage");
+    assert.deepEqual(finals.map(item => item.text), ["Synthetic response 1 · option A", "Synthetic response 1 · option B"]);
+  } finally { run.cleanup(); }
+});
+
+test("synthetic Codex write approval waits for and follows Allow or Deny", () => {
+  for (const [decision, outcome] of [["accept", "allowed"], ["decline", "denied"]]) {
+    const run = runTurn("[write-permission] make a change", { decision });
+    try {
+      assert.ok(run.frames.some(frame => frame.method === "item/fileChange/requestApproval"), "fixture requests a write approval");
+      const finals = completedItems(run.frames).filter(item => item.type === "agentMessage");
+      assert.equal(finals.at(-1)?.text, `Synthetic write ${outcome}.`);
+      assert.equal(completedItems(run.frames).some(item => item.type === "fileChange"), decision === "accept");
+    } finally { run.cleanup(); }
+  }
+});
+
+test("synthetic Codex fixture can return controlled text and an owned synthetic image", () => {
+  const text = runTurn("ordinary prompt", { env: { SCIMUX_SYNTHETIC_ANSWER: "Exact synthetic answer for rendering." } });
+  try {
+    assert.ok(completedItems(text.frames).some(item => item.type === "agentMessage" && item.text === "Exact synthetic answer for rendering."));
+  } finally { text.cleanup(); }
+  const image = runTurn("[image-answer] show chart");
+  try {
+    assert.ok(completedItems(image.frames).some(item => item.type === "agentMessage" && item.text.includes("![Synthetic chart](synthetic-answer.svg)")));
+    assert.match(readFileSync(join(image.cwd, "synthetic-answer.svg"), "utf8"), /<svg[\s>]/);
+  } finally { image.cleanup(); }
+});
