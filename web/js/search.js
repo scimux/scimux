@@ -1150,6 +1150,7 @@ export function createSearchFeature(deps){
     mode.pendingContext = context;
     mode.question = question;
     mode.accepted = false;
+    mode.askDispatched = false;
     mode.steps = 0;
     mode.step_list = [];
     mode.busy = true;
@@ -1211,6 +1212,7 @@ export function createSearchFeature(deps){
         mode.busy = true;
       }
       mode.preparing = false;
+      mode.askDispatched = true;
       mode.askPromise = Promise.resolve(genieAPI(`/api/genies/${encodeURIComponent(mode.name)}/ask`, {
         method: "POST", body: JSON.stringify({ text: question, ...(contextPayload ? { context: contextPayload } : {}) }),
       }));
@@ -1254,10 +1256,11 @@ export function createSearchFeature(deps){
     if (geniePollTimer) { clearTimeoutFn(geniePollTimer); geniePollTimer = null; }
     if (mode.warmPromise) await mode.warmPromise.catch(() => {});
     if (mode.askPromise) await mode.askPromise.catch(() => {});
-    if (mode.busy) {
+    if (mode.busy && mode.askDispatched) {
       try { await genieAPI(`/api/genies/${encodeURIComponent(mode.name)}/stop`, { method: "POST" }); }
       catch (cause) { throw Object.assign(new Error("stop"), { stage: "stop", cause }); }
       mode.busy = false;
+      mode.askDispatched = false;
     }
     try { await genieAPI(`/api/genies/${encodeURIComponent(mode.name)}/reset`, { method: "POST" }); }
     catch (cause) {
@@ -1266,6 +1269,7 @@ export function createSearchFeature(deps){
       throw Object.assign(new Error("reset"), { stage: "reset", cause });
     }
     mode.resetRequired = false;
+    mode.askDispatched = false;
     genieResetRequired.delete(mode.name.toLowerCase());
   }
 

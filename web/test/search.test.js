@@ -5239,6 +5239,8 @@ test("Escape cancels an already scheduled answer poll while stopping a busy Geni
   const pollTimer = h.timers.findLast(timer => !timer.cleared);
   assert.ok(pollTimer, "pre-warm polling scheduled a retry");
   h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  await settle();
+  assert.equal(calls.filter(path => path.endsWith("/ask")).length, 1, "the ask is dispatched before stop is requested");
   h.roots.searchoverlay.dispatch("keydown", { key: "Escape", preventDefault(){}, stopPropagation(){} });
   releaseAsk({}); await settle();
   assert.equal(pollTimer.cleared, true);
