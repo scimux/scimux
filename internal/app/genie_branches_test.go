@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -336,18 +337,28 @@ func TestGenieAskFreshConfigurationRejectsDamagedAndMissingRecords(t *testing.T)
 	if err := os.WriteFile(a.geniesPath, []byte("{not json"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.genieAskFreshConfiguration(g); !errors.Is(err, errGeniesDamaged) {
-		t.Fatalf("fresh configuration from damaged file = %v, want damaged", err)
+	if !a.genieBeginTurn(g.ID) {
+		t.Fatal("setup: the Genie should be unlocked")
 	}
+	rec := httptest.NewRecorder()
+	if _, ok := a.genieAskFreshConfiguration(rec, g); ok || rec.Code != http.StatusInternalServerError {
+		t.Fatalf("fresh configuration from damaged file = ok:%t status:%d, want 500", ok, rec.Code)
+	}
+	a.genieEndTurn(g.ID)
 	if err := os.Remove(a.geniesPath); err != nil {
 		t.Fatal(err)
 	}
 	if err := a.writeGenies(nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.genieAskFreshConfiguration(g); !errors.Is(err, errGenieNotFound) {
-		t.Fatalf("fresh configuration after deletion = %v, want not found", err)
+	if !a.genieBeginTurn(g.ID) {
+		t.Fatal("setup: the Genie should be unlocked after refusal")
 	}
+	rec = httptest.NewRecorder()
+	if _, ok := a.genieAskFreshConfiguration(rec, g); ok || rec.Code != http.StatusNotFound {
+		t.Fatalf("fresh configuration after deletion = ok:%t status:%d, want 404", ok, rec.Code)
+	}
+	if a.genieIsBusy(g.ID) { t.Fatal("not-found refusal left the turn locked") }
 }
 
 type genieKillErrorProc struct {
