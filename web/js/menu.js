@@ -19,7 +19,7 @@ import { esc, stripAssetRefs } from "./format.js";
  * offset is 150 for the section menu and 40 for the delete confirm — do not
  * bake either in; a wrong default silently moves the other popover 110px.
  */
-export function menuPlacement(anchorRect, panelRect, { offset = 0, menuHeight = 0 } = {}){
+export function menuPlacement(anchorRect, panelRect, { offset = 0, menuHeight = 0, scrollTop = 0 } = {}){
   const r = anchorRect || {};
   const pr = panelRect || {};
   const off = Number(offset) || 0;
@@ -31,7 +31,14 @@ export function menuPlacement(anchorRect, panelRect, { offset = 0, menuHeight = 
   const height = Math.max(0, Number(menuHeight) || 0);
   const below = (Number(r.bottom) || 0) - panelTop + gap;
   let top = below;
-  if (height > 0 && panelHeight > 0 && below + height > panelHeight - inset){
+  const scroll = Math.max(0, Number(scrollTop) || 0);
+  if (scroll > 0){
+    const min = scroll + inset;
+    const max = scroll + panelHeight - inset;
+    top = Math.max(min, below + scroll);
+    if (height > 0 && panelHeight > 0 && top + height > max)
+      top = Math.max(min, (Number(r.top) || 0) - panelTop + scroll - height - gap);
+  } else if (height > 0 && panelHeight > 0 && below + height > panelHeight - inset){
     top = Math.max(inset, (Number(r.top) || 0) - panelTop - height - gap);
   }
   const left = Math.max(
@@ -125,6 +132,7 @@ export function createPopoverMenu(doc){
     onClick,
     trigger,
     onClose,
+    panelScroll = false,
   } = {}){
     close();
     if (!doc || typeof doc.createElement !== "function") return null;
@@ -141,7 +149,10 @@ export function createPopoverMenu(doc){
     const mr = typeof m.getBoundingClientRect === "function"
       ? m.getBoundingClientRect()
       : { height: 0 };
-    const pos = menuPlacement(r, pr, { offset, menuHeight: mr.height });
+    const pos = menuPlacement(r, pr, {
+      offset, menuHeight: mr.height,
+      scrollTop: panelScroll && panel ? panel.scrollTop : 0,
+    });
     m.style.top = pos.top + "px";
     m.style.left = pos.left + "px";
     menuEl = m;

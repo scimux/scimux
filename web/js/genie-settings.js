@@ -313,6 +313,7 @@ export function createGenieSettingsFeature(deps = {}){
     confirmDeleteID = id;
     popover.open({
       panel: root("menu"), anchor, trigger: anchor, offset: 40,
+      panelScroll: true,
       className: "popmenu wsconfirm genie-delete-confirm",
       html: `<div class="wsconfirmmsg">Delete ${esc(g.name)}? Its scratch folder is removed; its conversation stays searchable.</div>` +
         `<button type="button" data-genie-confirm="cancel">Cancel</button>` +
