@@ -34,6 +34,51 @@ func TestGenieAnswerRowsKeepTheFinalAnswersAfterTheLastQuestion(t *testing.T) {
 	}
 }
 
+func TestGenieAnswersReleaseOnlyCanonicalTerminalRateLimitError(t *testing.T) {
+	f := &fakeTmux{list: []string{"cl1"}, alive: map[string]bool{"cl1": true}}
+	a := newTestApp(t, f)
+	n, bundle := seedPermClaude(t, a, "cl1", hookSIDOwn)
+	g, err := a.createGenie(genieInput{Name: "Ada", Harness: "claude"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.setGenieNodeID(g.ID, n.ID); err != nil {
+		t.Fatal(err)
+	}
+	transcriptPath := filepath.Join(bundle, "synthetic-terminal-error.jsonl")
+	transcriptText := "{\"type\":\"user\",\"timestamp\":\"2026-12-04T20:00:00Z\",\"message\":{\"role\":\"user\",\"content\":\"Synthetic marked question\"}}\n" +
+		"{\"type\":\"assistant\",\"timestamp\":\"2026-12-04T20:00:01Z\",\"isApiErrorMessage\":true,\"error\":\"rate_limit\",\"message\":{\"role\":\"assistant\",\"stop_reason\":\"stop_sequence\",\"content\":\"Synthetic provider limit\"}}\n"
+	if err := os.WriteFile(transcriptPath, []byte(transcriptText), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	n.Transcript = transcriptPath
+	a.mu.Lock()
+	a.tailers[n.ID] = &transcript.Tailer{Path: transcriptPath}
+	a.mu.Unlock()
+	if err := (&sessionlog.Writer{Path: a.sessionLogPath(n.ID)}).Append(sessionlog.Event{T: "user", Text: "Synthetic marked question"}); err != nil {
+		t.Fatal(err)
+	}
+	if !a.genieBeginTurn(g.ID) {
+		t.Fatal("begin terminal-error turn")
+	}
+	a.genieSetTurnStart(g.ID, 0)
+	rec := routeRequest(newTestHandler(t, a), http.MethodGet, "/api/genies/ada/answers?after=0", "", false)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("answers = %d %s", rec.Code, rec.Body)
+	}
+	var got struct {
+		Busy          bool          `json:"busy"`
+		Answers       []genieAnswer `json:"answers"`
+		TerminalError string        `json:"terminal_error"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Busy || got.TerminalError != "rate_limit" || len(got.Answers) != 0 {
+		t.Fatalf("terminal result = %+v, want released lock, explicit rate_limit, and no fabricated answer", got)
+	}
+}
+
 func TestGenieAnswerRowsDiscardProgressBeforeToolsAndKeepFinalsAfterSnapshot(t *testing.T) {
 	events := []sessionlog.Event{
 		{T: "user", Text: "question"},
