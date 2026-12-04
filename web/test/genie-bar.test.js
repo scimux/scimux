@@ -130,6 +130,19 @@ test("Genie feed handles empty steps, absent choices, fallback labels, and unava
   assert.match(defaults, /data-genie-deny="!D!"/);
 });
 
+test("Genie permission and trust rows expose their selected action state", () => {
+  const permissionSelected = genieFeedHTML({
+    zone: "list", selected: 0,
+    pending_permission: { title: "Run", options: [] }, trust_needed: true,
+  });
+  assert.match(permissionSelected, /geniepermission selected/);
+  const trustSelected = genieFeedHTML({
+    zone: "list", selected: 1,
+    pending_permission: { title: "Run", options: [] }, trust_needed: true,
+  });
+  assert.match(trustSelected, /genietrust selected/);
+});
+
 test("reserved saved Genie names never shadow built-in Find commands", () => {
   for (const name of ["files", "chats", "messages", "notes", "bookmarks", "people", "groups", "group", "type", "kind", "in", "from", "until", "web", "re", "word", "or", "new"]){
     assert.equal(parseGenieCommand(`${name}: query`, [{ id: `old-${name}`, name }]), null, `${name}: stays owned by Find`);

@@ -223,9 +223,9 @@ test("Genie trust and delete controls use the saved Genie routes and preserve fa
     calls.push([path, opts]);
     if (path === "/api/genies" && !opts.method) return { genies: saved };
     if (path.endsWith("/trust")) { saved = [{ ...saved[0], trust_needed: false }]; return null; }
-    if (path === "/api/genies/genie-one" && opts.method === "DELETE"){
+    if (opts.method === "DELETE"){
       if (failDelete) throw new Error("scratch removal failed");
-      saved = []; return null;
+      saved = saved.filter(item => `/api/genies/${item.id}` !== path); return null;
     }
     throw new Error(`unexpected API call ${path} ${opts.method || "GET"}`);
   };
@@ -256,9 +256,17 @@ test("Genie trust and delete controls use the saved Genie routes and preserve fa
   assert.match(h.roots.list.innerHTML, /Ada/);
 
   failDelete = false;
+  saved.push({ id: "genie-two", name: "Ben", harness: "pi", model: "", effort: "" });
+  await h.feature.refreshList();
   h.roots.list.dispatch("click", { target: { closest: () => remove } });
   const confirmAgain = h.roots.menu.children.at(-1);
   confirmAgain.dispatch("click", { target: { closest: () => yes } }); await flush();
+  assert.match(h.roots.list.innerHTML, /Ben/);
+  assert.equal(h.roots.list_status.textContent, "");
+  row.dataset.genieRow = "genie-two";
+  h.roots.list.dispatch("click", { target: { closest: () => remove } });
+  const lastConfirm = h.roots.menu.children.at(-1);
+  lastConfirm.dispatch("click", { target: { closest: () => yes } }); await flush();
   assert.equal(h.roots.list.innerHTML, "");
   assert.equal(h.roots.list_status.textContent, "No Genies yet.");
   h.feature.destroy();
@@ -352,4 +360,247 @@ test("Genie save does not re-enable a control after the generic sheet closes", a
   h.feature.openAdd();
   assert.equal(h.roots.save.disabled, false, "reopening the sheet restores the Save control");
   h.feature.destroy();
+});
+
+test("Genie settings tolerate missing roots, repeated lifecycle calls, and malformed catalogs", async () => {
+  assert.equal(genieNameReason("Ada", [null]), "");
+  assert.match(genieRowHTML({}), /Unnamed/);
+  const bare = createGenieSettingsFeature({ document: null });
+  bare.bind(); bare.bind();
+  assert.equal(await bare.refreshList(), false);
+  assert.equal(await bare.refreshCatalog(), false);
+  await bare.save();
+  bare.openEdit("missing");
+  bare.openAdd();
+  bare.destroy(); bare.destroy();
+
+  const api = async path => path === "/api/genies" ? null : null;
+  const h = makeSettingsHarness(api);
+  h.feature.bind(); await flush();
+  assert.match(h.roots.list_status.textContent, /response was unavailable/);
+  assert.match(h.roots.catalog_status.textContent, /catalog response was unavailable/);
+  h.feature.destroy();
+});
+
+test("Genie settings ignore stale catalog and list results after teardown", async () => {
+  const pending = new Map();
+  const api = path => new Promise(resolve => pending.set(path, resolve));
+  const h = makeSettingsHarness(api);
+  h.feature.bind();
+  const list = h.feature.refreshList();
+  const catalog = h.feature.refreshCatalog();
+  h.feature.destroy();
+  pending.get("/api/genies")({ genies: [{ id: "late", name: "Late", harness: "pi" }] });
+  pending.get("/api/agents")({ codex: { models: [], efforts: {} } });
+  assert.equal(await list, false);
+  assert.equal(await catalog, false);
+});
+
+test("Genie list delegation, trust refusal, delete cancellation, and touch cancellation are safe", async () => {
+  const saved = [{ id: "genie-one", name: "Ada", harness: "claude", trust_needed: true }];
+  const api = async (path, opts = {}) => {
+    if (path === "/api/genies" && !opts.method) return { genies: saved };
+    if (path === "/api/agents") return {};
+    if (path.endsWith("/trust")) {
+      const error = new Error("trust no longer waiting"); error.status = 409; throw error;
+    }
+    if (path.endsWith("/genie-one") && opts.method === "DELETE") throw new Error("");
+    throw new Error(`unexpected API call ${path}`);
+  };
+  const h = makeSettingsHarness(api);
+  h.feature.bind(); await flush();
+  const row = new FakeElement("row"); row.dataset.genieRow = "genie-one";
+  const edit = new FakeElement("edit"); edit.dataset.genieAction = "edit";
+  edit.closest = selector => selector === "[data-genie-row]" ? row : null;
+  h.roots.list.dispatch("click", { target: { closest: () => edit } });
+  assert.equal(h.roots.title.textContent, "Edit Genie");
+  h.roots.cancel.dispatch("click");
+  await flush();
+
+  h.roots.list.dispatch("click", { target: { closest: () => null } });
+  const trust = new FakeElement("trust"); trust.dataset.genieAction = "trust";
+  trust.closest = selector => selector === "[data-genie-row]" ? row : null;
+  h.roots.list.dispatch("click", { target: { closest: () => trust } }); await flush();
+  assert.match(h.roots.list_status.textContent, /trust request is no longer waiting/);
+
+  const remove = new FakeElement("remove"); remove.dataset.genieAction = "delete";
+  remove.closest = selector => selector === "[data-genie-row]" ? row : null;
+  h.roots.list.dispatch("click", { target: { closest: () => remove } });
+  const popover = h.roots.menu.children.at(-1);
+  popover.dispatch("click", { target: { closest: () => null } });
+  popover.dispatch("click", { target: { closest: () => ({ dataset: { genieConfirm: "cancel" } }) } });
+  assert.match(h.roots.list.innerHTML, /Ada/);
+
+  h.roots.list.dispatch("touchstart", { target: { closest: () => row }, touches: [] });
+  h.roots.list.dispatch("touchend", { changedTouches: [{ clientX: 20, clientY: 20 }] });
+  h.roots.list.dispatch("touchstart", { target: { closest: () => null }, touches: [{ clientX: 80, clientY: 20 }] });
+  h.roots.list.dispatch("touchend", { changedTouches: [] });
+  h.roots.list.dispatch("touchstart", { target: { closest: () => row }, touches: [{ clientX: 80, clientY: 20 }] });
+  h.roots.list.dispatch("touchend", { changedTouches: [{ clientX: 60, clientY: 22 }] });
+  h.roots.list.dispatch("touchstart", { target: { closest: () => row }, touches: [{ clientX: 80, clientY: 20 }] });
+  h.roots.list.dispatch("touchend", { changedTouches: [{ clientX: 20, clientY: 60 }] });
+  assert.equal(row.classList.contains("swipe-open"), false);
+  h.feature.destroy();
+});
+
+test("Genie delete and trust actions report fallback failures and ignore missing rows", async () => {
+  const api = async (path, opts = {}) => {
+    if (path === "/api/genies" && !opts.method) return { genies: [{ id: "one", name: "Ada", harness: "claude", trust_needed: true }] };
+    if (path === "/api/agents") return { codex: { models: [], efforts: {} } };
+    if (path.endsWith("/trust")) throw new Error("");
+    if (path.endsWith("/one") && opts.method === "DELETE") throw new Error("");
+    throw new Error(`unexpected API call ${path}`);
+  };
+  const h = makeSettingsHarness(api);
+  h.feature.bind(); await flush();
+  const noRow = new FakeElement("no-row"); noRow.dataset.genieAction = "unknown";
+  noRow.closest = () => null;
+  h.roots.list.dispatch("click", { target: { closest: () => noRow } });
+  assert.equal(h.roots.menu.children.length, 0);
+  const menu = h.roots.menu;
+  delete h.roots.menu;
+  const missingPanelDelete = new FakeElement("delete"); missingPanelDelete.dataset.genieAction = "delete";
+  missingPanelDelete.closest = selector => selector === "[data-genie-row]" ? { dataset: { genieRow: "one" } } : null;
+  h.roots.list.dispatch("click", { target: { closest: () => missingPanelDelete } });
+  h.roots.menu = menu;
+  const unknownTrust = new FakeElement("trust"); unknownTrust.dataset.genieAction = "trust";
+  unknownTrust.closest = selector => selector === "[data-genie-row]" ? { dataset: { genieRow: "missing" } } : null;
+  h.roots.list.dispatch("click", { target: { closest: () => unknownTrust } });
+  const row = new FakeElement("row"); row.dataset.genieRow = "one";
+  const trust = new FakeElement("trust"); trust.dataset.genieAction = "trust";
+  trust.closest = selector => selector === "[data-genie-row]" ? row : null;
+  h.roots.list.dispatch("click", { target: { closest: () => trust } }); await flush();
+  assert.match(h.roots.list_status.textContent, /Could not answer the trust request/);
+  const remove = new FakeElement("remove"); remove.dataset.genieAction = "delete";
+  remove.closest = selector => selector === "[data-genie-row]" ? row : null;
+  h.roots.list.dispatch("click", { target: { closest: () => remove } });
+  const popover = h.roots.menu.children.at(-1);
+  popover.dispatch("click", { target: { closest: () => ({ dataset: { genieConfirm: "ok" } }) } }); await flush();
+  assert.match(h.roots.list_status.textContent, /Could not delete Genie/);
+  h.feature.destroy();
+});
+
+test("Genie settings cover omitted form values and simultaneous save refusal", async () => {
+  assert.equal(genieNameReason(null), "too_short");
+  assert.equal(genieNameReason("Ada", [null, { id: "other", name: "" }]), "");
+  let release;
+  let creates = 0;
+  const h = makeSettingsHarness(async (path, opts = {}) => {
+    if (path === "/api/genies" && !opts.method) return { genies: [] };
+    if (path === "/api/agents") return { codex: { models: [], efforts: {} } };
+    if (path === "/api/genies" && opts.method === "POST") {
+      creates++;
+      return new Promise(resolve => { release = () => resolve({ id: "one", name: "Ada", ...JSON.parse(opts.body) }); });
+    }
+    if (path.endsWith("/warm")) return null;
+    throw new Error("unexpected API call");
+  });
+  h.feature.bind(); await flush(); h.feature.openAdd(); h.roots.name.value = "Ada";
+  delete h.roots.model; delete h.roots.effort; delete h.roots.auto_approve; delete h.roots.default;
+  const first = h.feature.save();
+  await h.feature.save();
+  assert.equal(creates, 1, "the in-flight Save guard prevents a second create");
+  release(); await first; await flush();
+  assert.equal(h.closed.length, 1);
+  h.feature.destroy();
+});
+
+test("Genie settings keep validation and transport failures visible with missing optional roots", async () => {
+  let posts = 0;
+  const h = makeSettingsHarness(async (path, opts = {}) => {
+    if (path === "/api/genies" && !opts.method) return { genies: [] };
+    if (path === "/api/agents") return { codex: { models: [], efforts: {} } };
+    if (opts.method === "POST") {
+      if (++posts === 1) throw new Error("transport failed");
+      throw undefined;
+    }
+    throw new Error("unexpected API call");
+  });
+  h.feature.bind(); await flush(); h.feature.openAdd();
+  h.roots.name.value = ""; h.roots.name.dispatch("input");
+  assert.match(h.roots.name_error.textContent, /at least two/);
+  assert.equal(h.roots.name.attributes.get("aria-invalid"), "true");
+  await h.feature.save();
+  assert.equal(h.roots.status.textContent, "", "invalid live input is refused before a save request");
+  h.roots.name.value = "Ada";
+  delete h.roots.name_error;
+  await h.feature.save();
+  assert.match(h.roots.status.textContent, /transport failed/);
+  await h.feature.save();
+  assert.equal(h.roots.status.textContent, "Could not save Genie.");
+  h.feature.destroy();
+});
+
+test("Genie warm failure without a message recommends retry after saving", async () => {
+  const h = makeSettingsHarness(async (path, opts = {}) => {
+    if (path === "/api/genies" && !opts.method) return { genies: [] };
+    if (path === "/api/agents") return { codex: { models: [], efforts: {} } };
+    if (path === "/api/genies" && opts.method === "POST") return { id: "one", name: "Ada" };
+    if (path.endsWith("/warm")) throw new Error("");
+    throw new Error("unexpected API call");
+  });
+  h.feature.bind(); await flush(); h.feature.openAdd(); h.roots.name.value = "Ada";
+  await h.feature.save();
+  assert.match(h.roots.list_status.textContent, /Saved Ada, but it could not be warmed: try again/);
+  h.feature.destroy();
+});
+
+test("Genie settings exercise optional catalog, status, and saved-choice DOM paths", async () => {
+  const priorDocument = globalThis.document;
+  globalThis.document = { createElement: () => new FakeElement("", "option") };
+  try {
+    const defaultDocumentFeature = createGenieSettingsFeature();
+    defaultDocumentFeature.destroy();
+  } finally {
+    if (priorDocument === undefined) delete globalThis.document;
+    else globalThis.document = priorDocument;
+  }
+  const roots = {
+    agent: new FakeElement("agent", "select"),
+    model: new FakeElement("model", "select"),
+    effort: new FakeElement("effort", "select"),
+    save: new FakeElement("save", "button"),
+  };
+  for (const select of [roots.agent, roots.model, roots.effort]) {
+    Object.defineProperty(select, "options", { get: () => null, set: () => {} });
+    Object.defineProperty(select, "innerHTML", { get: () => select._html, set: value => { select._html = String(value); } });
+  }
+  let posted;
+  const feature = createGenieSettingsFeature({
+    roots, document: {}, esc: value => `escaped:${value}`,
+    api: async (path, opts = {}) => {
+      if (path === "/api/genies" && !opts.method) return { genies: [{ id: "legacy", name: "Ada", harness: "legacy-agent", model: "legacy-model", effort: "legacy-effort" }] };
+      if (path === "/api/agents") throw new Error("catalog unavailable");
+      if (opts.method === "POST") { posted = JSON.parse(opts.body); return { id: "created", name: "", ...posted }; }
+      if (path.endsWith("/warm")) return null;
+      throw new Error("unexpected API call");
+    },
+  });
+  feature.bind(); await flush();
+  feature.openEdit("legacy"); await flush();
+  assert.equal(roots.agent.value, "legacy-agent");
+  assert.equal(roots.model.value, "legacy-model");
+  assert.equal(roots.effort.value, "legacy-effort");
+  assert.equal(roots.agent.options, null, "missing option factory leaves a saved selection unmodified");
+  feature.openAdd();
+  await feature.save();
+  assert.equal(posted.name, "");
+  feature.destroy();
+});
+
+test("Genie list errors without a message use fallback text after a stale rejection is ignored", async () => {
+  const h = makeSettingsHarness(async () => { throw new Error(""); });
+  h.feature.bind(); await flush();
+  assert.equal(h.roots.list_status.textContent, "Could not load Genies.");
+  h.feature.destroy();
+
+  let rejectList;
+  const pending = makeSettingsHarness(path => path === "/api/genies"
+    ? new Promise((resolve, reject) => { rejectList = reject; })
+    : Promise.resolve({ codex: { models: [], efforts: {} } }));
+  pending.feature.bind();
+  const load = pending.feature.refreshList();
+  pending.feature.destroy();
+  rejectList(new Error("late failure"));
+  assert.equal(await load, false);
 });
