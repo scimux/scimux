@@ -5662,13 +5662,12 @@ test("a Genie ask carries bounded context only after Enter", async () => {
 });
 
 test("Enter replaces only the selected note span through the hash guard and Undo restores it", async () => {
-  const calls = [], toasts = [], copies = [];
+  const calls = [], toasts = [];
   let asked = false;
   const context = { kind: "selection", text: "def", note: "Draft plan", section: "Next",
     noteId: "note-a", sectionId: "sec-a", originalBody: "abc def ghi", start: 4, end: 7 };
   const h = createFeature({ extraDeps: {
     captureContext: () => context,
-    copyText: text => copies.push(text),
     replaceNoteContext: async (...args) => { calls.push(args); },
     toast: (...args) => toasts.push(args),
     api: async (path, opts = {}) => {
@@ -5684,17 +5683,37 @@ test("Enter replaces only the selected note span through the hash guard and Undo
   await inputSearch(h, "Ada: rewrite");
   h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
   assert.match(h.roots.searchfeed.innerHTML, /class="genieanswer/, `answer should render; feed=${h.roots.searchfeed.innerHTML}; ask count=${calls.length}`);
-  h.roots.searchoverlay.dispatch("keydown", { key: "c", metaKey: true, preventDefault(){}, stopPropagation(){} });
-  assert.deepEqual(copies, ["X"], "⌘C copies the answer even with note context");
   h.roots.searchoverlay.dispatch("keydown", { key: "ArrowDown", preventDefault(){}, stopPropagation(){} });
+  assert.equal(h.roots.searchpanel.dataset.zone, "list", "↓ selects the note answer row");
   h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
-  await new Promise(resolve => setTimeout(resolve, 100));
-  assert.equal(calls.length, 1, `calls=${JSON.stringify(calls)} toasts=${JSON.stringify(toasts)} copies=${JSON.stringify(copies)}`);
+  for (let i = 0; i < 200 && calls.length < 1; i++) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(calls.length, 1, `calls=${JSON.stringify(calls)} toasts=${JSON.stringify(toasts)}`);
   assert.equal(calls[0][0], "note-a");
   assert.equal(calls[0][1], "sec-a");
   assert.equal(calls[0][2], "abc X ghi");
   assert.equal(calls[0][3].length, 64, "the replacement carries a SHA-256 compare hash");
-  assert.equal(toasts[1][0], "Replaced · ");
-  await toasts[1][1].onClick(); await new Promise(resolve => setTimeout(resolve, 100));
+  assert.equal(toasts[0][0], "Replaced · ");
+  await toasts[0][1].onClick();
+  for (let i = 0; i < 200 && calls.length < 2; i++) await new Promise(resolve => setTimeout(resolve, 10));
   assert.equal(calls[1][2], "abc def ghi", "Undo restores the exact original body");
+});
+
+test("⌘C copies an answer while note context is attached", async () => {
+  const copies = [];
+  let asked = false;
+  const h = createFeature({ extraDeps: {
+    captureContext: () => ({ kind: "selection", text: "def", note: "Draft plan", section: "Next", noteId: "note-a", sectionId: "sec-a", originalBody: "abc def", start: 4, end: 7 }),
+    copyText: text => copies.push(text),
+    api: async path => {
+      if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+      if (path.endsWith("/ask")) { asked = true; return {}; }
+      if (path.includes("/answers?")) return asked ? { answers: [{ seq: 1, text: "Answer" }], next: 1, busy: false } : { answers: [], next: 0, busy: false };
+      return {};
+    },
+  } });
+  h.feature.bind(); h.feature.open(); await settle();
+  await inputSearch(h, "Ada: rewrite");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  h.roots.searchoverlay.dispatch("keydown", { key: "c", metaKey: true, preventDefault(){}, stopPropagation(){} });
+  assert.deepEqual(copies, ["Answer"]);
 });
