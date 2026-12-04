@@ -28,6 +28,9 @@ func newGenieClaudeStarting(t *testing.T) (*app, http.Handler, *fakeTmux) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// This test binds an existing synthetic Claude node as a Genie warm node.
+	// Give it the same server-owned configuration a real Genie warm launch has.
+	n.Dir, n.Model, n.Effort = g.ScratchDir, g.Model, g.Effort
 	if err := a.setGenieNodeID(g.ID, n.ID); err != nil {
 		t.Fatal(err)
 	}

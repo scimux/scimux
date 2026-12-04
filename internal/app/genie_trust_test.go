@@ -28,6 +28,9 @@ func TestGenieTrustPromptSurfacesAndAnswersThroughTheKeyPath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Bind a synthetic Genie session with the same server-owned settings that
+	// createNodeFor records for a real warm launch.
+	n.Dir, n.Model, n.Effort = g.ScratchDir, g.Model, g.Effort
 	if err := a.setGenieNodeID(g.ID, n.ID); err != nil {
 		t.Fatal(err)
 	}
