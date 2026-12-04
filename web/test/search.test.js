@@ -5638,6 +5638,47 @@ test("opening Find with a selected note context seeds plain search and keeps a r
   assert.doesNotMatch(h.roots.searchtokens.innerHTML, /Draft plan/, "the context chip can be removed");
 });
 
+test("G4f GW-10 a fresh explicit note selection wins over a saved Find visit", async () => {
+  let context = null;
+  const h = createFeature({ extraDeps: { captureContext: () => context } });
+  h.feature.bind(); h.feature.open();
+  await inputSearch(h, "old query"); await settle();
+  h.feature.close(false);
+  context = { kind: "selection", text: "needle", note: "Plan", section: "Next", noteId: "note-a", sectionId: "sec-a", originalBody: "needle", start: 0, end: 6 };
+  h.feature.open(); await settle();
+  assert.equal(h.roots.searchinput.value, "needle");
+  assert.match(h.roots.searchtokens.innerHTML, /Selection/);
+  h.feature.close(false);
+  context = null;
+  h.feature.open(); await settle();
+  assert.equal(h.roots.searchinput.value, "old query", "a normal return still restores its frozen visit");
+});
+
+test("G4f GW-11 a selected note seeds and immediately dispatches plain Find", async () => {
+  const calls = [];
+  const h = createFeature({ extraDeps: {
+    captureContext: () => ({ kind: "selection", text: "needle", note: "Plan", section: "Next" }),
+    api: async (path, opts = {}) => { calls.push([path, opts]); return { groups: [], results: [] }; },
+  } });
+  h.feature.bind(); h.feature.open(); await settle();
+  assert.ok(calls.some(([path]) => path.includes("/api/search?q=needle")), "opening selected context runs the existing search path");
+});
+
+test("G4f GW-12 real text insertion replaces the seeded selection and preserves context", async () => {
+  const h = createFeature({ extraDeps: {
+    captureContext: () => ({ kind: "selection", text: "needle", note: "Plan", section: "Next" }),
+  } });
+  h.feature.bind(); h.feature.open(); await settle();
+  const input = h.roots.searchinput;
+  assert.equal(input.selectionStart, 0);
+  assert.equal(input.selectionEnd, 6);
+  input.dispatch("beforeinput", { inputType: "insertText", data: "own words" });
+  input.value = "own words"; input.selectionStart = input.selectionEnd = input.value.length;
+  input.dispatch("input", { inputType: "insertText", data: "own words" }); await settle();
+  assert.equal(input.value, "own words");
+  assert.match(h.roots.searchtokens.innerHTML, /Plan/, "typed text replaces the selected seed, not its context");
+});
+
 test("a Genie ask carries bounded context only after Enter", async () => {
   const calls = [];
   const h = createFeature({ extraDeps: {
