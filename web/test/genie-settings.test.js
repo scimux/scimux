@@ -545,6 +545,35 @@ test("Genie warm failure without a message recommends retry after saving", async
   h.feature.destroy();
 });
 
+test("a stale Genie save cannot close or overwrite a reopened editor", async () => {
+  let release;
+  let saved = [];
+  const calls = [];
+  const h = makeSettingsHarness(async (path, opts = {}) => {
+    calls.push([path, opts]);
+    if (path === "/api/genies" && !opts.method) return { genies: saved };
+    if (path === "/api/agents") return { codex: { models: [], efforts: {} } };
+    if (path === "/api/genies" && opts.method === "POST") {
+      const body = JSON.parse(opts.body);
+      return new Promise(resolve => { release = () => { saved = [{ id: "old", ...body }]; resolve(saved[0]); }; });
+    }
+    if (path.endsWith("/warm")) return null;
+    throw new Error(`unexpected API call ${path}`);
+  });
+  h.feature.bind(); await flush(); h.feature.openAdd();
+  h.roots.name.value = "Old";
+  const oldSave = h.feature.save(); await flush();
+  h.roots.cancel.dispatch("click");
+  h.feature.openAdd();
+  h.roots.name.value = "New draft";
+  release(); await oldSave; await flush();
+  assert.equal(h.roots.name.value, "New draft");
+  assert.equal(h.opened.at(-1), "#genie_sheet", "the stale request must not navigate away from the reopened editor");
+  assert.deepEqual(h.closed, ["genie-settings"], "only the user's cancellation closes the sheet");
+  assert.equal(calls.some(([path]) => path.endsWith("/ask")), false);
+  h.feature.destroy();
+});
+
 test("Genie settings exercise optional catalog, status, and saved-choice DOM paths", async () => {
   const priorDocument = globalThis.document;
   globalThis.document = { createElement: () => new FakeElement("", "option") };
