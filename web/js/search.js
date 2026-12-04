@@ -1166,7 +1166,8 @@ export function createSearchFeature(deps){
     if (!stillCurrent()) return;
     try {
       if (mode.resetRequired || genieResetRequired.has(mode.name.toLowerCase())) {
-        await genieAPI(`/api/genies/${encodeURIComponent(mode.name)}/reset`, { method: "POST" });
+        try { await genieAPI(`/api/genies/${encodeURIComponent(mode.name)}/reset`, { method: "POST" }); }
+        catch (cause) { throw Object.assign(new Error("reset"), { stage: "reset", cause }); }
         if (!stillCurrent()) return;
         mode.resetRequired = false;
         genieResetRequired.delete(mode.name.toLowerCase());
