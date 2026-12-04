@@ -3,6 +3,7 @@ package app
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -159,6 +160,17 @@ func TestGenieUpdateRejectsAMalformedBody(t *testing.T) {
 	id := decodeGenie(t, ada.Body.Bytes()).ID
 	if rec := routeRequest(h, http.MethodPut, "/api/genies/"+id, `{not json`, true); rec.Code != http.StatusBadRequest {
 		t.Fatalf("PUT with a malformed body = %d, want 400", rec.Code)
+	}
+}
+
+func TestGenieStoreBusyErrorUsesConflictStatus(t *testing.T) {
+	rec := httptest.NewRecorder()
+	genieStoreError(rec, errGenieBusy)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("busy Genie store error = %d, want 409", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), "Genie is answering") {
+		t.Fatalf("busy Genie store response = %q, want refusal message", rec.Body.String())
 	}
 }
 

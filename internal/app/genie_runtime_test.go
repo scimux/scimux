@@ -124,7 +124,7 @@ func TestGenieWarmAndAskShareOneNodeWhenLaunchesOverlap(t *testing.T) {
 	a := newTestApp(t, &fakeTmux{})
 	proc := &genieConcurrentWarmProc{
 		genieCountingProc: &genieCountingProc{stubProc: &stubProc{}},
-		started: make(chan string, 4), release: make(chan struct{}), sends: make(chan [2]string, 2),
+		started:           make(chan string, 4), release: make(chan struct{}), sends: make(chan [2]string, 2),
 	}
 	a.testProc = proc
 	g, err := a.createGenie(genieInput{Name: "Ada", Harness: "codex"})
@@ -137,7 +137,9 @@ func TestGenieWarmAndAskShareOneNodeWhenLaunchesOverlap(t *testing.T) {
 
 	h := newTestHandler(t, a)
 	askDone := make(chan *httptest.ResponseRecorder, 1)
-	go func() { askDone <- routeRequest(h, http.MethodPost, "/api/genies/ada/ask", `{"text":"how many docs?"}`, true) }()
+	go func() {
+		askDone <- routeRequest(h, http.MethodPost, "/api/genies/ada/ask", `{"text":"how many docs?"}`, true)
+	}()
 	select {
 	case duplicate := <-proc.started:
 		close(proc.release)
@@ -160,6 +162,36 @@ func TestGenieWarmAndAskShareOneNodeWhenLaunchesOverlap(t *testing.T) {
 	}
 	if duplicate := len(proc.started); duplicate != 0 {
 		t.Fatalf("%d extra warm launch(es) started during the ask", duplicate)
+	}
+}
+
+func TestGenieWarmAfterConcurrentDeletionDoesNotLaunchAnUnownedNode(t *testing.T) {
+	a := newTestApp(t, &fakeTmux{})
+	proc := &genieCountingProc{stubProc: &stubProc{}}
+	a.testProc = proc
+	g, err := a.createGenie(genieInput{Name: "Ada", Harness: "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.genieRuntimeMu.Lock()
+	started := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		close(started)
+		_, err := a.genieWarmStart(g)
+		done <- err
+	}()
+	<-started
+	if err := a.deleteGenie(g.ID); err != nil {
+		a.genieRuntimeMu.Unlock()
+		t.Fatal(err)
+	}
+	a.genieRuntimeMu.Unlock()
+	if err := <-done; !errors.Is(err, errGenieNotFound) {
+		t.Fatalf("warm after deletion = %v, want not found", err)
+	}
+	if launches, prompts := proc.counts(); launches != 0 || len(prompts) != 0 {
+		t.Fatalf("deleted Genie launched/sent = %d/%q, want neither", launches, prompts)
 	}
 }
 
