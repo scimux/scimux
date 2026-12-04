@@ -972,7 +972,8 @@ export function createSearchFeature(deps){
     genieState = { name: g.name, genie: g, via: parsed.via, question: parsed.question,
       defaultPlaceholder: input.dataset?.defaultPlaceholder || input.placeholder || "Search, or type type: in: from:",
       answers: [], steps: 0, step_list: [], next: 0, pending_permission: null, trust_needed: false,
-      busy: false, warming: false, accepted: false, status: "", zone: nav.ZONE_FIELD, selected: 0 };
+      busy: false, warming: false, accepted: false, cursorReady: false, cursorPromise: null,
+      status: "", zone: nav.ZONE_FIELD, selected: 0 };
     fnav = { ...fnav, zone: nav.ZONE_FIELD, chooser: null, rows: [], selected: 0, cursor: "", pending: 0 };
     root("searchpanel").dataset.mode = "genie";
     renderAll();
@@ -988,17 +989,47 @@ export function createSearchFeature(deps){
     mode.warmPromise = Promise.resolve(genieAPI(`/api/genies/${encodeURIComponent(mode.name)}/warm`, { method: "POST" }));
     mode.warmPromise.then(() => {
       if (genieState !== mode || seq !== geniePollSeq) return;
-      mode.warming = false;
-      if (!keepStatus) mode.status = "";
-      fetchGenies();
-      if (keepStatus) renderAll();
-      else pollGenieAnswers(mode, seq);
+      mode.cursorPromise = primeGenieCursor(mode, seq);
+      mode.cursorPromise.then((ready) => {
+        if (genieState !== mode || seq !== geniePollSeq) return;
+        mode.warming = false;
+        if (!ready) { renderAll(); return; }
+        if (!keepStatus) mode.status = "";
+        fetchGenies();
+        if (keepStatus) renderAll();
+        else pollGenieAnswers(mode, seq);
+      });
     }).catch(() => {
       if (genieState !== mode || seq !== geniePollSeq) return;
       mode.warming = false;
       mode.status = `Could not prepare ${mode.name}. Try again.`;
       renderAll();
     });
+  }
+
+  function primeGenieCursor(mode, seq){
+    const path = `/api/genies/${encodeURIComponent(mode.name)}/answers?after=0&steps=1`;
+    mode.cursorPromise = Promise.resolve(genieAPI(path, { method: "GET" })).then((data) => {
+      if (genieState !== mode || seq !== geniePollSeq) return false;
+      mode.next = Number.isInteger(data?.next) ? data.next : 0;
+      mode.answers = [];
+      mode.steps = 0;
+      mode.step_list = [];
+      mode.pending_permission = data?.pending_permission || null;
+      mode.trust_needed = data?.trust_needed === true;
+      mode.busy = data?.busy === true;
+      mode.cursorReady = true;
+      return true;
+    }).catch(() => {
+      if (genieState === mode && seq === geniePollSeq) {
+        mode.cursorReady = false;
+        mode.cursorPromise = null;
+        mode.status = `${mode.name}: Answers are temporarily unavailable. Try again.`;
+        renderAll();
+      }
+      return false;
+    });
+    return mode.cursorPromise;
   }
 
   function genieRows(mode = genieState){
@@ -1011,6 +1042,7 @@ export function createSearchFeature(deps){
   function renderGenieFeed(){
     const feed = root("searchfeed");
     if (!feed) return;
+    const keepFocusedRow = fnav.zone === nav.ZONE_LIST && activeEl()?.dataset?.genieRow !== undefined;
     const rows = genieRows();
     const priorZone = fnav.zone;
     fnav = nav.reRows(fnav, rows.map(() => "message")).state;
@@ -1018,6 +1050,7 @@ export function createSearchFeature(deps){
     feed.innerHTML = genieFeedHTML({ ...genieState, rows, selected: fnav.selected, zone: fnav.zone }, esc);
     if (genieState.answers.length && feed.scrollHeight !== undefined) feed.scrollTop = feed.scrollHeight;
     root("searchpanel").dataset.zone = fnav.zone;
+    if (keepFocusedRow) focusZone();
   }
 
   function scheduleGeniePoll(mode, seq, delay = 700){
@@ -1035,7 +1068,7 @@ export function createSearchFeature(deps){
       if (genieState !== mode || seq !== geniePollSeq) return;
       const existing = new Set(mode.answers.map((answer) => answer.seq));
       for (const answer of Array.isArray(data?.answers) ? data.answers : []) {
-        if (!existing.has(answer.seq)) mode.answers.push({
+        if (mode.accepted && !existing.has(answer.seq)) mode.answers.push({
           ...answer,
           question: answer.question || mode.pendingQuestion || "",
         });
@@ -1066,6 +1099,20 @@ export function createSearchFeature(deps){
 
   async function sendGenieQuestion(){
     const mode = genieState;
+    if (!mode.cursorReady && mode.warmPromise) {
+      try { await mode.warmPromise; } catch {}
+    }
+    if (genieState !== mode) return;
+    if (!mode.cursorReady) {
+      const ready = await (mode.cursorPromise || primeGenieCursor(mode, geniePollSeq));
+      if (!ready) {
+        mode.status = `${mode.name}: Answers are temporarily unavailable. Try again.`;
+        renderAll();
+        return;
+      }
+    }
+    mode.question = String(mode.question || "").trim();
+    root("searchinput").value = mode.question;
     mode.pendingQuestion = mode.question;
     mode.busy = true;
     mode.status = "";
@@ -1205,10 +1252,7 @@ export function createSearchFeature(deps){
     fnav = res.state;
     e.preventDefault();
     renderAll();
-    if (fnav.zone === nav.ZONE_LIST) {
-      const row = root("searchfeed")?.querySelector(`[data-genie-row="${fnav.selected}"]`);
-      if (row && typeof row.focus === "function") row.focus();
-    } else focusInput();
+    focusZone();
   }
 
   function searchBlank(){
@@ -1877,6 +1921,12 @@ export function createSearchFeature(deps){
   function focusZone(){
     if (fnav.zone === nav.ZONE_FIELD) return focusInput();
     if (fnav.zone === nav.ZONE_LIST){
+      if (genieState) {
+        const row = root("searchfeed")?.querySelector(`[data-genie-row="${fnav.selected}"]`);
+        if (row && typeof row.focus === "function") row.focus({ preventScroll: true });
+        else focusInput();
+        return;
+      }
       const row = doc.getElementById("find-row-" + fnav.selected);
       if (row && typeof row.focus === "function") row.focus({ preventScroll: true });
       else focusInput();

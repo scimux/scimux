@@ -86,9 +86,10 @@ export function genieFeedHTML(state = {}, escape) {
   const actionRows = [];
   let row = answers.map((answer, i) => {
     const selected = state.zone === "list" && state.selected === i;
-    const question = answer?.question
-      ? `<div class="geniequestion">${e(answer.question)}</div>` : "";
-    return `<div class="genieanswergroup">${question}<button type="button" class="genieanswer${selected ? " selected" : ""}" data-genie-row="${i}" aria-pressed="${selected}">${e(answer?.text || "")}</button></div>`;
+    const questionText = typeof answer?.question === "string" ? answer.question.trim() : "";
+    const question = questionText
+      ? `<div class="geniequestion">${e(questionText)}</div>` : "";
+    return `<div class="genieanswergroup" role="group">${question}<button type="button" role="option" id="genie-answer-${i}" class="genieanswer${selected ? " selected" : ""}" data-genie-row="${i}" aria-selected="${selected}">${e(answer?.text || "")}</button></div>`;
   }).join("");
   if (Number(state.steps) > 0) {
     const steps = Array.isArray(state.step_list) ? state.step_list : [];
@@ -101,7 +102,7 @@ export function genieFeedHTML(state = {}, escape) {
     const allow = permissionOption(permission.options, ["allow", "allow_always"]);
     const deny = permissionOption(permission.options, ["reject", "reject_always"]);
     const selected = state.zone === "list" && state.selected === index;
-    actionRows.push(`<div class="genieactionrow geniepermission${selected ? " selected" : ""}" data-genie-row="${index}" tabindex="-1">` +
+    actionRows.push(`<div class="genieactionrow geniepermission${selected ? " selected" : ""}" role="option" aria-selected="${selected}" data-genie-row="${index}" tabindex="-1">` +
       `<span>${e(state.name || "Genie")} wants to ${e(permission.title || "use a tool")}</span>` +
       `<button type="button" data-genie-allow="${e(allow?.key || "")}"${allow ? "" : " disabled"}>Allow</button>` +
       `<button type="button" data-genie-deny="${e(deny?.key || "")}"${deny ? "" : " disabled"}>Deny</button></div>`);
@@ -109,11 +110,11 @@ export function genieFeedHTML(state = {}, escape) {
   if (state.trust_needed) {
     const index = answers.length + actionRows.length;
     const selected = state.zone === "list" && state.selected === index;
-    actionRows.push(`<div class="genieactionrow genietrust${selected ? " selected" : ""}" data-genie-row="${index}" tabindex="-1">` +
+    actionRows.push(`<div class="genieactionrow genietrust${selected ? " selected" : ""}" role="option" aria-selected="${selected}" data-genie-row="${index}" tabindex="-1">` +
       `<span>Claude asks to trust ${e(state.name || "the Genie")}’s folder</span>` +
       `<button type="button" data-genie-trust>Trust</button></div>`);
   }
   const pulse = state.busy || state.warming ? `<div class="genieprogress" aria-label="Working"></div>` : "";
   const status = state.status ? `<div class="geniestatus" role="status">${e(state.status)}</div>` : "";
-  return pulse + status + `<div class="genieanswers">${row}${actionRows.join("")}</div>`;
+  return pulse + status + `<div class="genieanswers" role="listbox" aria-label="${e(state.name || "Genie")} answers">${row}${actionRows.join("")}</div>`;
 }

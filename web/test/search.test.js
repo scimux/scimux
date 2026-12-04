@@ -5052,7 +5052,7 @@ test("answer polling appends follow-ups in memory and keyboard, shortcut, and ta
   let rowFocuses = 0;
   h.roots.searchfeed.querySelector = () => ({ focus(){ rowFocuses++; } });
   h.roots.searchoverlay.dispatch("keydown", { key: "ArrowDown", preventDefault(){}, stopPropagation(){} });
-  assert.equal(rowFocuses, 1, "the selected answer row receives focus");
+  assert.ok(rowFocuses >= 1, "the selected answer row receives focus");
   h.roots.searchoverlay.dispatch("keydown", { key: "ArrowUp", preventDefault(){}, stopPropagation(){} });
   h.roots.searchoverlay.dispatch("keydown", { key: "ArrowDown", preventDefault(){}, stopPropagation(){} });
   h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
@@ -5066,37 +5066,52 @@ test("answer polling appends follow-ups in memory and keyboard, shortcut, and ta
 
 test("copy reports an asynchronous clipboard refusal and tolerates a missing clipboard adapter", async () => {
   const toasts = [];
+  let asked = false;
   const h = createFeature({ extraDeps: {
     copyText: () => Promise.reject(new Error("clipboard unavailable")), toast: message => toasts.push(message),
     api: async path => {
       if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
-      if (path.includes("/answers?")) return { answers: [{ seq: 1, text: "answer" }], next: 1, busy: false };
+      if (path.endsWith("/ask")) { asked = true; return {}; }
+      if (path.includes("/answers?")) return asked
+        ? { answers: [{ seq: 1, text: "answer" }], next: 1, busy: false }
+        : { answers: [], next: 1, busy: false };
       return {};
     },
   } });
   h.feature.bind(); h.feature.open(); await settle();
-  await inputSearch(h, "Ada: count files"); await settle();
+  await inputSearch(h, "Ada: count files");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
   h.roots.searchoverlay.dispatch("keydown", { key: "c", ctrlKey: true, preventDefault(){}, stopPropagation(){} });
   await settle();
   assert.deepEqual(toasts, ["Could not copy."]);
   const copied = [];
+  let asyncAsked = false;
   const asyncClipboard = createFeature({ extraDeps: {
     copyText: () => Promise.resolve(), toast: message => copied.push(message),
     api: async path => path === "/api/genies" ? { genies: [{ name: "Ada", default: true }] }
-      : path.includes("/answers?") ? { answers: [{ seq: 1, text: "answer" }], next: 1, busy: false } : {},
+      : path.endsWith("/ask") ? (asyncAsked = true, {})
+        : path.includes("/answers?") ? asyncAsked
+          ? { answers: [{ seq: 1, text: "answer" }], next: 1, busy: false }
+          : { answers: [], next: 1, busy: false } : {},
   } });
   asyncClipboard.feature.bind(); asyncClipboard.feature.open(); await settle();
-  await inputSearch(asyncClipboard, "Ada: count files"); await settle();
+  await inputSearch(asyncClipboard, "Ada: count files");
+  asyncClipboard.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
   asyncClipboard.roots.searchoverlay.dispatch("keydown", { key: "c", metaKey: true, preventDefault(){}, stopPropagation(){} });
   await settle();
   assert.deepEqual(copied, ["Copied."]);
+  let noClipboardAsked = false;
   const noClipboard = createFeature({ extraDeps: {
     copyText: undefined,
     api: async path => path === "/api/genies" ? { genies: [{ name: "Ada", default: true }] }
-      : path.includes("/answers?") ? { answers: [{ seq: 1, text: "answer" }], next: 1, busy: false } : {},
+      : path.endsWith("/ask") ? (noClipboardAsked = true, {})
+        : path.includes("/answers?") ? noClipboardAsked
+          ? { answers: [{ seq: 1, text: "answer" }], next: 1, busy: false }
+          : { answers: [], next: 1, busy: false } : {},
   } });
   noClipboard.feature.bind(); noClipboard.feature.open(); await settle();
-  await inputSearch(noClipboard, "Ada: count files"); await settle();
+  await inputSearch(noClipboard, "Ada: count files");
+  noClipboard.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
   noClipboard.roots.searchoverlay.dispatch("keydown", { key: "c", metaKey: true, preventDefault(){}, stopPropagation(){} });
 });
 
