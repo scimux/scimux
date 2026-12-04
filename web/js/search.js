@@ -989,7 +989,8 @@ export function createSearchFeature(deps){
       busy: false, warming: false, accepted: false, cursorReady: false, cursorPromise: null,
       status: "", statusSource: "", zone: nav.ZONE_FIELD, selected: 0,
       ownerNodeID: g.node_id || "", hasAsked: false,
-      resetRequired: genieResetRequired.has(g.name.toLowerCase()), askEpoch: 0 };
+      resetRequired: genieResetRequired.has(g.name.toLowerCase()), askEpoch: 0,
+      pollTail: null, pollRevision: 0 };
     fnav = { ...fnav, zone: nav.ZONE_FIELD, chooser: null, rows: [], selected: 0, cursor: "", pending: 0 };
     root("searchpanel").dataset.mode = "genie";
     renderAll();
@@ -1080,9 +1081,19 @@ export function createSearchFeature(deps){
   }
 
   function pollGenieAnswers(mode, seq){
-    if (genieState !== mode || seq !== geniePollSeq || !isOpen()) return;
-    const path = `/api/genies/${encodeURIComponent(mode.name)}/answers?after=${encodeURIComponent(mode.next)}&steps=1`;
-    Promise.resolve(genieAPI(path, { method: "GET" })).then((data) => {
+    if (genieState !== mode || seq !== geniePollSeq || !isOpen()) return Promise.resolve();
+    const revision = ++mode.pollRevision;
+    // Timer polls and permission/trust actions share this per-visit queue. A
+    // slower response from the same question can never land after a newer one.
+    const request = () => {
+      if (genieState !== mode || seq !== geniePollSeq || !isOpen()) return null;
+      const path = `/api/genies/${encodeURIComponent(mode.name)}/answers?after=${encodeURIComponent(mode.next)}&steps=1`;
+      return genieAPI(path, { method: "GET" });
+    };
+    const previous = mode.pollTail;
+    const poll = previous ? Promise.resolve(previous).catch(() => {}).then(request) : Promise.resolve(request());
+    const handled = poll.then((data) => {
+      if (!data) return;
       if (genieState !== mode || seq !== geniePollSeq) return;
       const existing = new Set(mode.answers.map((answer) => `${answer.turnEpoch}:${answer.seq}`));
       for (const answer of Array.isArray(data?.answers) ? data.answers : []) {
@@ -1093,6 +1104,13 @@ export function createSearchFeature(deps){
           turnEpoch: mode.askEpoch,
           question: answer.question || mode.pendingQuestion,
         });
+      }
+      // Older same-question replies may add a late final answer, but they no
+      // longer own cursor, permissions, progress, or the input lock once a
+      // newer poll has been requested (including after Allow/Trust).
+      if (revision !== mode.pollRevision) {
+        renderAll();
+        return;
       }
       if (Number.isInteger(data?.next)) mode.next = Math.max(mode.next, data.next);
       mode.steps = Number(data?.steps) || 0;
@@ -1123,6 +1141,9 @@ export function createSearchFeature(deps){
       renderAll();
       scheduleGeniePoll(mode, seq, 1200);
     });
+    const tail = handled.catch(() => {});
+    mode.pollTail = tail;
+    return handled.finally(() => { if (mode.pollTail === tail) mode.pollTail = null; });
   }
 
   async function sendGenieQuestion(){
@@ -1152,6 +1173,10 @@ export function createSearchFeature(deps){
       try { await mode.warmPromise; } catch {}
     }
     if (!stillCurrent()) return;
+    // Enter now owns this preparation even if it superseded the chip's warm
+    // callback. Keep the indicator alive through mode.busy, not warming.
+    mode.warming = false;
+    renderAll();
     try {
       if (mode.resetRequired || genieResetRequired.has(mode.name.toLowerCase())) {
         try { await genieAPI(`/api/genies/${encodeURIComponent(mode.name)}/reset`, { method: "POST" }); }
@@ -1215,6 +1240,7 @@ export function createSearchFeature(deps){
     } catch (err) {
       if (!stillCurrent()) return;
       mode.preparing = false;
+      mode.warming = false;
       mode.busy = false;
       const reason = parseGenieReason(err);
       if (err?.message === "answers_unavailable") {
@@ -1248,14 +1274,39 @@ export function createSearchFeature(deps){
     if (geniePollTimer) { clearTimeoutFn(geniePollTimer); geniePollTimer = null; }
     if (mode.warmPromise) await mode.warmPromise.catch(() => {});
     if (mode.askPromise) await mode.askPromise.catch(() => {});
+    mode.warming = false;
+    let current = await currentGenieDefinition(mode);
+    if (!current) {
+      // DELETE already stopped the owned session before removing the stable
+      // definition. Its absence is the only name-independent proof of stop.
+      mode.busy = false;
+      mode.askDispatched = false;
+      mode.resetRequired = false;
+      genieResetRequired.delete(mode.name.toLowerCase());
+      return;
+    }
+    mode.genie = current;
+    mode.name = current.name;
     if (mode.busy && (!mode.preparing || mode.askDispatched)) {
       try { await genieAPI(`/api/genies/${encodeURIComponent(mode.name)}/stop`, { method: "POST" }); }
-      catch (cause) { throw Object.assign(new Error("stop"), { stage: "stop", cause }); }
+      catch (cause) {
+        if (await currentGenieDefinition(mode) === null) {
+          mode.busy = false;
+          mode.askDispatched = false;
+          return;
+        }
+        throw Object.assign(new Error("stop"), { stage: "stop", cause });
+      }
       mode.busy = false;
       mode.askDispatched = false;
     }
     try { await genieAPI(`/api/genies/${encodeURIComponent(mode.name)}/reset`, { method: "POST" }); }
     catch (cause) {
+      if (await currentGenieDefinition(mode) === null) {
+        mode.resetRequired = false;
+        genieResetRequired.delete(mode.name.toLowerCase());
+        return;
+      }
       mode.resetRequired = true;
       genieResetRequired.add(mode.name.toLowerCase());
       throw Object.assign(new Error("reset"), { stage: "reset", cause });
@@ -1263,6 +1314,16 @@ export function createSearchFeature(deps){
     mode.resetRequired = false;
     mode.askDispatched = false;
     genieResetRequired.delete(mode.name.toLowerCase());
+  }
+
+  async function currentGenieDefinition(mode){
+    let data;
+    try { data = await genieAPI("/api/genies", { method: "GET" }); }
+    catch (cause) { throw Object.assign(new Error("lookup"), { stage: "lookup", cause }); }
+    const list = Array.isArray(data?.genies) ? data.genies : null;
+    if (!list) throw Object.assign(new Error("lookup"), { stage: "lookup" });
+    if (mode.genie?.id) return list.find(item => item?.id === mode.genie.id) || null;
+    return list.find(item => item?.name?.toLowerCase() === mode.name.toLowerCase()) || null;
   }
 
   async function stopGenieAndClose(){
@@ -1287,7 +1348,9 @@ export function createSearchFeature(deps){
       fieldEdited(question.length, true);
     }).catch(err => {
       mode.stopping = false;
-      mode.status = err?.stage === "stop" ? `Could not stop ${mode.name}. Try again.` : `Could not reset ${mode.name}. Try again.`;
+      mode.status = err?.stage === "stop" ? `Could not stop ${mode.name}. Try again.`
+        : err?.stage === "lookup" ? `Could not check ${mode.name}. Try again.`
+          : `Could not reset ${mode.name}. Try again.`;
       mode.statusSource = "action";
       renderAll();
     });
@@ -1567,7 +1630,9 @@ export function createSearchFeature(deps){
         finishClose(dismissal);
       }).catch(err => {
         mode.closing = false;
-        mode.status = err?.stage === "stop" ? `Could not stop ${mode.name}. Try again.` : `Could not reset ${mode.name}. Try again.`;
+        mode.status = err?.stage === "stop" ? `Could not stop ${mode.name}. Try again.`
+          : err?.stage === "lookup" ? `Could not check ${mode.name}. Try again.`
+            : `Could not reset ${mode.name}. Try again.`;
         mode.statusSource = "action";
         if (err?.stage === "reset") {
           mode.resetRequired = true;

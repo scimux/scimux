@@ -533,7 +533,7 @@ function makeHit(dataset, text = "excerpt"){
   return hit;
 }
 
-async function settle(n = 8){
+async function settle(n = 20){
   for (let i = 0; i < n; i++) await Promise.resolve();
 }
 
@@ -5137,16 +5137,18 @@ test("a delayed prior-turn idle poll cannot unlock or overwrite the next accepte
   h.roots.searchoverlay.dispatch("keydown", { key: "ArrowDown", preventDefault(){}, stopPropagation(){} });
   h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
   await settle();
-  assert.equal(h.roots.searchinput.readOnly, false, "the second, current poll observes the completed first turn");
+  assert.equal(h.roots.searchinput.readOnly, true, "the pending older poll still owns the unresolved turn until the action poll follows it");
+  releaseOldPoll({ answers: [{ seq: 1, text: "late first answer" }], busy: true, next: 1,
+    pending_permission: { request_id: "perm-1", title: "Read", options: [{ key: "y", kind: "allow" }] } });
+  await settle();
+  assert.equal(h.roots.searchinput.readOnly, false, "the action's current poll observes the completed first turn");
+  assert.doesNotMatch(h.roots.searchfeed.innerHTML, /geniepermission/, "older permission state cannot return after Allow");
+  assert.match(h.roots.searchfeed.innerHTML, /late first answer/, "a late same-question final remains visible");
   h.roots.searchinput.value = "second";
   h.roots.searchinput.dispatch("input", { target: h.roots.searchinput }); await settle();
   h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
   await settle();
   assert.equal(h.roots.searchinput.readOnly, true, "the current accepted turn remains locked");
-  releaseOldPoll({ answers: [{ seq: 1, text: "late first answer" }], busy: false, next: 2 });
-  await settle();
-  assert.equal(h.roots.searchinput.readOnly, true, "late prior poll cannot release the current turn");
-  assert.doesNotMatch(h.roots.searchfeed.innerHTML, /late first answer/);
 });
 
 test("failed close reset keeps a visible Genie visit and gates the next question on reset", async () => {
@@ -6657,7 +6659,7 @@ test("GW40 Enter settles its owned cold-start progress after the final answer", 
   const warm = new Promise(resolve => { releaseWarm = resolve; });
   let asked = false;
   const h = createFeature({ extraDeps: { api: async path => {
-    if (path === "/api/genies") return { genies: [{ id: "ada-id", name: "Ada", default: true }] };
+    if (path === "/api/genies") return { genies: [{ id: "ada-id", name: "Ada", default: true, node_id: "node-ada" }] };
     if (path.endsWith("/warm")) return warm;
     if (path.endsWith("/ask")) { asked = true; return {}; }
     if (path.includes("/answers?")) return asked
@@ -6695,16 +6697,18 @@ test("GW42 a confirmed deleted stable Genie id can close its old bar", async () 
 test("GW43 an Allow-triggered poll owns same-question status over an older pending reply", async () => {
   let releaseOld, releaseCurrent;
   let polls = 0, allow = false, asked = false;
+  const calls = [];
   const h = createFeature({ extraDeps: { api: async path => {
-    if (path === "/api/genies") return { genies: [{ id: "ada-id", name: "Ada", default: true }] };
+    calls.push(path);
+    if (path === "/api/genies") return { genies: [{ id: "ada-id", name: "Ada", default: true, node_id: "node-ada" }] };
     if (path.endsWith("/ask")) { asked = true; return {}; }
     if (path.endsWith("/key")) { allow = true; return {}; }
     if (path.includes("/answers?")) {
       polls++;
       if (!asked) return { answers: [], busy: false, next: 0,
         pending_permission: { request_id: "p1", title: "Read", options: [{ key: "y", kind: "allow" }] } };
-      if (polls === 2) return new Promise(resolve => { releaseOld = resolve; });
-      if (allow && polls === 3) return new Promise(resolve => { releaseCurrent = resolve; });
+      if (!releaseOld) return new Promise(resolve => { releaseOld = resolve; });
+      if (allow && !releaseCurrent) return new Promise(resolve => { releaseCurrent = resolve; });
       return allow ? { answers: [{ seq: 1, text: "Synthetic final" }], next: 1, busy: false }
         : { answers: [], next: 0, busy: true, pending_permission: { request_id: "p1", title: "Read", options: [{ key: "y", kind: "allow" }] } };
     }
@@ -6713,7 +6717,7 @@ test("GW43 an Allow-triggered poll owns same-question status over an older pendi
   h.feature.bind(); h.feature.open(); await settle(); await inputSearch(h, "Ada: inspect");
   h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
   for (let i = 0; i < 30 && !releaseOld; i++) await Promise.resolve();
-  assert.equal(typeof releaseOld, "function", "the older same-question poll is pending");
+  assert.equal(typeof releaseOld, "function", `the older same-question poll is pending; calls=${JSON.stringify(calls)}`);
   h.roots.searchoverlay.dispatch("keydown", { key: "ArrowDown", preventDefault(){}, stopPropagation(){} });
   h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
   releaseOld({ answers: [], busy: true, next: 0,
