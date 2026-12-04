@@ -5674,6 +5674,21 @@ test("G4f GW-12 real text insertion replaces the seeded selection and preserves 
   assert.match(h.roots.searchtokens.innerHTML, /Plan/, "typed text replaces the selected seed, not its context");
 });
 
+test("G4f selected search seed uses the browser selection range API", async () => {
+  const h = createFeature({ extraDeps: {
+    captureContext: () => ({ kind: "selection", text: "needle", note: "Plan", section: "Next" }),
+  } });
+  let range = null;
+  h.roots.searchinput.setSelectionRange = (start, end) => {
+    range = [start, end];
+    h.roots.searchinput.selectionStart = start;
+    h.roots.searchinput.selectionEnd = end;
+  };
+  h.feature.bind(); h.feature.open(); await settle();
+  assert.deepEqual(range, [0, 6]);
+  assert.match(h.roots.searchtokens.innerHTML, /Plan/);
+});
+
 test("a Genie ask carries bounded context only after Enter", async () => {
   const calls = [];
   const h = createFeature({ extraDeps: {
