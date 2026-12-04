@@ -44,8 +44,8 @@ import {
   closeTokens, MAX_INPUT, keyCompletion, completionKeyAction, newCommand,
 } from "./find-query.js";
 import * as nav from "./find-nav.js";
-import { parseGenieCommand, genieNameCompletion, genieBarAction, genieFeedHTML } from "./genie-bar.js";
-import { captureGenieContext, plainSearchSeed, addContextToVisit, genieAskContext } from "./genie-context.js";
+import { parseGenieCommand, genieNameCompletion, genieBarAction, genieFeedHTML,
+  captureGenieContext, plainSearchSeed, addContextToVisit, genieAskContext } from "./genie-bar.js";
 import { assetInlineHTML, isImageName, isTextName, fileFormatLabel } from "./asset-preview.js";
 
 /* ---------- public constants ---------- */

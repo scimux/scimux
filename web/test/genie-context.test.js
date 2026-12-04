@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { captureGenieContext, genieContextChip, plainSearchSeed, addContextToVisit } from "../js/genie-context.js";
+import { captureGenieContext, genieContextChip, plainSearchSeed, addContextToVisit } from "../js/genie-bar.js";
 
 test("context capture labels sources and clips by Unicode characters", () => {
   const context = captureGenieContext({ kind: "selection", text: "é🙂x", note: "Draft plan", section: "Next", limit: 2 });
