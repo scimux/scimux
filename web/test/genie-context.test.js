@@ -82,6 +82,9 @@ test("context source priority preserves note, selection, message, and draft sema
   const collapsed = { isCollapsed: true, toString: () => "ignored" };
   const message = { kind: "message", text: "tapped", chat: "Ada" };
   assert.equal(captureGenieContextFromSources({ selection: collapsed, messageContext: message }), message);
+  assert.deepEqual(captureGenieContextFromSources({
+    selection: { isCollapsed: false, toString: () => "" }, draft: "composer draft",
+  }), { kind: "draft", text: "composer draft" });
   assert.deepEqual(captureGenieContextFromSources({ draft: "composer draft" }), {
     kind: "draft", text: "composer draft",
   });
