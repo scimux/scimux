@@ -1572,6 +1572,7 @@ export function createSearchFeature(deps){
     if (genieState) {
       genieState.question = fieldText();
       genieState.status = "";
+      fnav = { ...fnav, zone: nav.ZONE_FIELD };
       renderAll();
       return;
     }
