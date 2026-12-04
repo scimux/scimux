@@ -39,7 +39,6 @@ internal/acp/muse/schema/
 !docs/invariants/remote.md
 !docs/invariants/storage.md
 !docs/testing.md
-!docs/genie-g4-rework-report.md
 
 # Private archives never belong to the published tree.
 /attic/
