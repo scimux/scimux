@@ -162,6 +162,9 @@ func TestGenieSessionExitedUsesTheAvailableOwner(t *testing.T) {
 	if !deadApp.genieSessionExited(tmuxNode) {
 		t.Fatal("a missing Claude tmux session must be treated as exited")
 	}
+	if aliveApp.genieSessionExited(&Node{Agent: "claude", Transport: "tmux"}) {
+		t.Fatal("a tmux node without a session id has uncertain liveness")
+	}
 	a.workers = &workerManager{entries: map[string]*workerEntry{}, dataDir: t.TempDir()}
 	if !a.genieSessionExited(n) {
 		t.Fatal("the worker manager must report an absent Claude worker as exited")
@@ -170,6 +173,10 @@ func TestGenieSessionExitedUsesTheAvailableOwner(t *testing.T) {
 	structured := &Node{ID: "missing-structured", Agent: "codex", Transport: "codex"}
 	if !a.genieSessionExited(structured) {
 		t.Fatal("without a process owner, a saved structured node is exited")
+	}
+	unknown := &Node{ID: "unsupported", Agent: "other", Transport: "other"}
+	if !a.genieSessionExited(unknown) {
+		t.Fatal("an unsupported node without an owner must be treated as exited")
 	}
 }
 
