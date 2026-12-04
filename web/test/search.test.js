@@ -6081,6 +6081,27 @@ test("Backspace in an empty Genie field removes the chip and resets the session"
   h.roots.searchtokens.dispatch("click", { target: remove });
 });
 
+test("failed reset keeps a chip removal retryable", async () => {
+  let failReset = true;
+  const calls = [];
+  const h = createFeature({ extraDeps: { api: async path => {
+    calls.push(path);
+    if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+    if (path.endsWith("/reset") && failReset) throw new Error("synthetic reset failure");
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle();
+  await inputSearch(h, "Ada: count files");
+  const remove = { closest(sel){ return sel === "[data-genie-remove]" ? this : null; } };
+  h.roots.searchtokens.dispatch("click", { target: remove }); await settle();
+  assert.equal(h.roots.searchpanel.dataset.mode, "genie");
+  assert.match(h.roots.searchfeed.innerHTML, /Could not reset Ada\. Try again\./);
+  failReset = false;
+  h.roots.searchtokens.dispatch("click", { target: remove }); await settle();
+  assert.equal(h.roots.searchpanel.dataset.mode, "");
+  assert.equal(calls.filter(path => path.endsWith("/reset")).length, 2);
+});
+
 test("chip removal and Escape share one in-flight Genie lifecycle action", async () => {
   for (const first of ["remove", "escape"]) {
     let releaseFirstReset;
