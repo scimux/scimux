@@ -89,7 +89,17 @@ func (a *app) handleGenieUpdate(w http.ResponseWriter, r *http.Request) {
 
 func (a *app) handleGenieDelete(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	a.stopGenieSession(id)
+	a.genieRuntimeMu.Lock()
+	defer a.genieRuntimeMu.Unlock()
+	if !a.genieBeginTurn(id) {
+		http.Error(w, "Genie is answering; retry the delete when it is done", http.StatusConflict)
+		return
+	}
+	defer a.genieEndTurn(id)
+	if _, err := a.stopGenieSession(id); err != nil {
+		http.Error(w, "cannot stop Genie session: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
 	if err := a.deleteGenie(id); err != nil {
 		genieStoreError(w, err)
 		return

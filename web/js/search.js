@@ -882,6 +882,7 @@ export function createSearchFeature(deps){
   let contextUndoTimer = null;
   let geniePollSeq = 0;
   let geniePollTimer = null;
+  const genieResetRequired = new Set();
 
   function root(name){
     if (roots[name]) return roots[name];
@@ -951,7 +952,13 @@ export function createSearchFeature(deps){
       if (seq !== geniesSeq) return;
       genies = Array.isArray(data?.genies) ? data.genies : [];
       geniesLoaded = true;
-      if (genieState) genieState.genie = genies.find((item) => item.name.toLowerCase() === genieState.name.toLowerCase()) || genieState.genie;
+      if (genieState) {
+        const current = genies.find((item) => item.name.toLowerCase() === genieState.name.toLowerCase());
+        if (current) {
+          genieState.genie = current;
+          if (!genieState.preparing) genieState.ownerNodeID = current.node_id || "";
+        }
+      }
       if (isOpen() && !genieState) {
         const parsed = parseGenieCommand(fieldText(), genies);
         if (parsed) enterGenie(parsed);
@@ -980,7 +987,10 @@ export function createSearchFeature(deps){
       defaultPlaceholder: input.dataset?.defaultPlaceholder || input.placeholder || "Search, or type type: in: from:",
       answers: [], steps: 0, step_list: [], next: 0, pending_permission: null, trust_needed: false,
       busy: false, warming: false, accepted: false, cursorReady: false, cursorPromise: null,
-      status: "", statusSource: "", zone: nav.ZONE_FIELD, selected: 0 };
+      status: "", statusSource: "", zone: nav.ZONE_FIELD, selected: 0,
+      ownerNodeID: g.node_id || "", hasAsked: false,
+      resetRequired: genieResetRequired.has(g.name.toLowerCase()), askEpoch: 0,
+      pollIssued: 0, pollApplied: 0 };
     fnav = { ...fnav, zone: nav.ZONE_FIELD, chooser: null, rows: [], selected: 0, cursor: "", pending: 0 };
     root("searchpanel").dataset.mode = "genie";
     renderAll();
@@ -1014,17 +1024,19 @@ export function createSearchFeature(deps){
     });
   }
 
-  function primeGenieCursor(mode, seq){
+  function primeGenieCursor(mode, seq, { resetTurn = true } = {}){
     const path = `/api/genies/${encodeURIComponent(mode.name)}/answers?after=0&steps=1`;
     mode.cursorPromise = Promise.resolve(genieAPI(path, { method: "GET" })).then((data) => {
       if (genieState !== mode || seq !== geniePollSeq) return false;
       mode.next = Number.isInteger(data?.next) ? data.next : 0;
-      mode.answers = [];
-      mode.steps = 0;
-      mode.step_list = [];
-      mode.pending_permission = data?.pending_permission || null;
-      mode.trust_needed = data?.trust_needed === true;
-      mode.busy = data?.busy === true;
+      if (resetTurn) {
+        mode.answers = [];
+        mode.steps = 0;
+        mode.step_list = [];
+        mode.pending_permission = data?.pending_permission || null;
+        mode.trust_needed = data?.trust_needed === true;
+        mode.busy = data?.busy === true;
+      }
       mode.cursorReady = true;
       return true;
     }).catch(() => {
@@ -1070,40 +1082,50 @@ export function createSearchFeature(deps){
 
   function pollGenieAnswers(mode, seq){
     if (genieState !== mode || seq !== geniePollSeq || !isOpen()) return;
+    const pollID = ++mode.pollIssued;
     const path = `/api/genies/${encodeURIComponent(mode.name)}/answers?after=${encodeURIComponent(mode.next)}&steps=1`;
     Promise.resolve(genieAPI(path, { method: "GET" })).then((data) => {
       if (genieState !== mode || seq !== geniePollSeq) return;
-      const existing = new Set(mode.answers.map((answer) => answer.seq));
+      const existing = new Set(mode.answers.map((answer) => `${answer.turnEpoch || mode.askEpoch}:${answer.seq}`));
       for (const answer of Array.isArray(data?.answers) ? data.answers : []) {
-        if (mode.accepted && !existing.has(answer.seq)) mode.answers.push({
+        const answerKey = `${mode.askEpoch}:${answer.seq}`;
+        if (mode.accepted && !existing.has(answerKey)) mode.answers.push({
           ...answer,
+          ownerNodeID: mode.ownerNodeID,
+          turnEpoch: mode.askEpoch,
           question: answer.question || mode.pendingQuestion,
         });
       }
-      mode.next = Number.isInteger(data?.next) ? data.next : mode.next;
-      mode.steps = Number(data?.steps) || 0;
-      const earlierSteps = mode.step_list;
-      const newSteps = Array.isArray(data?.step_list) ? data.step_list : [];
-      mode.step_list = [...new Map([...earlierSteps, ...newSteps].map(step => [step.seq, step])).values()]
-        .sort((a, b) => a.seq - b.seq);
-      mode.pending_permission = data?.pending_permission || null;
-      mode.trust_needed = data?.trust_needed === true;
-      const wasBusy = mode.busy;
-      mode.busy = data?.busy === true;
-      if (wasBusy && !mode.busy && mode.accepted) {
-        // A provider can publish another final row shortly after the first
-        // one ends the busy period. Keep accepting rows for this question
-        // until the user explicitly starts the next question.
-        root("searchinput").value = "";
-      }
-      if (mode.statusSource === "poll") {
-        mode.status = "";
-        mode.statusSource = "";
+      const currentPoll = pollID > mode.pollApplied;
+      if (currentPoll) {
+        mode.pollApplied = pollID;
+        if (Number.isInteger(data?.next)) mode.next = Math.max(mode.next, data.next);
+        mode.steps = Number(data?.steps) || 0;
+        const earlierSteps = mode.step_list;
+        const newSteps = Array.isArray(data?.step_list) ? data.step_list : [];
+        mode.step_list = [...new Map([...earlierSteps, ...newSteps].map(step => [step.seq, step])).values()]
+          .sort((a, b) => a.seq - b.seq);
+        mode.pending_permission = data?.pending_permission || null;
+        mode.trust_needed = data?.trust_needed === true;
+        const wasBusy = mode.busy;
+        mode.busy = data?.busy === true;
+        if (wasBusy && !mode.busy && mode.accepted) {
+          // A provider can publish another final row shortly after the first
+          // one ends the busy period. Keep accepting rows for this question
+          // until the user explicitly starts the next question.
+          root("searchinput").value = "";
+        }
+        if (mode.statusSource === "poll") {
+          mode.status = "";
+          mode.statusSource = "";
+        }
       }
       renderAll();
-      scheduleGeniePoll(mode, seq, mode.busy ? 450 : 1000);
+      if (currentPoll) scheduleGeniePoll(mode, seq, mode.busy ? 450 : 1000);
     }).catch(() => {
       if (genieState !== mode || seq !== geniePollSeq) return;
+      if (pollID < mode.pollApplied) return;
+      mode.pollApplied = pollID;
       mode.status = "Answers are temporarily unavailable.";
       mode.statusSource = "poll";
       renderAll();
@@ -1113,42 +1135,105 @@ export function createSearchFeature(deps){
 
   async function sendGenieQuestion(){
     const mode = genieState;
-    if (!mode.cursorReady && mode.warmPromise) {
-      try { await mode.warmPromise; } catch {}
-    }
-    if (genieState !== mode) return;
-    if (!mode.cursorReady) {
-      const ready = await (mode.cursorPromise || primeGenieCursor(mode, geniePollSeq));
-      if (!ready) {
-        mode.status = `${mode.name}: Answers are temporarily unavailable. Try again.`;
-        renderAll();
-        return;
-      }
-    }
-    mode.question = String(mode.question).trim();
-    root("searchinput").value = mode.question;
-    mode.pendingQuestion = mode.question;
+    if (!mode || mode.busy || mode.preparing || !isOpen()) return;
+    const question = String(fieldText() || "").trim();
+    if (!question) return;
+    const context = mode.context ? { ...mode.context } : null;
+    const contextPayload = genieAskContext(context);
+    const askEpoch = ++mode.askEpoch;
+    const seq = ++geniePollSeq;
+    if (geniePollTimer) { clearTimeoutFn(geniePollTimer); geniePollTimer = null; }
+    mode.preparing = true;
+    mode.pollIssued = 0;
+    mode.pollApplied = 0;
+    mode.pendingQuestion = question;
+    mode.pendingContext = context;
+    mode.question = question;
     mode.accepted = false;
     mode.steps = 0;
     mode.step_list = [];
     mode.busy = true;
     mode.status = "";
     mode.statusSource = "";
+    root("searchinput").value = question;
     renderAll();
+    const stillCurrent = () => genieState === mode && mode.askEpoch === askEpoch &&
+      !mode.closing && !mode.stopping && isOpen();
+    if (!mode.cursorReady && mode.warmPromise) {
+      try { await mode.warmPromise; } catch {}
+    }
+    if (!stillCurrent()) return;
     try {
+      if (mode.resetRequired || genieResetRequired.has(mode.name.toLowerCase())) {
+        await genieAPI(`/api/genies/${encodeURIComponent(mode.name)}/reset`, { method: "POST" });
+        if (!stillCurrent()) return;
+        mode.resetRequired = false;
+        genieResetRequired.delete(mode.name.toLowerCase());
+      }
+      if (mode.hasAsked) {
+        // A visit can outlive eviction after its first turn, so only a new
+        // explicit follow-up retouches the MRU owner and primes its log cursor.
+        await genieAPI(`/api/genies/${encodeURIComponent(mode.name)}/warm`, { method: "POST" });
+        if (!stillCurrent()) return;
+        const list = await genieAPI("/api/genies", { method: "GET" });
+        if (!stillCurrent()) return;
+        const current = (Array.isArray(list?.genies) ? list.genies : [])
+          .find(item => item.name.toLowerCase() === mode.name.toLowerCase());
+        const ownerNodeID = current?.node_id || "";
+        if (ownerNodeID !== mode.ownerNodeID) {
+          mode.ownerNodeID = ownerNodeID;
+          mode.next = 0;
+        }
+        if (current) mode.genie = current;
+        const ready = await primeGenieCursor(mode, seq, { resetTurn: false });
+        if (!stillCurrent()) return;
+        if (!ready) throw new Error("answers_unavailable");
+      } else {
+        const list = await genieAPI("/api/genies", { method: "GET" });
+        if (!stillCurrent()) return;
+        const current = (Array.isArray(list?.genies) ? list.genies : [])
+          .find(item => item.name.toLowerCase() === mode.name.toLowerCase());
+        const ownerNodeID = current?.node_id || "";
+        const ownerChanged = ownerNodeID !== mode.ownerNodeID;
+        if (current) mode.genie = current;
+        if (ownerChanged) {
+          mode.ownerNodeID = ownerNodeID;
+          mode.next = 0;
+          mode.cursorReady = false;
+        }
+        if (!mode.cursorReady) {
+          // Enter may have superseded the chip's initial cursor read while it
+          // was in flight. Prime once under this accepted question's epoch.
+          const ready = await primeGenieCursor(mode, seq);
+          if (!stillCurrent()) return;
+          if (!ready) throw new Error("answers_unavailable");
+        }
+        mode.busy = true;
+      }
+      mode.preparing = false;
       mode.askPromise = Promise.resolve(genieAPI(`/api/genies/${encodeURIComponent(mode.name)}/ask`, {
-        method: "POST", body: JSON.stringify({ text: mode.question,
-          ...(genieAskContext(mode.context) ? { context: genieAskContext(mode.context) } : {}) }),
+        method: "POST", body: JSON.stringify({ text: question, ...(contextPayload ? { context: contextPayload } : {}) }),
       }));
       await mode.askPromise;
-      if (genieState !== mode) return;
+      if (!stillCurrent()) return;
       mode.accepted = true;
-      pollGenieAnswers(mode, geniePollSeq);
+      mode.hasAsked = true;
+      pollGenieAnswers(mode, seq);
     } catch (err) {
-      if (genieState !== mode) return;
+      if (!stillCurrent()) return;
+      mode.preparing = false;
       mode.busy = false;
       const reason = parseGenieReason(err);
-      if (reason === "trust_needed") { mode.trust_needed = true; mode.status = `Claude needs workspace trust for ${mode.name}.`; }
+      if (err?.message === "answers_unavailable") {
+        mode.cursorReady = false;
+        mode.status = `${mode.name}: Answers are temporarily unavailable. Try again.`;
+      }
+      else if (err?.stage === "reset") {
+        mode.resetRequired = true;
+        genieResetRequired.add(mode.name.toLowerCase());
+        mode.status = `Could not reset ${mode.name}. Try again.`;
+      }
+      else if (reason === "trust_needed") { mode.trust_needed = true; mode.status = `Claude needs workspace trust for ${mode.name}.`; }
       else if (reason === "not_ready") {
         mode.status = `${mode.name} is starting…`;
         warmGenie(mode, { keepStatus: true });
@@ -1170,36 +1255,48 @@ export function createSearchFeature(deps){
     if (mode.warmPromise) await mode.warmPromise.catch(() => {});
     if (mode.askPromise) await mode.askPromise.catch(() => {});
     if (mode.busy) {
-      try { await genieAPI(`/api/genies/${encodeURIComponent(mode.name)}/stop`, { method: "POST" }); } catch {}
+      try { await genieAPI(`/api/genies/${encodeURIComponent(mode.name)}/stop`, { method: "POST" }); }
+      catch (cause) { throw Object.assign(new Error("stop"), { stage: "stop", cause }); }
+      mode.busy = false;
     }
-    try { await genieAPI(`/api/genies/${encodeURIComponent(mode.name)}/reset`, { method: "POST" }); } catch {}
+    try { await genieAPI(`/api/genies/${encodeURIComponent(mode.name)}/reset`, { method: "POST" }); }
+    catch (cause) {
+      mode.resetRequired = true;
+      genieResetRequired.add(mode.name.toLowerCase());
+      throw Object.assign(new Error("reset"), { stage: "reset", cause });
+    }
+    mode.resetRequired = false;
+    genieResetRequired.delete(mode.name.toLowerCase());
   }
 
   async function stopGenieAndClose(){
     const mode = genieState;
-    if (mode.stopping) return;
-    mode.stopping = true;
-    const shouldStop = mode.busy;
-    ++geniePollSeq;
-    if (geniePollTimer) { clearTimeoutFn(geniePollTimer); geniePollTimer = null; }
-    try { if (mode.warmPromise) await mode.warmPromise; } catch {}
-    if (mode.askPromise) await mode.askPromise.catch(() => {});
-    try { if (shouldStop) await genieAPI(`/api/genies/${encodeURIComponent(mode.name)}/stop`, { method: "POST" }); } catch {}
-    mode.busy = false;
-    if (genieState === mode) close(true);
+    if (!mode || mode.stopping) return;
+    close(true);
   }
 
   function removeGenieChip(){
     if (!genieState) return;
     const mode = genieState;
     const question = mode.question || "";
-    genieState = null;
-    root("searchpanel").dataset.mode = "";
-    endGenieSession(mode);
-    const input = root("searchinput");
-    input.disabled = false;
-    input.value = question;
-    fieldEdited(question.length, true);
+    if (mode.stopping) return;
+    mode.stopping = true;
+    endGenieSession(mode).then(() => {
+      if (genieState !== mode) return;
+      genieState = null;
+      mode.stopping = false;
+      root("searchpanel").dataset.mode = "";
+      const input = root("searchinput");
+      input.disabled = false;
+      input.value = question;
+      fieldEdited(question.length, true);
+    }).catch(err => {
+      if (genieState !== mode) return;
+      mode.stopping = false;
+      mode.status = err?.stage === "stop" ? `Could not stop ${mode.name}. Try again.` : `Could not reset ${mode.name}. Try again.`;
+      mode.statusSource = "action";
+      renderAll();
+    });
   }
 
   function copyGenieAnswer(forceCopy = false){
@@ -1465,7 +1562,33 @@ export function createSearchFeature(deps){
      land in a later visit (E66). */
   function close(dismissal){
     if (!isOpen()) return;
-    if (genieState) endGenieSession(genieState);
+    if (genieState) {
+      const mode = genieState;
+      if (mode.closing) return;
+      mode.closing = true;
+      ++geniePollSeq;
+      if (geniePollTimer) { clearTimeoutFn(geniePollTimer); geniePollTimer = null; }
+      endGenieSession(mode).then(() => {
+        if (genieState !== mode) return;
+        mode.closing = false;
+        finishClose(dismissal);
+      }).catch(err => {
+        if (genieState !== mode) return;
+        mode.closing = false;
+        mode.status = err?.stage === "stop" ? `Could not stop ${mode.name}. Try again.` : `Could not reset ${mode.name}. Try again.`;
+        mode.statusSource = "action";
+        if (err?.stage === "reset") {
+          mode.resetRequired = true;
+          genieResetRequired.add(mode.name.toLowerCase());
+        }
+        renderAll();
+      });
+      return;
+    }
+    finishClose(dismissal);
+  }
+
+  function finishClose(dismissal){
     fnav = { ...fnav, returnTo: dismissal === true ? null : leaveVisit() };
     if (dismissal === true) clearField();
     searchSeq++;

@@ -52,11 +52,19 @@ func (a *app) genieWarmStartForTurn(g genie, ownsTurn bool) (*Node, error) {
 	}
 	g = latest[at]
 	a.genieWarmMu.Lock()
-	evicted := a.genieWarm.touch(g.ID)
+	warmOrder := a.genieWarm.warm()
 	a.genieWarmMu.Unlock()
-	for _, id := range evicted {
-		a.genieEvict(id)
+	if !containsString(warmOrder, g.ID) && len(warmOrder) >= genieWarmCap {
+		// Stop the LRU owner before changing accounting. If ownership is
+		// uncertain, the existing owner stays bound and still counts toward
+		// the cap; the new warm start is refused.
+		if err := a.genieEvict(warmOrder[len(warmOrder)-1]); err != nil {
+			return nil, fmt.Errorf("cannot evict warm Genie: %w", err)
+		}
 	}
+	a.genieWarmMu.Lock()
+	a.genieWarm.touch(g.ID)
+	a.genieWarmMu.Unlock()
 	if n := a.genieNode(g); n != nil {
 		if !a.genieSessionExited(n) {
 			if genieNodeMatches(n, g) {
@@ -117,7 +125,7 @@ func (a *app) genieSessionExited(n *Node) bool {
 			a.mu.Unlock()
 			return exited
 		}
-		return true
+		return false
 	}
 	return pm.Live(n.ID) == "exited"
 }
@@ -131,33 +139,53 @@ func (a *app) forgetGenieWarm(id string) {
 
 // genieEvict stops a Genie's warm session and unbinds its node, so the next
 // question starts a new warm session on demand. The node's log stays.
-func (a *app) genieEvict(id string) {
-	if a.stopGenieSession(id) {
-		_ = a.setGenieNodeID(id, "")
+func (a *app) genieEvict(id string) error {
+	dispatched := a.genieTurnStartCursor(id) >= 0
+	stopped, err := a.stopGenieSession(id)
+	if err != nil || !stopped {
+		return err
 	}
+	if err := a.setGenieNodeID(id, ""); err != nil {
+		return err
+	}
+	if dispatched {
+		a.genieEndTurn(id)
+	}
+	return nil
 }
 
 // stopGenieSession stops a Genie's warm session and drops it from the warm set.
 // The record keeps its node id; it reports whether there was a node to stop.
-func (a *app) stopGenieSession(id string) bool {
-	a.forgetGenieWarm(id)
+func (a *app) stopGenieSession(id string) (bool, error) {
 	list, err := a.listGenies()
 	if err != nil {
-		return false
+		return false, err
 	}
 	at := indexGenie(list, id)
 	if at < 0 || list[at].NodeID == "" {
-		return false
+		return false, nil
 	}
 	a.mu.Lock()
 	n := a.byID[list[at].NodeID]
 	a.mu.Unlock()
-	if n != nil {
-		if pm := a.proc(n); pm != nil {
-			_ = pm.Kill(n.ID)
-		}
+	if n == nil {
+		return false, errors.New("warm Genie owner is unavailable")
 	}
-	return true
+	if n.Adopted {
+		return false, errors.New("warm Genie owner is not scimux-owned")
+	}
+	if a.genieSessionExited(n) {
+		a.forgetGenieWarm(id)
+		return true, nil
+	}
+	if a.proc(n) == nil && n.transport() != "tmux" {
+		return false, errors.New("warm Genie owner cannot be verified")
+	}
+	if err := a.closeOwned(n); err != nil {
+		return false, fmt.Errorf("stop warm Genie owner: %w", err)
+	}
+	a.forgetGenieWarm(id)
+	return true, nil
 }
 
 // genieNode returns the Genie's bound node while the muxer still knows it.

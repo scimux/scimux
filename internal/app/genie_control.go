@@ -12,6 +12,8 @@ import (
 
 // handleGenieStop interrupts the Genie's running turn and releases the bar.
 func (a *app) handleGenieStop(w http.ResponseWriter, r *http.Request) {
+	a.genieRuntimeMu.Lock()
+	defer a.genieRuntimeMu.Unlock()
 	g, ok := a.genieNamed(r.PathValue("name"))
 	if !ok {
 		http.Error(w, errGenieNotFound.Error(), http.StatusNotFound)
@@ -33,6 +35,8 @@ func (a *app) handleGenieStop(w http.ResponseWriter, r *http.Request) {
 // handleGenieReset starts the Genie's next answer on a fresh page: the chat's
 // /clear. It is refused while a turn runs, exactly as a chat /clear is.
 func (a *app) handleGenieReset(w http.ResponseWriter, r *http.Request) {
+	a.genieRuntimeMu.Lock()
+	defer a.genieRuntimeMu.Unlock()
 	g, ok := a.genieNamed(r.PathValue("name"))
 	if !ok {
 		http.Error(w, errGenieNotFound.Error(), http.StatusNotFound)

@@ -73,6 +73,9 @@ func (p *genieCountingProc) Launch(string, string, string, string, string) (stri
 	p.pmu.Lock()
 	defer p.pmu.Unlock()
 	p.launchN++
+	p.stubProc.mu.Lock()
+	p.stubProc.hasSession = true
+	p.stubProc.mu.Unlock()
 	return "", nil
 }
 
@@ -87,6 +90,10 @@ func (p *genieCountingProc) Kill(id string) error {
 	p.pmu.Lock()
 	defer p.pmu.Unlock()
 	p.killed = append(p.killed, id)
+	p.stubProc.mu.Lock()
+	p.stubProc.hasSession = false
+	p.stubProc.live = "exited"
+	p.stubProc.mu.Unlock()
 	return nil
 }
 
@@ -372,7 +379,8 @@ func TestGenieSessionExitedUsesTheAvailableOwner(t *testing.T) {
 		t.Fatal("the worker manager must report an absent Claude worker as exited")
 	}
 	a.workers = nil
-	structured := &Node{ID: "missing-structured", Agent: "codex", Transport: "codex"}
+	a.testProc = nil
+	structured := &Node{ID: "missing-structured", Agent: "codex", Transport: "unsupported"}
 	if a.genieSessionExited(structured) {
 		t.Fatal("without a process owner, a saved structured node has uncertain liveness")
 	}

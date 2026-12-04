@@ -1427,10 +1427,13 @@ Claude dialog). A workspace-trust prompt is never a permission; it is
 ### `POST /api/genies/{name}/stop` and `POST /api/genies/{name}/reset`
 
 `stop` runs the chat interrupt (`POST /api/nodes/{id}/send/interrupt`) for the
-Genie's running turn and releases the bar; with no warm session it answers
-`204`. `reset` is the chat `/clear` page turn for the Genie's warm session: a
-new page on the same session, refused with the chat's `409` while a turn runs.
-A Genie with no warm session answers `204`. An unknown Genie is `404`.
+Genie's running turn and releases the bar only after a successful interrupt;
+with no warm session it answers `204`. `reset` is the chat `/clear` page turn
+for the Genie's warm session: a new page on the same session, refused with the
+chat's `409` while a turn runs. A Genie with no warm session answers `204`.
+An unknown Genie is `404`. The browser keeps a failed stop or reset visible for
+retry. After a failed reset, the next explicit question retries `/clear` first;
+it never replays the question automatically.
 
 ## Notes
 
