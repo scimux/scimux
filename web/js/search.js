@@ -1082,7 +1082,10 @@ export function createSearchFeature(deps){
       }
       mode.next = Number.isInteger(data?.next) ? data.next : mode.next;
       mode.steps = Number(data?.steps) || 0;
-      mode.step_list = Array.isArray(data?.step_list) ? data.step_list : [];
+      const earlierSteps = Array.isArray(mode.step_list) ? mode.step_list : [];
+      const newSteps = Array.isArray(data?.step_list) ? data.step_list : [];
+      mode.step_list = [...new Map([...earlierSteps, ...newSteps].map(step => [step.seq, step])).values()]
+        .sort((a, b) => a.seq - b.seq);
       mode.pending_permission = data?.pending_permission || null;
       mode.trust_needed = data?.trust_needed === true;
       const wasBusy = mode.busy;
@@ -1125,6 +1128,8 @@ export function createSearchFeature(deps){
     mode.question = String(mode.question).trim();
     root("searchinput").value = mode.question;
     mode.pendingQuestion = mode.question;
+    mode.steps = 0;
+    mode.step_list = [];
     mode.busy = true;
     mode.status = "";
     mode.statusSource = "";
