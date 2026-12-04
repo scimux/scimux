@@ -2,6 +2,7 @@ package app
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -79,6 +80,50 @@ func TestGenieAskIsRefusedAtOnceWhenTheClaudeLaunchFailed(t *testing.T) {
 	}
 	if containsSub(f.subcommands(), "paste-buffer") || containsSub(f.subcommands(), "send-keys") {
 		t.Fatal("a question reached a failed Claude launch")
+	}
+}
+
+func TestGenieEvictionKeepsARealWaitingAskAsExclusiveOwner(t *testing.T) {
+	a, h, _ := newGenieClaudeStarting(t)
+	a.genieReadyWait = 250 * time.Millisecond
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		done <- routeRequest(h, http.MethodPost, "/api/genies/ada/ask", `{"text":"pending synthetic question"}`, true)
+	}()
+	g, ok := a.genieNamed("ada")
+	if !ok {
+		t.Fatal("seed Genie disappeared")
+	}
+	deadline := time.Now().Add(time.Second)
+	for !a.genieIsBusy(g.ID) && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if !a.genieIsBusy(g.ID) {
+		t.Fatal("the real ask handler did not acquire its turn")
+	}
+	// Give sendGenieAsk time to enter its actual Claude readiness wait before
+	// the third-owner eviction path stops this warm node.
+	time.Sleep(30 * time.Millisecond)
+	if err := a.genieEvict(g.ID); err != nil {
+		t.Fatalf("evict waiting owner: %v", err)
+	}
+	if !a.genieIsBusy(g.ID) {
+		t.Fatal("eviction released a pre-dispatch latch while its ask caller still waits")
+	}
+	refused := routeRequest(h, http.MethodPost, "/api/genies/ada/ask", `{"text":"new synthetic question"}`, true)
+	if refused.Code != http.StatusConflict {
+		t.Fatalf("second ask during old caller readiness wait = %d %s, want 409", refused.Code, refused.Body)
+	}
+	select {
+	case rec := <-done:
+		if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "not_ready") {
+			t.Fatalf("original waiting ask = %d %s, want bounded not_ready", rec.Code, rec.Body)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("original ask did not leave its bounded readiness wait")
+	}
+	if a.genieIsBusy(g.ID) {
+		t.Fatal("original caller did not release its own refused turn")
 	}
 }
 
