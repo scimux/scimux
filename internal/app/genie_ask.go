@@ -17,11 +17,11 @@ import (
 	"github.com/scimux/scimux/internal/sessionlog"
 )
 
-// genieAskInput is the question body. context is accepted now and framed and
-// bounded in G4.
+// genieAskInput is the question body and optional ephemeral context. Context is
+// framed server-side before it enters the existing send and session-log path.
 type genieAskInput struct {
-	Text    string `json:"text"`
-	Context string `json:"context,omitempty"`
+	Text    string            `json:"text"`
+	Context genieContextInput `json:"context,omitempty"`
 }
 
 // handleGenieAsk sends one question to the Genie's warm session.
@@ -66,7 +66,7 @@ func (a *app) handleGenieAsk(w http.ResponseWriter, r *http.Request) {
 	// One primed lease per question (GN-6): read-only unless Auto-approve is on.
 	// The send arms it; a refused send leaves nothing primed behind.
 	a.enableAutoApproveLease(n.ID, a.proc(n), !g.AutoApprove)
-	status, body := a.genieSend(r.Context(), n, in.Text)
+	status, body := a.genieSend(r.Context(), n, frameGenieContext(in.Text, in.Context))
 	if status < 200 || status > 299 {
 		a.disableAutoApprove(n.ID)
 		a.genieEndTurn(g.ID)

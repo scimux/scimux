@@ -36,4 +36,13 @@ func TestBoundGenieContextUsesCharactersAndSupportsOtherSources(t *testing.T) {
 	if got := frameGenieContext("ask", genieContextInput{}); got != "ask" {
 		t.Fatalf("empty context frame = %q", got)
 	}
+	for _, tc := range []struct{ kind, want string }{
+		{"section", "Context (section from note 'Plan', section 'Next'): body\n\nRequest: ask"},
+		{"draft", "Context (composer draft): body\n\nRequest: ask"},
+		{"unknown", "Context (provided text): body\n\nRequest: ask"},
+	} {
+		if got := frameGenieContext("ask", genieContextInput{Kind: tc.kind, Note: "Plan", Section: "Next", Text: "body"}); got != tc.want {
+			t.Errorf("frame kind %q = %q, want %q", tc.kind, got, tc.want)
+		}
+	}
 }
