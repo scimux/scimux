@@ -5491,10 +5491,10 @@ test("Genie context accessor is empty before a message is selected", () => {
 test("Genie context accessor falls back to Chat when the selected node is untitled", async () => {
   const ctx = makeFeature({
     nodes: [{ id: "n1", title: "", agent: "", model: "test", live: "quiet", lane_id: "L1" }],
-    chatPayload: { turns: [{ role: "user", text: "synthetic" }], live: "quiet" },
+    chatPayload: { turns: [{ role: "user", text: "" }], live: "quiet" },
   });
   ctx.feature.bind(); await ctx.feature.render(); tapBubbleTurn(ctx, "i:0");
-  assert.equal(ctx.feature.contextForGenie().chat, "Chat");
+  assert.deepEqual(ctx.feature.contextForGenie(), { kind: "message", text: "", chat: "Chat" });
   ctx.feature.destroy();
 });
 

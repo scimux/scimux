@@ -5718,6 +5718,9 @@ test("Enter replaces only the selected note span through the hash guard and Undo
   keydown({ key: "z", metaKey: true, ctrlKey: false, altKey: false, preventDefault(){}, stopPropagation(){} });
   for (let i = 0; i < 200 && calls.length < 4; i++) await new Promise(resolve => setTimeout(resolve, 10));
   assert.equal(calls[3][2], "abc def ghi", "⌘Z uses the same guarded restore");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  for (let i = 0; i < 200 && calls.length < 5; i++) await new Promise(resolve => setTimeout(resolve, 10));
+  h.flush(3000);
 });
 
 test("⌘C copies an answer while note context is attached", async () => {
