@@ -5614,3 +5614,18 @@ test("Backspace in an empty Genie field removes the chip and resets the session"
   assert.equal(calls.filter(path => path.endsWith("/reset")).length, 2, "the chip close button also resets");
   h.roots.searchtokens.dispatch("click", { target: remove });
 });
+
+test("opening Find with a selected note context seeds plain search and keeps a removable context chip", async () => {
+  const h = createFeature({ extraDeps: {
+    captureContext: () => ({ kind: "selection", text: "needle", note: "Draft plan", section: "Next", noteId: "note-a", sectionId: "sec-a", originalBody: "needle body", start: 0, end: 6 }),
+  } });
+  h.feature.bind();
+  h.feature.open();
+  await settle();
+  assert.equal(h.roots.searchinput.value, "needle");
+  assert.match(h.roots.searchtokens.innerHTML, /Selection/);
+  assert.match(h.roots.searchtokens.innerHTML, /Draft plan/);
+  assert.doesNotMatch(JSON.stringify(h.storage.dump()), /needle|note-a|sec-a/);
+  const calls = h.fetchCalls.filter((call) => String(call[0]).includes("/api/genies/") && String(call[0]).endsWith("/ask"));
+  assert.equal(calls.length, 0, "capturing context never asks a Genie before Enter");
+});
