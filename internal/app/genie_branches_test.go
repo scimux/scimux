@@ -339,6 +339,9 @@ func TestGenieAskFreshConfigurationRejectsDamagedAndMissingRecords(t *testing.T)
 	if _, err := a.genieAskFreshConfiguration(g); !errors.Is(err, errGeniesDamaged) {
 		t.Fatalf("fresh configuration from damaged file = %v, want damaged", err)
 	}
+	if err := os.Remove(a.geniesPath); err != nil {
+		t.Fatal(err)
+	}
 	if err := a.writeGenies(nil); err != nil {
 		t.Fatal(err)
 	}
@@ -366,7 +369,8 @@ func (p *genieKillErrorProc) Kill(id string) error {
 func TestGenieWarmReplacementRefusesBusyOrUnknownOwnership(t *testing.T) {
 	for _, mode := range []string{"busy", "owner unavailable", "kill failed", "binding failed"} {
 		t.Run(mode, func(t *testing.T) {
-			a := newTestApp(t, &fakeTmux{})
+			f := &fakeTmux{}
+			a := newTestApp(t, f)
 			baseProc := &genieCountingProc{stubProc: &stubProc{}}
 			a.testProc = baseProc
 			g, err := a.createGenie(genieInput{Name: "Ada", Harness: "codex"})
@@ -388,6 +392,15 @@ func TestGenieWarmReplacementRefusesBusyOrUnknownOwnership(t *testing.T) {
 				defer a.genieEndTurn(g.ID)
 			} else if mode == "owner unavailable" {
 				a.testProc = nil
+				n.Agent = "claude"
+				n.Transport = "tmux"
+				f.mu.Lock()
+				if f.alive == nil {
+					f.alive = map[string]bool{}
+				}
+				f.list = append(f.list, n.ID)
+				f.alive[n.ID] = true
+				f.mu.Unlock()
 				a.mu.Lock()
 				a.live[n.ID] = "active"
 				a.mu.Unlock()

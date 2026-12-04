@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -47,19 +48,17 @@ func (a *app) handleGenieAsk(w http.ResponseWriter, r *http.Request) {
 	// An edit may have completed after the first lookup but before the turn
 	// lock was acquired. Refresh while this turn owns the lock so it can only
 	// dispatch against the latest saved configuration.
-	latest, listErr := a.listGenies()
+	latest, listErr := a.genieAskFreshConfiguration(g)
 	if listErr != nil {
 		a.genieEndTurn(g.ID)
+		if errors.Is(listErr, errGenieNotFound) {
+			http.Error(w, listErr.Error(), http.StatusNotFound)
+			return
+		}
 		http.Error(w, listErr.Error(), http.StatusInternalServerError)
 		return
 	}
-	if at := indexGenie(latest, g.ID); at >= 0 {
-		g = latest[at]
-	} else {
-		a.genieEndTurn(g.ID)
-		http.Error(w, errGenieNotFound.Error(), http.StatusNotFound)
-		return
-	}
+	g = latest
 	n, err := a.genieWarmStartForTurn(g, true)
 	if err != nil {
 		a.genieEndTurn(g.ID)
@@ -90,6 +89,19 @@ func (a *app) handleGenieAsk(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_, _ = w.Write(body)
+}
+
+// genieAskFreshConfiguration closes the lookup-to-turn-lock race: a question
+// must use the latest saved settings, and a deleted Genie cannot continue.
+func (a *app) genieAskFreshConfiguration(g genie) (genie, error) {
+	latest, err := a.listGenies()
+	if err != nil {
+		return genie{}, err
+	}
+	if at := indexGenie(latest, g.ID); at >= 0 {
+		return latest[at], nil
+	}
+	return genie{}, errGenieNotFound
 }
 
 // genieReadyPoll is how often a waiting question re-reads the session's start.
