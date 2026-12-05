@@ -352,6 +352,49 @@ func TestGenieAnswersDiscardsIdleProjectionAfterCompletedTurnChangesLease(t *tes
 	}
 }
 
+func TestGenieAnswersKeepsNoRowsWhenFullResetChangesLeaseInFlight(t *testing.T) {
+	a := newTestApp(t, &fakeTmux{})
+	base := &genieCountingProc{stubProc: &stubProc{}}
+	a.testProc = base
+	g, err := a.createGenie(genieInput{Name: "Ada", Harness: "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := a.genieWarmStart(g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	appendTestLog(t, a.sessionLogPath(n.ID), sessionlog.Event{T: "user", Text: "question without an answer yet"})
+	if !a.genieBeginTurn(g.ID) {
+		t.Fatal("begin question")
+	}
+	a.genieSetTurnStart(g.ID, n.ID, 0)
+	proc := &blockingGenieAnswersProc{genieCountingProc: base, entered: make(chan struct{}), release: make(chan struct{})}
+	a.testProc = proc
+	h := newTestHandler(t, a)
+	result := make(chan *httptest.ResponseRecorder, 1)
+	go func() { result <- routeRequest(h, http.MethodGet, "/api/genies/ada/answers?after=0", "", false) }()
+	select {
+	case <-proc.entered:
+	case <-time.After(testEnterWait):
+		t.Fatal("answer projection did not reach the live-state seam")
+	}
+	a.genieEndTurn(g.ID)
+	close(proc.release)
+	var rec *httptest.ResponseRecorder
+	select {
+	case rec = <-result:
+	case <-time.After(testEnterWait):
+		t.Fatal("reset-stale answer projection did not finish")
+	}
+	var body struct {
+		Answers []genieAnswer `json:"answers"`
+	}
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &body) != nil || len(body.Answers) != 0 {
+		t.Fatalf("full reset during projection leaked rows: %d %s", rec.Code, rec.Body)
+	}
+}
+
 func TestGenieAnswersReleaseOnlyCanonicalTerminalRateLimitError(t *testing.T) {
 	f := &fakeTmux{list: []string{"cl1"}, alive: map[string]bool{"cl1": true}}
 	a := newTestApp(t, f)
