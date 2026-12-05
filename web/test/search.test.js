@@ -288,11 +288,11 @@ test("buildPendingJump durable address + clock", () => {
 /* ---------- fake DOM / factory harness ---------- */
 function el(tag, props = {}){
   const listeners = {};
+  let html = props.innerHTML || "";
   const node = {
     tagName: tag.toUpperCase(),
     className: props.className || "",
     hidden: !!props.hidden,
-    innerHTML: props.innerHTML || "",
     textContent: props.textContent || "",
     value: props.value || "",
     dataset: Object.assign({}, props.dataset || {}),
@@ -370,6 +370,22 @@ function el(tag, props = {}){
     },
     get _listeners(){ return listeners; },
   };
+  Object.defineProperty(node, "innerHTML", {
+    configurable: true,
+    get(){ return html; },
+    set(value){
+      html = String(value);
+      // Model the DOM lifetime that matters to polled Genie rendering: setting
+      // innerHTML replaces descendants, including a working progress node.
+      node.children = node.children.filter(child => !matchSel(child, ".genieprogress"));
+      if (/class="genieprogress"/.test(html)) {
+        const progress = el("div", { className: "genieprogress" });
+        progress.parentNode = node;
+        progress.parentElement = node;
+        node.children.push(progress);
+      }
+    },
+  });
   if (props.id) node.id = props.id;
   return node;
 }
@@ -5623,6 +5639,37 @@ test("Show steps deduplicates and orders new tool records in later deltas", asyn
   await settle();
   h.flush(450); await settle();
   assert.match(h.roots.searchfeed.innerHTML, /<details class="geniesteps"><summary>Show steps \(2\)<\/summary><ol><li>Read docs<\/li><li>Search files<\/li><\/ol><\/details>/);
+});
+
+test("Genie working indicator keeps its DOM identity while busy polls update content", async () => {
+  let asked = false;
+  let answerPolls = 0;
+  const h = createFeature({ extraDeps: { api: async path => {
+    if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+    if (path.endsWith("/ask")) { asked = true; return {}; }
+    if (path.includes("/answers?")) {
+      if (!asked) return { answers: [], steps: 0, step_list: [], next: 0, busy: false };
+      answerPolls++;
+      if (answerPolls === 1) return { answers: [], steps: 1,
+        step_list: [{ seq: 1, title: "Read docs" }], next: 1, busy: true };
+      return { answers: [{ seq: 2, text: "Synthetic result" }], steps: 2,
+        step_list: [{ seq: 1, title: "Read docs" }, { seq: 2, title: "Check references" }], next: 2, busy: true };
+    }
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle();
+  await inputSearch(h, "Ada: count references");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  await settle();
+  const firstPulse = h.roots.searchfeed.querySelector(".genieprogress");
+  assert.ok(firstPulse, "the first busy response renders the working indicator");
+  assert.match(h.roots.searchfeed.innerHTML, /Read docs/);
+  h.flush(450); await settle();
+  const nextPulse = h.roots.searchfeed.querySelector(".genieprogress");
+  assert.ok(nextPulse, "the next busy response keeps the working indicator visible");
+  assert.strictEqual(nextPulse, firstPulse, "poll rendering must retain the running animation node");
+  assert.match(h.roots.searchfeed.innerHTML, /Synthetic result/);
+  assert.match(h.roots.searchfeed.innerHTML, /Check references/);
 });
 
 test("late final alternatives remain visible after the first answer ends the turn", async () => {
