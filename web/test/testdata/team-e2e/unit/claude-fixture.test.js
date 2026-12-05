@@ -16,8 +16,9 @@ test("synthetic Claude final metadata and /clear stay model-free", async () => {
     const projects = path.join(home, ".claude", "projects", "-synthetic");
     const settings = path.join(cwd, "settings.json");
     const counter = path.join(cwd, "counter.jsonl");
+    const hookLog = path.join(cwd, "hooks.jsonl");
     await mkdir(projects, { recursive: true });
-    const hook = { hooks: [{ command: "cat >/dev/null" }] };
+    const hook = { hooks: [{ command: `cat >> '${hookLog}'; printf '\\n' >> '${hookLog}'` }] };
     await writeFile(settings, JSON.stringify({ hooks: { SessionStart: [hook], Stop: [hook] } }));
 
     const py = String.raw`
@@ -61,6 +62,11 @@ finally:
     const counted = (await readFile(counter, "utf8")).trim().split("\n").map(JSON.parse);
     assert.deepEqual(attempts.map(({ text }) => text), ["first question", "second question"]);
     assert.deepEqual(counted.map(({ text }) => text), ["first question", "second question"]);
+    const hookEvents = (await readFile(hookLog, "utf8")).trim().split("\n").map(JSON.parse);
+    const clearSession = hookEvents.find(event => event.source === "clear")?.session_id;
+    assert.match(clearSession || "", /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i,
+      "the synthetic clear starts a fresh Claude session with an accepted UUID");
+    assert.notEqual(clearSession, "synthetic-session");
 
     const transcripts = (await readdir(projects)).filter((name) => name.endsWith(".jsonl"));
     assert.equal(transcripts.length, 2, "clear starts a fresh native transcript without a model turn");
