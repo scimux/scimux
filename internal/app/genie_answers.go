@@ -256,7 +256,11 @@ func (a *app) handleGenieAnswers(w http.ResponseWriter, r *http.Request) {
 			providerComplete = false
 			next = after
 		}
-		if currentBusy || currentNodeID != "" || currentAfter >= 0 {
+		// A completed lease retains both owner and cursor; a full end removes
+		// both. BeginTurn's unbound cursor is -1, and SetTurnStart writes the
+		// owner/cursor pair only while busy, so an unbound idle lease cannot have
+		// a nonnegative cursor.
+		if currentBusy || currentNodeID != "" {
 			terminalForTurn = false
 			rows = nil
 		}

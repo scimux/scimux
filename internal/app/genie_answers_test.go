@@ -270,6 +270,39 @@ func TestGenieAnswersSuppressesProjectionWhenBoundOwnerDiffersFromTurnOwner(t *t
 	}
 }
 
+func TestGenieAnswersSuppressesLeaseForOwnerRemovedByNodeLifecycle(t *testing.T) {
+	a := newTestApp(t, &fakeTmux{})
+	a.testProc = &genieCountingProc{stubProc: &stubProc{}}
+	g, err := a.createGenie(genieInput{Name: "Ada", Harness: "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := a.genieWarmStart(g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	appendTestLog(t, a.sessionLogPath(n.ID), sessionlog.Event{T: "user", Text: "question"}, sessionlog.Event{T: "assistant", Text: "must not escape"})
+	if !a.genieBeginTurn(g.ID) {
+		t.Fatal("begin question")
+	}
+	a.genieSetTurnStart(g.ID, n.ID, 0)
+	del := routeRequest(newTestHandler(t, a), http.MethodDelete, "/api/nodes/"+n.ID, "", true)
+	if del.Code != http.StatusOK {
+		t.Fatalf("delete bound owner = %d %s", del.Code, del.Body)
+	}
+	answers := routeRequest(newTestHandler(t, a), http.MethodGet, "/api/genies/ada/answers?after=0", "", false)
+	var body struct {
+		Answers []genieAnswer `json:"answers"`
+		Busy    bool          `json:"busy"`
+	}
+	if answers.Code != http.StatusOK || json.Unmarshal(answers.Body.Bytes(), &body) != nil {
+		t.Fatalf("answers after owner deletion = %d %s", answers.Code, answers.Body)
+	}
+	if !body.Busy || len(body.Answers) != 0 || !a.genieIsBusy(g.ID) {
+		t.Fatalf("deleted owner's projection escaped or released its lease: body=%s lock=%v", answers.Body, a.genieIsBusy(g.ID))
+	}
+}
+
 func TestGenieAnswersReleaseOnlyCanonicalTerminalRateLimitError(t *testing.T) {
 	f := &fakeTmux{list: []string{"cl1"}, alive: map[string]bool{"cl1": true}}
 	a := newTestApp(t, f)
@@ -313,6 +346,10 @@ func TestGenieAnswersReleaseOnlyCanonicalTerminalRateLimitError(t *testing.T) {
 	}
 	if got.Busy || got.TerminalError != "rate_limit" || len(got.Answers) != 0 {
 		t.Fatalf("terminal result = %+v, want released lock, explicit rate_limit, and no fabricated answer", got)
+	}
+	repeated := routeRequest(newTestHandler(t, a), http.MethodGet, "/api/genies/ada/answers?after=0", "", false)
+	if repeated.Code != http.StatusOK || !strings.Contains(repeated.Body.String(), `"terminal_error":"rate_limit"`) || strings.Contains(repeated.Body.String(), `"answers":[{"seq"`) {
+		t.Fatalf("repeated poll lost the retained owner/cursor lease or exposed its error row: %d %s", repeated.Code, repeated.Body)
 	}
 }
 
