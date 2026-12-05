@@ -50,14 +50,17 @@ const claudeAskedTTL = 4 * time.Hour
 // decision. Deliberately not an audit record: a disarmed session writes one of
 // these per decision, so the raw tool_input stays out of it and only a digest
 // identifies the call. The armed path audits the full input separately, where
-// the human has consented by arming.
+// the human has consented by arming. NativeReason is the classifier's fixed
+// reason when an AskUserQuestion or ExitPlanMode ask went native. It is never
+// input text, and a structured ask omits it.
 type claudeAskedNotice struct {
-	At       string `json:"at"`
-	Session  string `json:"session"`
-	Tool     string `json:"tool"`
-	AgentID  string `json:"agent_id,omitempty"`
-	PromptID string `json:"prompt_id,omitempty"`
-	Digest   string `json:"digest"`
+	At           string `json:"at"`
+	Session      string `json:"session"`
+	Tool         string `json:"tool"`
+	AgentID      string `json:"agent_id,omitempty"`
+	PromptID     string `json:"prompt_id,omitempty"`
+	Digest       string `json:"digest"`
+	NativeReason string `json:"native_reason,omitempty"`
 }
 
 // claudeAskedDirName is the notice subdirectory inside perm/.
@@ -78,6 +81,26 @@ func newClaudeAskedNotice(ev claudePermissionEvent, now time.Time) claudeAskedNo
 		PromptID: ev.PromptID,
 		Digest:   hex.EncodeToString(sum[:])[:16],
 	}
+}
+
+// noteClaudeAskedNativeReason records the classifier's fixed reason on an
+// asked notice that went native. It never copies input text. A missing
+// notice or an empty reason leaves the file alone.
+func noteClaudeAskedNativeReason(perm, id, reason string) {
+	if perm == "" || id == "" || reason == "" || !safePathComponent(id) {
+		return
+	}
+	path := claudeAskedPath(perm, id)
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	var note claudeAskedNotice
+	if json.Unmarshal(b, &note) != nil {
+		return
+	}
+	note.NativeReason = reason
+	_ = writeClaudePermFile(path, note)
 }
 
 // writeClaudeAskedNotice records one escalation. Best-effort by design: the

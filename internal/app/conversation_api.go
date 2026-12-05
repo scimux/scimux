@@ -1039,6 +1039,9 @@ func (a *app) claudeWorkerChatInto(resp map[string]any, n *Node, state sessionwo
 		if pending.Reason != "" {
 			resp["perm_reason"] = pending.Reason
 		}
+		if pending.Question != nil {
+			resp["perm_question"] = pending.Question
+		}
 	}
 	if state.ClaudeInteraction != nil {
 		resp["claude_interaction"] = *state.ClaudeInteraction
@@ -1358,11 +1361,14 @@ func (a *app) tmuxChatInto(resp map[string]any, n *Node, seg sessionlog.Segment)
 			resp["perm_dialog_id"] = dlg.DialogID
 			resp["perm_title"] = dlg.Title
 			resp["perm_tool_kind"] = claudePermToolKind(dlg.Tool)
-			opts := a.claudeDialogOptions(n, dlg)
+			opts, question := a.claudeDialogSurface(n, dlg)
 			if len(opts) > 0 {
 				resp["perm_options"] = opts
 			} else {
 				resp["perm_manual"] = true
+			}
+			if question != nil {
+				resp["perm_question"] = question
 			}
 			if dlg.Question {
 				resp["perm_reason"] = "This is a question or plan choice — auto-approve will not answer it."
@@ -1639,7 +1645,9 @@ func (a *app) handleKey(w http.ResponseWriter, r *http.Request) {
 	// Standing asks are not a guessed Notification identity and stay until
 	// transcript/tool evidence or a turn boundary retires them.
 	if n.Agent == "claude" && claudeEpoch != "" {
-		a.retireClaudeVisibleDialog(n, claudeEpoch)
+		if !a.continueClaudeQuestionOnKey(n, claudeEpoch) {
+			a.retireClaudeVisibleDialog(n, claudeEpoch)
+		}
 	}
 	a.mu.Lock()
 	prevAttn := a.attn[n.ID]

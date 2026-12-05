@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
-import { createChatFeature, buildChatSignature, decisionsHash, decisionRowHTML } from "../js/chat.js";
+import { createChatFeature, buildChatSignature, decisionsHash, decisionRowHTML, keyRowHTML } from "../js/chat.js";
 import {
   interactionSignature,
   interactionBlocksNativeKeys,
@@ -1479,4 +1479,85 @@ test("a reply without a message stays unconfirmed, and destroying the card does 
   release();
   await settled();
   assert.equal(gone.parent.querySelector(".ci-card"), null);
+});
+
+function allCardText(node){
+  let text = node.textContent || "";
+  for (const child of node.children || []) text += "\n" + allCardText(child);
+  return text;
+}
+
+function sampleQuestionCard(){
+  return {
+    request_id: "req-card",
+    phase: "pending",
+    tool: "AskUserQuestion",
+    native_keys: false,
+    questions: [
+      {
+        id: "q1",
+        text: "Which colour should the sample box use?",
+        header: "Colour",
+        multi: false,
+        options: [
+          { id: "q1o1", label: "Teal (Recommended)", description: "Matches the header bar.", preview: "a cool swatch" },
+          { id: "q1o2", label: "Amber", description: "Stands out on a white page." },
+        ],
+      },
+      {
+        id: "q2",
+        text: "Which size should the sample box use?",
+        header: "Size",
+        multi: false,
+        options: [
+          { id: "q2o1", label: "Small (Recommended)", description: "Fits the narrow column." },
+          { id: "q2o2", label: "Large", description: "Easier to read on a phone." },
+        ],
+      },
+    ],
+  };
+}
+
+test("question card J2: structured card shows Claude asks, chips, position, badge, preview and Other", () => {
+  const { parent } = mountCard(sampleQuestionCard());
+  const label = parent.querySelector(".ci-label");
+  const desc = label && label.parentNode.querySelector(".ci-desc");
+  const kids = label && label.parentNode.children || [];
+  assert.ok(desc && kids.indexOf(desc) > kids.indexOf(label), "the description stays after the label");
+  const text = allCardText(parent);
+  const missing = [];
+  if (!text.includes("Claude asks")) missing.push("header Claude asks");
+  if (!text.includes("1 of 2") || !text.includes("2 of 2")) missing.push("i of n for both questions");
+  if (!text.includes("Colour") || !text.includes("Size")) missing.push("header chips");
+  if (!/\bRecommended\b/.test(text) || text.includes("Teal (Recommended)")) missing.push("Recommended badge with the suffix removed from the label");
+  if (!text.includes("Matches the header bar.")) missing.push("description");
+  if (!text.includes("a cool swatch")) missing.push("option preview");
+  if (!text.includes("Other…")) missing.push("Other… row");
+  const answer = parent.querySelectorAll("button").find(node => node.textContent === "Answer");
+  const className = answer ? answer.className : "";
+  if (!answer || (!className.includes("ci-primary") && !className.includes("qc-primary"))) missing.push("Answer primary");
+  assert.deepEqual(missing, [], "structured question card is missing: " + missing.join(", "));
+});
+
+test("question card J2: interactionSignature includes an option preview", () => {
+  const view = sampleQuestionCard();
+  const other = structuredClone(view);
+  other.questions[0].options[0].preview = "a warm swatch";
+  assert.notEqual(interactionSignature(view), interactionSignature(other),
+    "two views that differ only in an option preview must have different signatures");
+});
+
+test("question card J5: one auto-approve note on a question, and the old hint on a permission", () => {
+  const permission = keyRowHTML({
+    attention: "approval",
+    permDialogId: "epoch-bash",
+    permTitle: "Bash",
+    permOptions: [{ key: "1", name: "Yes", kind: "allow" }, { key: "2", name: "No", kind: "reject" }],
+  });
+  assert.match(permission, /The agent needs your approval/);
+  const text = allCardText(mountCard(sampleQuestionCard()).parent);
+  const notes = text.split("Auto-approve never answers questions.").length - 1;
+  assert.equal(notes, 1, "a question card shows one note: Auto-approve never answers questions.");
+  assert.doesNotMatch(text, /needs your approval/);
+  assert.doesNotMatch(text, /Claude needs your permission/);
 });

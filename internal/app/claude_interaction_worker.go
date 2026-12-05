@@ -98,7 +98,7 @@ func (a *app) claudeInteractionView(n *Node) (sessionworker.InteractionView, boo
 		}
 		for _, option := range question.Options {
 			item.Options = append(item.Options, sessionworker.InteractionOption{
-				ID: option.ID, Label: option.Label, Description: option.Description,
+				ID: option.ID, Label: option.Label, Description: option.Description, Preview: option.Preview,
 			})
 		}
 		view.Questions = append(view.Questions, item)

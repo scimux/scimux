@@ -98,6 +98,7 @@ import {
   manualDecisionRowHTML,
   createClaudeInteractionCard,
 } from "./claude-interaction.js";
+import { splitRecommended, questionChips } from "./question-view.js";
 import {
   readPendingForwards,
   clearPendingForwards,
@@ -299,6 +300,7 @@ export function buildChatSignature(parts){
        still rebuilds the row so buttons carry B's data-request-id (P1 review). */
     p.permRequestId || "",
     p.permDialogId || "",
+    p.permQuestionKey || "",
     p.permManual ? "1" : "0",
     p.priorTurns || 0,
     p.omittedTurns || 0,
@@ -520,6 +522,7 @@ export function buildPeekSignature(parts){
     p.label || "",
     p.termFull ? "1" : "0",
     p.unconfirmed ? "1" : "0",
+    p.folded ? "1" : "0",
   ].join("|");
 }
 
@@ -991,7 +994,7 @@ export function restoreDraftDecision({ original = "", current = "" } = {}){
 export function keyRowHTML({
   attention, attentionHidden, source, permTitle, permOptions,
   permToolKind = "", permReason = "", permRequestId = "",
-  permDialogId = "", permManual = false,
+  permDialogId = "", permManual = false, permQuestion = null,
   elicitationWaiting = false,
   expanded = false, axScreenReader = false, escape = esc,
 } = {}){
@@ -1071,6 +1074,9 @@ export function keyRowHTML({
     /* Hint outside the clamp; wording must not repeat the tool title — that
        is the ask body, rendered immediately below. Order:
        hint → permreason → permask(verb+body) → permmore → permbtns */
+    if (permQuestion && typeof permQuestion === "object"){
+      return nativeQuestionHTML({ permQuestion, permDialogId, escape });
+    }
     const hint = `<span class="hint">The agent needs your approval \u2014 choose one:</span>`;
     return hint + reasonEl + mask + more + btns;
   }
@@ -1089,16 +1095,48 @@ function inspectDismissButton(){
   return `<button type="button" data-dismiss-attention="inspect" class="permbtn" title="${title}" aria-label="${aria}">Dismiss</button>`;
 }
 
+/* nativeQuestionHTML is the description-only AX question card. Option buttons
+   still send their existing key. The card does not create attention. */
+function nativeQuestionHTML({ permQuestion, permDialogId, escape }){
+  const q = permQuestion || {};
+  const headers = Array.isArray(q.headers) ? q.headers : [];
+  const chips = questionChips(headers.map(h => ({ name: h && h.name, answered: !!(h && h.answered) })));
+  const dialogAttr = permDialogId ? ` data-dialog-id="${escape(String(permDialogId))}"` : "";
+  const options = Array.isArray(q.options) ? q.options : [];
+  const btns = options.map(o => {
+    const split = splitRecommended(o && o.label);
+    const badge = split.recommended ? `<span class="qc-rec">Recommended</span>` : "";
+    const desc = o && o.description ? `<span class="ci-desc">${escape(o.description)}</span>` : "";
+    return `<button type="button" data-key="${escape(o.key)}"${dialogAttr} class="permbtn qc-opt"><span class="ci-label">${escape(split.label)}</span>${badge}${desc}</button>`;
+  }).join("");
+  return `<div class="qc-card"><div class="qc-head"><span class="qc-ask">Claude asks</span><span class="qc-chips">${chips}</span></div>` +
+    `<p class="qc-text">${escape(q.text || "")}</p><div class="permbtns">${btns}</div>` +
+    `<p class="qc-note">Auto-approve never answers questions.</p></div>`;
+}
+
 export function peekBlockHTML({
-  forcePeek, label, termFull, peekText, unconfirmed, escape = esc,
+  forcePeek, label, termFull, peekText, unconfirmed, escape = esc, folded = false,
 } = {}){
   if (!peekText) return "";
-  return `<div class="peekblock">
+  /* A folded question terminal shows the dialog's own last non-empty line,
+     which is the prompt, and keeps the earlier pane text out of the row. */
+  let body = peekText;
+  if (folded){
+    const lines = String(peekText).split("\n");
+    body = "";
+    for (let i = lines.length - 1; i >= 0; i--){
+      if (lines[i].trim() !== ""){ body = lines[i]; break; }
+    }
+  }
+  const toggle = folded
+    ? `<button id="termfull" type="button" data-show-terminal="1">Show terminal</button>`
+    : `<button id="termfull" aria-label="${termFull ? "shrink terminal" : "expand terminal"}">${termFull ? "\u2921 shrink" : "\u2922 expand"}</button>`;
+  return `<div class="${folded ? "peekblock folded" : "peekblock"}">
            <div class="peekhead">
              <span class="plabel">${forcePeek ? escape(label) : "Terminal"}</span>
-             <button id="termfull" aria-label="${termFull ? "shrink terminal" : "expand terminal"}">${termFull ? "\u2921 shrink" : "\u2922 expand"}</button>
+             ${toggle}
            </div>
-           <div class="peek${termFull ? " full" : ""}">${escape(peekText)}</div>` +
+           <div class="peek${termFull ? " full" : ""}">${escape(body)}</div>` +
          (unconfirmed
            ? `<div class="pnotice">Delivery to the terminal could not be confirmed.
                 <button id="decresolve">I checked \u2014 resume sending</button></div>`
@@ -1500,6 +1538,7 @@ export function createChatFeature(deps){
   const peekCleanups = [];
   let termOpen = false;
   let termFull = false;
+  const questionPeekOpen = new Map();
   let sentEcho = null;
   let suppressAttentionUntil = {};
   let dismissedAttention = {};
@@ -1621,17 +1660,26 @@ export function createChatFeature(deps){
 
   /* Repaint the terminal pane in place. Called on every refresh — including
      the transcript's skip path, which is the point. */
-  function renderPeekHost(n, { showPeek, peekText, forcePeek, label, termFull: full, unconfirmed }){
+  /* questionCardEpoch is the in-memory fold key: the structured request id,
+     or the visible-dialog epoch while perm_question is shown. */
+  function questionCardEpoch(data){
+    const view = data && data.claude_interaction;
+    if (interactionCardVisible(view)) return view.request_id || "";
+    if (data && data.perm_question && data.perm_dialog_id) return String(data.perm_dialog_id);
+    return "";
+  }
+
+  function renderPeekHost(n, { showPeek, peekText, forcePeek, label, termFull: full, unconfirmed, folded, questionKey }){
     if (!peekHost) return;
     const sig = buildPeekSignature({
       showPeek, peekHash: hash(peekText || ""), forcePeek, label,
-      termFull: full, unconfirmed,
+      termFull: full, unconfirmed, folded,
     });
     if (sig === peekSig) return;
     peekSig = sig;
     clearPeekListeners();
     peekHost.innerHTML = showPeek && peekText
-      ? peekBlockHTML({ forcePeek, label, termFull: full, peekText, unconfirmed, escape })
+      ? peekBlockHTML({ forcePeek, label, termFull: full, peekText, unconfirmed, folded, escape })
       : "";
     const pk = q(peekHost, ".peek");
     if (pk) pk.scrollTop = pk.scrollHeight;
@@ -1641,7 +1689,17 @@ export function createChatFeature(deps){
       peekCleanups.push(() => node.removeEventListener(event, handler));
     };
     const tf = q(peekHost, "#termfull") || (doc && doc.querySelector ? doc.querySelector("#termfull") : null);
-    onPeek(tf, "click", () => { termFull = !termFull; peekSig = ""; refreshChat(); });
+    onPeek(tf, "click", () => {
+      if (folded && questionKey){
+        questionPeekOpen.set(questionKey, true);
+        peekSig = "";
+        refreshChat();
+        return;
+      }
+      termFull = !termFull;
+      peekSig = "";
+      refreshChat();
+    });
     const dr = q(peekHost, "#decresolve") || (doc && doc.querySelector ? doc.querySelector("#decresolve") : null);
     onPeek(dr, "click", async () => {
       try { await api(`/api/nodes/${encodeURIComponent(n.id)}/send/resolve`, { method: "POST" }); }
@@ -2960,6 +3018,7 @@ export function createChatFeature(deps){
       permOptionsKey: permOptionsKey(data.perm_options),
       permRequestId: data.perm_request_id || "",
       permDialogId: data.perm_dialog_id || "",
+      permQuestionKey: data.perm_question ? JSON.stringify(data.perm_question) : "",
       permManual: !!data.perm_manual,
       priorTurns: data.prior_turns || 0,
       omittedTurns: data.omitted_turns || 0,
@@ -2980,7 +3039,10 @@ export function createChatFeature(deps){
     const label = unconfirmed
       ? "Send unconfirmed \u2014 check the terminal"
       : (DEC_LABELS[data.reason] || "Needs your attention");
-    const paneState = { showPeek, peekText, forcePeek, label, termFull, unconfirmed };
+    const qEpoch = questionCardEpoch(data);
+    const questionKey = qEpoch ? n.id + "\0" + qEpoch : "";
+    const folded = questionKey !== "" && questionPeekOpen.get(questionKey) !== true;
+    const paneState = { showPeek, peekText, forcePeek, label, termFull, unconfirmed, folded, questionKey };
     ensurePinObserver();
     if (chatRenderDecision(sig, chatSig) === "skip"){
       /* The transcript stands; only the pane may have moved. Measure atBottom
@@ -3196,6 +3258,7 @@ export function createChatFeature(deps){
         permReason: data.perm_reason || "",
         permRequestId: data.perm_request_id || "",
         permDialogId: data.perm_dialog_id || "",
+        permQuestion: data.perm_question || null,
         permManual: !!data.perm_manual,
         elicitationWaiting: !!data.elicitation_waiting,
         expanded,

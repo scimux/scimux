@@ -1,3 +1,5 @@
+import { splitRecommended, questionChips, questionPosition } from "./question-view.js";
+
 /* Structured Claude question and plan card.
    The browser posts typed ids only. It does not send hook JSON, paths, or
    permission updates. A 202 is recorded, not delivered to Claude.
@@ -35,6 +37,7 @@ export function interactionSignature(view){
         id: o.id,
         label: o.label,
         description: o.description || "",
+        preview: o.preview || "",
       })),
     })),
     plan: view.plan || "",
@@ -413,8 +416,10 @@ export function createClaudeInteractionCard(deps){
     return button;
   }
 
-  function paintQuestion(question){
+  function paintQuestion(question, index, total){
     const block = make(doc, "fieldset", "ci-q");
+    const position = questionPosition(index, total);
+    if (position) addText(doc, block, "qc-pos", position);
     if (question.header) addText(doc, block, "ci-header", question.header);
     addText(doc, block, "ci-text", question.text || "");
     if (question.preview) addText(doc, block, "ci-preview", question.preview);
@@ -427,22 +432,38 @@ export function createClaudeInteractionCard(deps){
       input.dataset.questionId = question.id;
       input.dataset.optionId = option.id;
       label.appendChild(input);
+      const split = splitRecommended(option.label || "");
       const name = make(doc, "span", "ci-label");
-      name.textContent = option.label || "";
+      name.textContent = split.label;
+      if (split.recommended){
+        const badge = make(doc, "span", "qc-rec");
+        badge.textContent = "Recommended";
+        name.appendChild(badge);
+      }
       label.appendChild(name);
       if (option.description){
         const desc = make(doc, "span", "ci-desc");
         desc.textContent = option.description;
         label.appendChild(desc);
       }
+      if (option.preview){
+        const preview = make(doc, "span", "ci-preview");
+        preview.textContent = option.preview;
+        label.appendChild(preview);
+      }
       bindChoice(input);
       block.appendChild(label);
     }
     if (!question.multi){
+      const other = make(doc, "div", "ci-option");
+      const otherName = make(doc, "span", "ci-label");
+      otherName.textContent = "Other…";
+      other.appendChild(otherName);
       const free = make(doc, "textarea", "ci-free");
       free.dataset.questionId = question.id;
       bindFree(free);
-      block.appendChild(free);
+      other.appendChild(free);
+      block.appendChild(other);
     }
     host.appendChild(block);
   }
@@ -550,11 +571,18 @@ export function createClaudeInteractionCard(deps){
       actions.appendChild(actionButton("ci-terminal", "Use terminal", "terminal"));
       host.appendChild(actions);
     } else if (questions.length > 0){
-      for (const question of questions) paintQuestion(question);
+      const head = make(doc, "div", "qc-head");
+      addText(doc, head, "qc-ask", "Claude asks");
+      const chips = make(doc, "div", "qc-chips");
+      chips.innerHTML = questionChips(questions.map(q => ({ name: q.header || "", answered: false })));
+      head.appendChild(chips);
+      host.appendChild(head);
+      questions.forEach((question, i) => paintQuestion(question, i + 1, questions.length));
+      addText(doc, host, "qc-note", "Auto-approve never answers questions.");
       const feedback = make(doc, "textarea", "ci-feedback");
       host.appendChild(feedback);
       const actions = make(doc, "div", "ci-actions");
-      actions.appendChild(actionButton("ci-answer", "Answer", "answer"));
+      actions.appendChild(actionButton("ci-answer ci-primary", "Answer", "answer"));
       actions.appendChild(actionButton("ci-discuss", "Discuss", "discuss"));
       actions.appendChild(actionButton("ci-cancel", "Cancel", "cancel"));
       actions.appendChild(actionButton("ci-terminal", "Use terminal", "terminal"));

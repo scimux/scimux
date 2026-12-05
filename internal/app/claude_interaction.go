@@ -94,10 +94,14 @@ type claudeInteractionQuestion struct {
 	Options []claudeInteractionOption
 }
 
+// claudeInteractionOption is one structured choice. Preview is display-only
+// and is counted in the rendered size. The answer still uses the option id.
 type claudeInteractionOption struct {
 	ID          string
 	Label       string
 	Description string
+	// Preview is the option-level preview string. It is display-only.
+	Preview string
 }
 
 type claudeInteractionAnswer struct {
@@ -324,7 +328,7 @@ func parseInteractionQuestion(raw []byte, index int) (claudeInteractionQuestion,
 		}
 		seenLabel[opt.Label] = true
 		labels = append(labels, opt.Label)
-		size += len(opt.Label) + len(opt.Description)
+		size += len(opt.Label) + len(opt.Description) + len(opt.Preview)
 		question.Options = append(question.Options, opt)
 	}
 	// A single-select answer is exactly one label, so only a multi-select ", "
@@ -340,14 +344,16 @@ func parseInteractionOption(raw []byte, questionID string, index int) (claudeInt
 	if err != nil {
 		return claudeInteractionOption{}, "option shape"
 	}
-	var labelRaw, descRaw []byte
-	hasLabel, hasDesc := false, false
+	var labelRaw, descRaw, previewRaw []byte
+	hasLabel, hasDesc, hasPreview := false, false, false
 	for _, field := range fields {
 		switch field.Key {
 		case "label":
 			labelRaw, hasLabel = field.Raw, true
 		case "description":
 			descRaw, hasDesc = field.Raw, true
+		case "preview":
+			previewRaw, hasPreview = field.Raw, true
 		default:
 			if !benignJSONValue(field.Raw) {
 				return claudeInteractionOption{}, "unknown member"
@@ -365,10 +371,17 @@ func parseInteractionOption(raw []byte, questionID string, index int) (claudeInt
 			return claudeInteractionOption{}, reason
 		}
 	}
+	preview := ""
+	if hasPreview && !jsonNull(previewRaw) {
+		if preview, reason = optionalInteractionString(previewRaw, "preview type", "preview length", interactionPreviewMax); reason != "" {
+			return claudeInteractionOption{}, reason
+		}
+	}
 	return claudeInteractionOption{
 		ID:          fmt.Sprintf("%so%d", questionID, index),
 		Label:       label,
 		Description: desc,
+		Preview:     preview,
 	}, ""
 }
 

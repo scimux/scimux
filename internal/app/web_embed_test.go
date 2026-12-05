@@ -53,6 +53,7 @@ var productionJSModules = []string{
 	"web/js/people-retention.js",
 	"web/js/people-stage-removal.js",
 	"web/js/polling.js",
+	"web/js/question-view.js",
 	"web/js/qr.js",
 	"web/js/qrcodegen.js",
 	"web/js/reactions.js",
