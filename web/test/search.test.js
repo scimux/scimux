@@ -6554,18 +6554,33 @@ test("GW20 a successful idle answer poll preserves note conflict feedback", asyn
 });
 
 test("G4 GW-15 a stale replacement response after close is ignored", async () => {
-  let release; const pending = new Promise((resolve, reject) => { release = () => reject({ status: 409 }); });
+  let release; const pending = new Promise((resolve, reject) => { release = () => reject({ status: 500 }); });
+  let resetClosed;
+  const resetComplete = new Promise(resolve => { resetClosed = resolve; });
+  const toasts = [];
   const h = createFeature({ extraDeps: {
     captureContext: () => ({ kind: "selection", text: "x", note: "Plan", section: "Next", noteId: "note-a", sectionId: "sec-a", originalBody: "x", start: 0, end: 1 }),
     replaceNoteContext: () => pending,
-    api: async path => path === "/api/genies" ? { genies: [{ name: "Ada", default: true, node_id: "genie-node" }] } : path.endsWith("/ask") ? {} : path.includes("/answers?") ? { answers: [{ seq: 1, text: "y" }], next: 1, busy: false } : {},
+    toast: (...args) => toasts.push(args),
+    api: async path => path === "/api/genies" ? { genies: [{ name: "Ada", default: true, node_id: "genie-node" }] } : path.endsWith("/ask") ? {} : path.includes("/answers?") ? { answers: [{ seq: 1, text: "y" }], next: 1, busy: false } : path.endsWith("/reset") ? (resetClosed(), {}) : {},
   }});
   h.feature.bind(); h.feature.open(); await settle(); await inputSearch(h, "Ada: rewrite");
   h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
   h.roots.searchoverlay.dispatch("keydown", { key: "ArrowDown", preventDefault(){}, stopPropagation(){} });
   h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
-  await new Promise(resolve => setTimeout(resolve, 10)); h.feature.close(); release(); await settle();
-  await new Promise(resolve => setTimeout(resolve, 20)); await settle();
+  await new Promise(resolve => setTimeout(resolve, 10)); h.feature.close();
+  await resetComplete; await settle();
+  assert.equal(h.roots.searchoverlay.hidden, true, "the dismissal must finish before the stale write rejects");
+  release(); await settle();
+  assert.deepEqual(toasts, [], "a failed write from the dismissed Genie visit cannot show stale failure UI");
+  h.feature.destroy();
+});
+
+test("search focus uses the animation-frame timeout fallback when the shell omits it", () => {
+  const h = createFeature({ extraDeps: { requestAnimationFrame: null } });
+  h.feature.bind(); h.feature.open();
+  assert.ok(h.timers.some(timer => !timer.cleared && timer.at === 0), "focus work is queued on the existing timeout seam");
+  h.flush(0);
   h.feature.destroy();
 });
 

@@ -586,7 +586,8 @@ func TestGenieEvictionReportsAStorageFailureAfterStoppingOwner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.genieWarmStart(g); err != nil {
+	n, err := a.genieWarmStart(g)
+	if err != nil {
 		t.Fatal(err)
 	}
 	baseProc.setLive("active")
@@ -597,7 +598,7 @@ func TestGenieEvictionReportsAStorageFailureAfterStoppingOwner(t *testing.T) {
 	if !a.genieBeginTurn(g.ID) {
 		t.Fatal("begin dispatched synthetic question")
 	}
-	a.genieSetTurnStart(g.ID, 0)
+	a.genieSetTurnStart(g.ID, n.ID, 0)
 	if err := a.genieEvict(g.ID); err == nil {
 		t.Fatal("eviction with failed unbind persistence reported success")
 	}

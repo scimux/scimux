@@ -71,7 +71,7 @@ func (a *app) sendGenieAsk(w http.ResponseWriter, r *http.Request, in genieAskIn
 	}
 	// The log can still end in the previous answer until this dispatch writes
 	// its own events. Do not let that old answer release the new turn lock.
-	a.genieSetTurnStart(g.ID, len(sessionlog.ReadEvents(a.sessionLogPath(n.ID))))
+	a.genieSetTurnStart(g.ID, n.ID, len(sessionlog.ReadEvents(a.sessionLogPath(n.ID))))
 	// One primed lease per question (GN-6): read-only unless Auto-approve is on.
 	// The send arms it; a refused send leaves nothing primed behind.
 	a.enableAutoApproveLease(n.ID, a.proc(n), !g.AutoApprove)
@@ -156,20 +156,26 @@ func (a *app) genieBeginTurn(id string) bool {
 	if a.genieBusyAfter == nil {
 		a.genieBusyAfter = map[string]int{}
 	}
+	if a.genieBusyNode == nil {
+		a.genieBusyNode = map[string]string{}
+	}
 	if a.genieBusy[id] {
 		return false
 	}
 	a.genieBusy[id] = true
 	a.genieBusyAfter[id] = -1
+	a.genieBusyNode[id] = ""
 	return true
 }
 
-// genieSetTurnStart marks the log cursor after which this turn may complete.
-func (a *app) genieSetTurnStart(id string, after int) {
+// genieSetTurnStart binds this turn's existing log cursor to its session
+// owner. The pair is the lease an answer projection must still own to release.
+func (a *app) genieSetTurnStart(id, nodeID string, after int) {
 	a.genieWarmMu.Lock()
 	defer a.genieWarmMu.Unlock()
 	if a.genieBusy[id] {
 		a.genieBusyAfter[id] = after
+		a.genieBusyNode[id] = nodeID
 	}
 }
 
@@ -177,6 +183,9 @@ func (a *app) genieSetTurnStart(id string, after int) {
 func (a *app) genieTurnStartCursor(id string) int {
 	a.genieWarmMu.Lock()
 	defer a.genieWarmMu.Unlock()
+	if !a.genieBusy[id] {
+		return -1
+	}
 	after, ok := a.genieBusyAfter[id]
 	if !ok {
 		return -1
@@ -190,6 +199,23 @@ func (a *app) genieEndTurn(id string) {
 	defer a.genieWarmMu.Unlock()
 	delete(a.genieBusy, id)
 	delete(a.genieBusyAfter, id)
+	delete(a.genieBusyNode, id)
+}
+
+// genieEndTurnIfCurrent releases only the accepted question whose owner and
+// cursor the completing answer read observed. A delayed read cannot unlock a
+// later question, even when an owner rebind reused the same numeric cursor.
+func (a *app) genieEndTurnIfCurrent(id, nodeID string, after int) bool {
+	a.genieWarmMu.Lock()
+	defer a.genieWarmMu.Unlock()
+	if !a.genieBusy[id] || a.genieBusyNode[id] != nodeID || a.genieBusyAfter[id] != after {
+		return false
+	}
+	delete(a.genieBusy, id)
+	// Retain the completed current lease until another BeginTurn or an
+	// explicit reset. Concurrent readers can still identify the same failure,
+	// and an older projection can detect that a later turn superseded it.
+	return true
 }
 
 // genieSend runs the existing send path for one Genie turn and returns its

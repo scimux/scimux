@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-import sys,os,json,subprocess,datetime,tty
+import sys,os,json,subprocess,datetime,tty,uuid
 if '--version' in sys.argv:
  print('2.1.278 (Claude Code)');sys.exit(0)
 args=sys.argv
@@ -40,7 +40,7 @@ for line in terminal_prompts():
  text=line
  if not text.strip(): continue
  if text.strip()=='/clear':
-  sid=sid+'-clear-'+str(sequence+1)
+  sid=str(uuid.uuid4())
   path=os.path.join(root,sid+'.jsonl')
   with open(path,'w') as f:f.write(json.dumps({'type':'summary','summary':'Synthetic fixture'})+'\n')
   hook('SessionStart',{'hook_event_name':'SessionStart','source':'clear','cwd':os.getcwd(),'session_id':sid,'transcript_path':path})

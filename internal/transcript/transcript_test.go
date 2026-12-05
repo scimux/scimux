@@ -879,6 +879,9 @@ func TestLatestTerminalAPIErrorIsExactAndTerminalOnly(t *testing.T) {
 	if got, stamp, ok := TerminalAPIErrorLine([]byte(`{"type":"assistant","timestamp":"2026-12-05T00:40:00Z","message":{"role":"assistant","stop_reason":"stop_sequence","isApiErrorMessage":true,"error":"rate_limit"}}`)); !ok || got != "rate_limit" || stamp != "2026-12-05T00:40:00Z" {
 		t.Fatalf("nested canonical error metadata = (%q, %q, %v), want rate_limit", got, stamp, ok)
 	}
+	if got, stamp, ok := TerminalAPIErrorLine([]byte(`{"type":"assistant","timestamp":"2026-12-05T00:40:00Z","message":{"role":"assistant","stop_reason":"stop_sequence","isApiErrorMessage":true,"error":"rate_limit"}}`)); !ok || got != "rate_limit" || stamp != "2026-12-05T00:40:00Z" {
+		t.Fatalf("nested canonical error code = (%q, %q, %v), want rate_limit", got, stamp, ok)
+	}
 	if err := os.WriteFile(path, []byte(terminal+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -890,6 +893,12 @@ func TestLatestTerminalAPIErrorIsExactAndTerminalOnly(t *testing.T) {
 	}
 	if got, stamp, ok := LatestTerminalAPIError(path); !ok || got != "rate_limit" || stamp != "2026-12-05T00:40:00Z" {
 		t.Fatalf("trailing non-turn metadata erased terminal error: (%q, %q, %v)", got, stamp, ok)
+	}
+	if err := os.WriteFile(path, []byte(terminal+"\n"+`{"type":"system","subtype":"cost_update"}`+"\n"+`{"type":"system","subtype":"unfinished"`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, stamp, ok := LatestTerminalAPIError(path); !ok || got != "rate_limit" || stamp != "2026-12-05T00:40:00Z" {
+		t.Fatalf("incomplete trailing metadata erased terminal error: (%q, %q, %v)", got, stamp, ok)
 	}
 	missing := filepath.Join(dir, "missing.jsonl")
 	if got, stamp, ok := LatestTerminalAPIError(missing); ok {
@@ -932,6 +941,12 @@ func TestLatestTerminalAPIErrorIsExactAndTerminalOnly(t *testing.T) {
 	}
 	if got, stamp, ok := LatestTerminalAPIError(path); ok {
 		t.Fatalf("a new user turn retained prior terminal error (%q, %q)", got, stamp)
+	}
+	if err := os.WriteFile(path, []byte(terminal+"\n"+`{"type":"assistant","timestamp":"2026-12-05T00:41:00Z","message":{"role":"assistant","stop_reason":"end_turn","content":"new answer"}}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, stamp, ok := LatestTerminalAPIError(path); ok {
+		t.Fatalf("a new assistant turn retained prior terminal error (%q, %q)", got, stamp)
 	}
 	if err := os.WriteFile(path, []byte(terminal), 0o600); err != nil {
 		t.Fatal(err)

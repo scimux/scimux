@@ -223,8 +223,9 @@ func TerminalAPIErrorLine(line []byte) (string, string, bool) {
 	return code, row.Timestamp, true
 }
 
-// LatestTerminalAPIError reads only the final complete JSONL record. Transcript
-// files may be large, so answer polling never scans a full conversation.
+// LatestTerminalAPIError reads a bounded transcript tail. It skips non-turn
+// metadata after a terminal error but stops at a later user or assistant turn.
+// Transcript files may be large, so answer polling never scans a full history.
 func LatestTerminalAPIError(path string) (string, string, bool) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -262,18 +263,33 @@ func latestTerminalAPIErrorFrom(f terminalAPIErrorFile) (string, string, bool) {
 			return "", "", false
 		}
 	}
-	if len(buf) == 0 || buf[len(buf)-1] != '\n' {
+	if len(buf) == 0 {
 		return "", "", false
 	}
-	line := buf[:len(buf)-1]
-	if end := bytes.LastIndexByte(line, '\n'); end >= 0 {
-		line = line[end+1:]
+	if buf[len(buf)-1] != '\n' {
+		if end := bytes.LastIndexByte(buf, '\n'); end >= 0 {
+			buf = buf[:end+1]
+		} else {
+			return "", "", false
+		}
 	}
-	code, timestamp, ok := TerminalAPIErrorLine(line)
-	if !ok {
+	if len(buf) == 0 {
 		return "", "", false
 	}
-	return code, timestamp, true
+	lines := bytes.Split(buf[:len(buf)-1], []byte{'\n'})
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := lines[i]
+		if code, timestamp, ok := TerminalAPIErrorLine(line); ok {
+			return code, timestamp, true
+		}
+		var envelope struct {
+			Type string `json:"type"`
+		}
+		if json.Unmarshal(line, &envelope) == nil && (envelope.Type == "user" || envelope.Type == "assistant") {
+			return "", "", false
+		}
+	}
+	return "", "", false
 }
 
 const claudePastedContentPrefix = `<pasted_content id="`

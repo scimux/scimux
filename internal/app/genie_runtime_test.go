@@ -401,7 +401,7 @@ func TestGenieTurnStartCursorIsUnstartedUntilDispatched(t *testing.T) {
 	if got := a.genieTurnStartCursor("pending-genie"); got != -1 {
 		t.Fatalf("undispatched Genie cursor = %d, want -1", got)
 	}
-	a.genieSetTurnStart("pending-genie", 7)
+	a.genieSetTurnStart("pending-genie", "synthetic-node", 7)
 	if got := a.genieTurnStartCursor("pending-genie"); got != 7 {
 		t.Fatalf("dispatched Genie cursor = %d, want 7", got)
 	}

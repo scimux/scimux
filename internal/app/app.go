@@ -601,9 +601,10 @@ type app struct {
 	genieDir   string
 	genieMu    sync.Mutex
 	// genieWarm orders the warm Genies (GN-5); genieWarmMu guards it.
-	genieWarm       genieWarmSet
-	genieBusy       map[string]bool
-	genieBusyAfter  map[string]int
+	genieWarm      genieWarmSet
+	genieBusy      map[string]bool
+	genieBusyAfter map[string]int
+	genieBusyNode  map[string]string
 	// genieRuntimeMu serializes a Genie config write with the full warm-node
 	// launch/bind transition; genieWarmMu only protects warm and turn state.
 	genieRuntimeMu  sync.Mutex

@@ -166,6 +166,10 @@ func (a *app) handleGenieAnswers(w http.ResponseWriter, r *http.Request) {
 		}
 		after = parsed
 	}
+	// Capture the accepted question's existing owner/cursor lease before
+	// resolving its node or reading its log. If an owner rebind races this
+	// projection, the final lease check below discards the old page.
+	busy, turnNodeID, turnStart := a.genieTurnState(g.ID)
 	var events []sessionlog.Event
 	live := "quiet"
 	a.mu.Lock()
@@ -187,7 +191,15 @@ func (a *app) handleGenieAnswers(w http.ResponseWriter, r *http.Request) {
 	terminalTimestamp := ""
 	terminalEvent := -1
 	terminalForTurn := false
-	busy, turnNodeID, turnStart := a.genieTurnState(g.ID)
+	projectionMatchesLease := turnNodeID == "" || (n != nil && n.ID == turnNodeID)
+	if !projectionMatchesLease || (busy && turnStart < 0) {
+		// A different node owns the observed turn, or Enter has acquired the
+		// lock but has not yet established its log cursor. Neither state can
+		// safely publish rows from the currently bound node.
+		rows = nil
+		providerComplete = false
+		next = after
+	}
 	if n != nil && n.Agent == "claude" {
 		// Ask Claude's existing owner projection. Worker-managed sessions
 		// publish ReplyReady from the same chat projection; legacy sessions
@@ -207,6 +219,9 @@ func (a *app) handleGenieAnswers(w http.ResponseWriter, r *http.Request) {
 		}
 		providerComplete = providerComplete || terminalForTurn
 	}
+	if !projectionMatchesLease || (busy && turnStart < 0) {
+		terminalForTurn = false
+	}
 	if !providerComplete {
 		rows = nil
 		// The cursor acknowledges answer rows as well as ordinary progress.
@@ -214,7 +229,7 @@ func (a *app) handleGenieAnswers(w http.ResponseWriter, r *http.Request) {
 		// turn so the next poll can receive every completed row.
 		next = after
 	}
-	if busy && (genieTurnDoneAfter(events, providerComplete, turnStart, agent) || (providerComplete && terminalForTurn)) {
+	if busy && projectionMatchesLease && turnStart >= 0 && (genieTurnDoneAfter(events, providerComplete, turnStart, agent) || (providerComplete && terminalForTurn)) {
 		if a.genieEndTurnIfCurrent(g.ID, turnNodeID, turnStart) {
 			busy = false
 		} else {
