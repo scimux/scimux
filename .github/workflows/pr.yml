@@ -30,7 +30,7 @@ jobs:
       - name: Install test tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y bash curl jq file git tmux
+          sudo apt-get install -y bash curl jq file git tmux python3
       - name: Run Go tests including integration and cross-builds
         run: go test -timeout 20m ./...
       - name: Run JavaScript tests

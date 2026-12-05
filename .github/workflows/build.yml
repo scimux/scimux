@@ -12,7 +12,7 @@ jobs:
     steps:
       - name: Add missing tools
         run: |
-          apk add --no-cache bash curl jq file git nodejs tmux
+          apk add --no-cache bash curl jq file git nodejs tmux python3
 
       - name: Clean dedicated workspace
         run: |

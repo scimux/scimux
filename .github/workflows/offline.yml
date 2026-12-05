@@ -24,7 +24,7 @@ jobs:
     steps:
       - name: Add missing tools
         run: |
-          apk add --no-cache bash curl jq file git nodejs util-linux iproute2
+          apk add --no-cache bash curl jq file git nodejs util-linux iproute2 python3
 
       - name: Clean dedicated workspace
         run: |

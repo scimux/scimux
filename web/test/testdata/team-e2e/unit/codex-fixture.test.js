@@ -24,7 +24,14 @@ function runTurn(prompt, { decision = "", env = {}, threadCwd = "" } = {}) {
     encoding: "utf8",
     timeout: 5000,
   });
-  assert.equal(child.status, 0, `synthetic fixture exit ${child.status}: ${child.stderr}`);
+  assert.equal(child.status, 0, `synthetic Codex fixture failed:
+status=${child.status}
+signal=${child.signal || "none"}
+error=${child.error?.message || "none"}
+stdout:
+${child.stdout ?? ""}
+stderr:
+${child.stderr ?? ""}`);
   const frames = child.stdout.trim().split("\n").filter(Boolean).map(line => JSON.parse(line));
   const readCounter = suffix => {
     try { return readFileSync(counter + suffix, "utf8").trim().split("\n").filter(Boolean).map(JSON.parse); }
@@ -124,7 +131,14 @@ test("synthetic Codex fixture writes answer assets into thread/start cwd", () =>
       input: requests.map(request => JSON.stringify(request)).join("\n") + "\n",
       encoding: "utf8", timeout: 5000,
     });
-    assert.equal(child.status, 0, `synthetic fixture exit ${child.status}: ${child.stderr}`);
+    assert.equal(child.status, 0, `synthetic Codex fixture failed:
+status=${child.status}
+signal=${child.signal || "none"}
+error=${child.error?.message || "none"}
+stdout:
+${child.stdout ?? ""}
+stderr:
+${child.stderr ?? ""}`);
     const answer = child.stdout.trim().split("\n").map(JSON.parse)
       .find(frame => frame.method === "item/completed" && frame.params.item.type === "agentMessage");
     assert.match(answer.params.item.text, /Synthetic raster/);
@@ -151,7 +165,14 @@ test("synthetic Codex fixture acknowledges an interrupt during a held turn and a
       input: requests.map(request => JSON.stringify(request)).join("\n") + "\n",
       encoding: "utf8", timeout: 5000,
     });
-    assert.equal(child.status, 0, `synthetic fixture exit ${child.status}: ${child.stderr}`);
+    assert.equal(child.status, 0, `synthetic Codex fixture failed:
+status=${child.status}
+signal=${child.signal || "none"}
+error=${child.error?.message || "none"}
+stdout:
+${child.stdout ?? ""}
+stderr:
+${child.stderr ?? ""}`);
     const frames = child.stdout.trim().split("\n").filter(Boolean).map(line => JSON.parse(line));
     assert.ok(frames.some(frame => frame.method === "turn/completed" && frame.params.turn.status === "interrupted"));
     assert.ok(frames.some(frame => frame.method === "item/completed" && frame.params.item.type === "agentMessage" && frame.params.item.text === "Synthetic response 2"));
