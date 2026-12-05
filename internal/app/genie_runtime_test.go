@@ -401,6 +401,14 @@ func TestGenieTurnStartCursorIsUnstartedUntilDispatched(t *testing.T) {
 	if got := a.genieTurnStartCursor("pending-genie"); got != -1 {
 		t.Fatalf("undispatched Genie cursor = %d, want -1", got)
 	}
+	// An incomplete in-memory latch must fail closed too; there is no dispatch
+	// cursor to infer from a missing map entry.
+	a.genieWarmMu.Lock()
+	delete(a.genieBusyAfter, "pending-genie")
+	a.genieWarmMu.Unlock()
+	if got := a.genieTurnStartCursor("pending-genie"); got != -1 {
+		t.Fatalf("busy Genie with a missing cursor entry = %d, want -1", got)
+	}
 	a.genieSetTurnStart("pending-genie", "synthetic-node", 7)
 	if got := a.genieTurnStartCursor("pending-genie"); got != 7 {
 		t.Fatalf("dispatched Genie cursor = %d, want 7", got)

@@ -6818,6 +6818,40 @@ test("GW44 terminal API failure keeps the accepted question for one explicit ret
   h.feature.destroy();
 });
 
+test("a later terminal poll removes only its provisional error row and keeps the prior answer", async () => {
+  let asks = 0, secondPolls = 0;
+  const h = createFeature({ extraDeps: { api: async (path, opts = {}) => {
+    if (path === "/api/genies") return { genies: [{ id: "ada-id", name: "Ada", default: true, node_id: "node-ada" }] };
+    if (path.endsWith("/ask")) { asks++; return {}; }
+    if (path.includes("/answers?")) {
+      if (asks === 1) return { answers: [{ seq: 1, text: "First successful answer" }], busy: false, next: 2 };
+      if (asks === 2) {
+        secondPolls++;
+        const answer = { seq: 3, text: "Synthetic provider limit" };
+        return secondPolls === 1
+          ? { answers: [answer], busy: true, next: 4 }
+          : { answers: [answer], busy: false, next: 4, terminal_error: "rate_limit" };
+      }
+      return { answers: [], busy: false, next: 0 };
+    }
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle(); await inputSearch(h, "Ada: first question");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  assert.match(h.roots.searchfeed.innerHTML, /First successful answer/);
+  await inputSearch(h, "second question");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  assert.match(h.roots.searchfeed.innerHTML, /Synthetic provider limit/, "the mirrored row may arrive before its terminal marker");
+  assert.match(h.roots.searchfeed.innerHTML, /First successful answer/, "the first question's answer remains in history");
+  h.flush(1000); await settle(40);
+  assert.ok(secondPolls >= 2, "the later poll delivered the terminal marker");
+  assert.match(h.roots.searchfeed.innerHTML, /provider limit|Try again/i, "the current question remains an actionable failure");
+  assert.match(h.roots.searchfeed.innerHTML, /First successful answer/, "terminal cleanup preserves the prior question's answer");
+  assert.doesNotMatch(h.roots.searchfeed.innerHTML, /Synthetic provider limit/, "the current failed row is removed from answer actions");
+  assert.equal(asks, 2, "polling the terminal marker never sends another question");
+  h.feature.destroy();
+});
+
 test("an idle poll from the prior question cannot unlock or populate a newly accepted question", async () => {
   let releaseOldPoll;
   let asks = 0, answerReads = 0;
