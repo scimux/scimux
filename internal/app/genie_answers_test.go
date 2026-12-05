@@ -4,12 +4,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/scimux/scimux/internal/sessionlog"
 	"github.com/scimux/scimux/internal/sessionworker"
@@ -62,19 +64,126 @@ func TestGenieAnswersOldProjectionCannotReleaseReboundTurn(t *testing.T) {
 	if !a.genieBeginTurn(id) {
 		t.Fatal("begin old turn")
 	}
-	a.genieSetTurnStart(id, 5)
-	_, oldAfter := a.genieTurnState(id)
-	if oldAfter != 5 {
-		t.Fatalf("old projection cursor = %d, want 5", oldAfter)
+	a.genieSetTurnStart(id, "old-node", 5)
+	_, oldNodeID, oldAfter := a.genieTurnState(id)
+	if oldNodeID != "old-node" || oldAfter != 5 {
+		t.Fatalf("old projection lease = %q/%d, want old-node/5", oldNodeID, oldAfter)
 	}
-	a.genieEndTurn(id) // another reader completed the old turn
+	if !a.genieEndTurnIfCurrent(id, oldNodeID, oldAfter) { // another reader completed the old turn
+		t.Fatal("current projection did not release its own lease")
+	}
+	if busy, nodeID, after := a.genieTurnState(id); busy || nodeID != oldNodeID || after != oldAfter {
+		t.Fatalf("completed current lease = %v/%q/%d, want retained idle old-node/5", busy, nodeID, after)
+	}
+	if a.genieEndTurnIfCurrent(id, oldNodeID, oldAfter) {
+		t.Fatal("an already released lease was reported current")
+	}
 	if !a.genieBeginTurn(id) {
 		t.Fatal("begin new turn after old completion")
 	}
-	a.genieSetTurnStart(id, 5) // an owner rebind can reuse a numeric log cursor
-	a.genieEndTurn(id)         // stale completion from the old projection
+	a.genieSetTurnStart(id, "rebound-node", 5)            // an owner rebind can reuse a numeric log cursor
+	if a.genieEndTurnIfCurrent(id, oldNodeID, oldAfter) { // stale completion from the old projection
+		t.Fatal("stale completion matched the rebound owner's turn lease")
+	}
 	if !a.genieIsBusy(id) {
 		t.Fatal("stale completion released the newly accepted owner turn")
+	}
+	if !a.genieEndTurnIfCurrent(id, "rebound-node", 5) {
+		t.Fatal("rebound owner did not release its own lease")
+	}
+	if !a.genieBeginTurn(id) {
+		t.Fatal("begin next turn on the rebound owner")
+	}
+	a.genieSetTurnStart(id, "old-node", 6)
+	if a.genieEndTurnIfCurrent(id, oldNodeID, oldAfter) {
+		t.Fatal("stale cursor released the next question on the same owner")
+	}
+	if !a.genieIsBusy(id) {
+		t.Fatal("stale cursor cleared the current turn lock")
+	}
+	if !a.genieEndTurnIfCurrent(id, "old-node", 6) || a.genieIsBusy(id) {
+		t.Fatal("matching owner/cursor lease did not release its own turn")
+	}
+}
+
+type blockingGenieAnswersProc struct {
+	*genieCountingProc
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (p *blockingGenieAnswersProc) Live(string) string {
+	close(p.entered)
+	<-p.release
+	return "quiet"
+}
+
+func TestGenieAnswersDoesNotPairOldOwnerProjectionWithNewTurnLease(t *testing.T) {
+	a := newTestApp(t, &fakeTmux{})
+	base := &genieCountingProc{stubProc: &stubProc{}}
+	a.testProc = base
+	g, err := a.createGenie(genieInput{Name: "Ada", Harness: "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldNode, err := a.genieWarmStart(g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	appendTestLog(t, a.sessionLogPath(oldNode.ID),
+		sessionlog.Event{T: "user", Text: "old question"},
+		sessionlog.Event{T: "assistant", Text: "old answer"},
+	)
+	if !a.genieBeginTurn(g.ID) {
+		t.Fatal("begin old turn")
+	}
+	a.genieSetTurnStart(g.ID, oldNode.ID, 0)
+	proc := &blockingGenieAnswersProc{
+		genieCountingProc: base,
+		entered:           make(chan struct{}),
+		release:           make(chan struct{}),
+	}
+	a.testProc = proc
+	h := newTestHandler(t, a)
+	result := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		result <- routeRequest(h, http.MethodGet, "/api/genies/ada/answers?after=0", "", false)
+	}()
+	select {
+	case <-proc.entered:
+	case <-time.After(testEnterWait):
+		t.Fatal("answer projection did not reach the blocking live-state read")
+	}
+	if !a.genieEndTurnIfCurrent(g.ID, oldNode.ID, 0) {
+		t.Fatal("complete old turn")
+	}
+	newNode := &Node{ID: "genie-rebound-owner", Agent: "codex", Transport: "codex"}
+	a.mu.Lock()
+	a.byID[newNode.ID] = newNode
+	a.mu.Unlock()
+	if err := a.setGenieNodeID(g.ID, newNode.ID); err != nil {
+		t.Fatal(err)
+	}
+	if !a.genieBeginTurn(g.ID) {
+		t.Fatal("begin rebound turn")
+	}
+	a.genieSetTurnStart(g.ID, newNode.ID, 0) // cursor zero is reused by this owner
+	close(proc.release)
+	var rec *httptest.ResponseRecorder
+	select {
+	case rec = <-result:
+	case <-time.After(testEnterWait):
+		t.Fatal("answer route did not finish")
+	}
+	var body struct {
+		Answers []genieAnswer `json:"answers"`
+		Busy    bool          `json:"busy"`
+	}
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &body) != nil {
+		t.Fatalf("answers = %d %s", rec.Code, rec.Body)
+	}
+	if !body.Busy || len(body.Answers) != 0 || !a.genieIsBusy(g.ID) {
+		t.Fatalf("stale owner projection released or leaked into rebound turn: body=%s lock=%v", rec.Body, a.genieIsBusy(g.ID))
 	}
 }
 
@@ -106,7 +215,7 @@ func TestGenieAnswersReleaseOnlyCanonicalTerminalRateLimitError(t *testing.T) {
 	if !a.genieBeginTurn(g.ID) {
 		t.Fatal("begin terminal-error turn")
 	}
-	a.genieSetTurnStart(g.ID, 0)
+	a.genieSetTurnStart(g.ID, n.ID, 0)
 	rec := routeRequest(newTestHandler(t, a), http.MethodGet, "/api/genies/ada/answers?after=0", "", false)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("answers = %d %s", rec.Code, rec.Body)
@@ -154,7 +263,7 @@ func TestGenieAnswersTerminalFailureBelongsOnlyToItsAcceptedQuestion(t *testing.
 	if !a.genieBeginTurn(g.ID) {
 		t.Fatal("begin first question")
 	}
-	a.genieSetTurnStart(g.ID, 0)
+	a.genieSetTurnStart(g.ID, n.ID, 0)
 	first := routeRequest(h, http.MethodGet, "/api/genies/ada/answers?after=0", "", false)
 	var firstBody struct {
 		Busy          bool          `json:"busy"`
@@ -223,7 +332,7 @@ func TestGenieAnswersTerminalFailureBelongsOnlyToItsAcceptedQuestion(t *testing.
 	if !a.genieBeginTurn(g.ID) {
 		t.Fatal("begin explicit retry")
 	}
-	a.genieSetTurnStart(g.ID, len(sessionlog.ReadEvents(a.sessionLogPath(n.ID))))
+	a.genieSetTurnStart(g.ID, n.ID, len(sessionlog.ReadEvents(a.sessionLogPath(n.ID))))
 	second := routeRequest(h, http.MethodGet, "/api/genies/ada/answers?after=0", "", false)
 	var secondBody struct {
 		Busy          bool          `json:"busy"`
@@ -650,7 +759,7 @@ func TestGenieAnswersDoesNotReleaseANewTurnFromThePreviousAnswer(t *testing.T) {
 	if !a.genieBeginTurn(g.ID) {
 		t.Fatal("could not acquire the fresh turn lock")
 	}
-	a.genieSetTurnStart(g.ID, 2)
+	a.genieSetTurnStart(g.ID, n.ID, 2)
 	rec := routeRequest(h, http.MethodGet, "/api/genies/ada/answers?after=0", "", false)
 	var body struct {
 		Busy bool `json:"busy"`
@@ -673,7 +782,7 @@ func TestGenieAnswersDoesNotReleaseANewTurnFromThePreviousAnswer(t *testing.T) {
 	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &body) != nil || body.Busy {
 		t.Fatalf("new completed answer did not release its turn: %d %s", rec.Code, rec.Body)
 	}
-	a.genieSetTurnStart(g.ID, 9)
+	a.genieSetTurnStart(g.ID, n.ID, 9)
 	a.genieWarmMu.Lock()
 	_, cursorRetained := a.genieBusyAfter[g.ID]
 	a.genieWarmMu.Unlock()
