@@ -798,6 +798,16 @@ func TestGenieAnswersDoesNotReleaseANewTurnFromThePreviousAnswer(t *testing.T) {
 	if !a.genieBeginTurn(g.ID) {
 		t.Fatal("could not acquire the fresh turn lock")
 	}
+	// The native send may still be waiting for readiness and has not claimed a
+	// session cursor yet. The prior answer must not release this new lock.
+	preDispatch := routeRequest(h, http.MethodGet, "/api/genies/ada/answers?after=0", "", false)
+	var preDispatchBody struct {
+		Answers []genieAnswer `json:"answers"`
+		Busy    bool          `json:"busy"`
+	}
+	if preDispatch.Code != http.StatusOK || json.Unmarshal(preDispatch.Body.Bytes(), &preDispatchBody) != nil || !preDispatchBody.Busy || len(preDispatchBody.Answers) != 0 || !a.genieIsBusy(g.ID) {
+		t.Fatalf("prior answer escaped before the new dispatch cursor existed: body=%s lock=%v", preDispatch.Body, a.genieIsBusy(g.ID))
+	}
 	a.genieSetTurnStart(g.ID, n.ID, 2)
 	rec := routeRequest(h, http.MethodGet, "/api/genies/ada/answers?after=0", "", false)
 	var body struct {
