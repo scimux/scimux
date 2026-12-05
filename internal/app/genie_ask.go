@@ -186,11 +186,9 @@ func (a *app) genieTurnStartCursor(id string) int {
 	if !a.genieBusy[id] {
 		return -1
 	}
-	after, ok := a.genieBusyAfter[id]
-	if !ok {
-		return -1
-	}
-	return after
+	// genieBeginTurn initializes this cursor under the same mutex as the busy
+	// latch, so a busy turn always has an entry (initially -1).
+	return a.genieBusyAfter[id]
 }
 
 // genieEndTurn unlocks the Genie when its turn ends or never starts.
