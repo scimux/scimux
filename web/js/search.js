@@ -1403,7 +1403,7 @@ export function createSearchFeature(deps){
       contextUndoTimer = setTimeoutFn(() => { contextUndo = null; contextUndoTimer = null; }, 3000);
       if (typeof d.toast === "function") d.toast("Replaced · ", { label: "Undo", onClick: undoNoteContext });
     } catch (err) {
-      if (genieState !== mode || !mode) return;
+      if (genieState !== mode) return;
       if (err?.status === 409) {
         mode.status = "The note changed — copy instead";
         mode.statusSource = "action";

@@ -6732,6 +6732,41 @@ test("GW43 an Allow-triggered poll owns same-question status over an older pendi
   h.feature.destroy();
 });
 
+test("a poll queued behind a pending Genie read is canceled when the visit closes", async () => {
+  let releaseOld, asks = false, allowed = false, polls = 0;
+  const calls = [];
+  const h = createFeature({ extraDeps: { api: async path => {
+    calls.push(path);
+    if (path === "/api/genies") return { genies: [{ id: "ada-id", name: "Ada", default: true, node_id: "node-ada" }] };
+    if (path.endsWith("/ask")) { asks = true; return {}; }
+    if (path.endsWith("/key")) { allowed = true; return {}; }
+    if (path.endsWith("/stop") || path.endsWith("/reset")) return {};
+    if (path.includes("/answers?")) {
+      polls++;
+      if (!asks) return { answers: [], busy: false, next: 0,
+        pending_permission: { request_id: "p1", title: "Read", options: [{ key: "y", kind: "allow" }] } };
+      if (!releaseOld) return new Promise(resolve => { releaseOld = resolve; });
+      return allowed ? { answers: [], busy: true, next: 0 } : { answers: [], busy: true, next: 0 };
+    }
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle(); await inputSearch(h, "Ada: inspect");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  for (let i = 0; i < 30 && !releaseOld; i++) await Promise.resolve();
+  assert.equal(typeof releaseOld, "function", "the current answer read is pending");
+  h.roots.searchoverlay.dispatch("keydown", { key: "ArrowDown", preventDefault(){}, stopPropagation(){} });
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  h.feature.close(true);
+  for (let i = 0; i < 30 && !h.roots.searchoverlay.hidden; i++) await settle();
+  assert.equal(h.roots.searchoverlay.hidden, true, "the close completes while its earlier read is pending");
+  releaseOld({ answers: [], busy: true, next: 0,
+    pending_permission: { request_id: "p1", title: "Read", options: [{ key: "y", kind: "allow" }] } });
+  await settle(40);
+  assert.equal(polls, 3, `the queued request checks visit ownership before making another GET; calls=${JSON.stringify(calls)}`);
+  assert.equal(h.roots.searchoverlay.hidden, true);
+  h.feature.destroy();
+});
+
 test("GW44 terminal API failure keeps the accepted question for one explicit retry", async () => {
   let asks = 0, answerReads = 0;
   const askTexts = [];
@@ -6831,7 +6866,7 @@ test("GW42 a definition deleted during reset can close after reset reports missi
 });
 
 test("a Genie rename follows stable identity while an unreadable current list keeps recovery visible", async () => {
-  for (const outcome of ["renamed", "unreadable", "invalid"]) {
+  for (const outcome of ["renamed", "unreadable", "invalid", "name-fallback", "name-missing"]) {
     let renamed = false, lookupFails = false, lookups = 0;
     const calls = [];
     const h = createFeature({ extraDeps: { api: async path => {
@@ -6842,7 +6877,9 @@ test("a Genie rename follows stable identity while an unreadable current list ke
           if (outcome === "unreadable") throw new Error("synthetic config read failure");
           if (outcome === "invalid") return { genies: null };
         }
-        return { genies: [{ id: "ada-id", name: renamed ? "Bea" : "Ada", default: true }] };
+        const genie = { name: renamed ? "Bea" : "Ada", default: true };
+        if (outcome !== "name-fallback" && outcome !== "name-missing") genie.id = "ada-id";
+        return { genies: [genie] };
       }
       if (path.endsWith("/ask")) return {};
       return {};
@@ -6853,6 +6890,15 @@ test("a Genie rename follows stable identity while an unreadable current list ke
       h.roots.searchoverlay.dispatch("keydown", { key: "Escape", preventDefault(){}, stopPropagation(){} }); await settle();
       assert.ok(calls.includes("/api/genies/Bea/reset"), "reset follows the current name for the same stable id");
       assert.equal(h.roots.searchoverlay.hidden, true);
+    } else if (outcome === "name-fallback") {
+      h.roots.searchoverlay.dispatch("keydown", { key: "Escape", preventDefault(){}, stopPropagation(){} }); await settle();
+      assert.ok(calls.includes("/api/genies/Ada/reset"), "legacy name-only ownership still resolves the current Genie");
+      assert.equal(h.roots.searchoverlay.hidden, true);
+    } else if (outcome === "name-missing") {
+      renamed = true;
+      h.roots.searchoverlay.dispatch("keydown", { key: "Escape", preventDefault(){}, stopPropagation(){} }); await settle();
+      assert.equal(calls.some(path => path.endsWith("/reset")), false, "a name-only mismatch never resets another Genie");
+      assert.equal(h.roots.searchoverlay.hidden, true);
     } else {
       lookupFails = true;
       h.roots.searchoverlay.dispatch("keydown", { key: "Escape", preventDefault(){}, stopPropagation(){} }); await settle();
@@ -6862,6 +6908,28 @@ test("a Genie rename follows stable identity while an unreadable current list ke
     }
     h.feature.destroy();
   }
+});
+
+test("chip removal keeps the Genie visit when its current definition cannot be checked", async () => {
+  let lookups = 0;
+  const calls = [];
+  const h = createFeature({ extraDeps: { api: async path => {
+    calls.push(path);
+    if (path === "/api/genies") {
+      lookups++;
+      if (lookups > 1) throw new Error("synthetic current-list failure");
+      return { genies: [{ name: "Ada", default: true }] };
+    }
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle();
+  await inputSearch(h, "Ada: inspect");
+  const remove = { closest(sel){ return sel === "[data-genie-remove]" ? this : null; } };
+  h.roots.searchtokens.dispatch("click", { target: remove }); await settle();
+  assert.equal(h.roots.searchpanel.dataset.mode, "genie", "an unreadable ownership list preserves the retryable visit");
+  assert.match(h.roots.searchfeed.innerHTML, /Could not check Ada\. Try again\./);
+  assert.equal(calls.some(path => path.endsWith("/reset")), false, "unknown ownership does not guess a reset target");
+  h.feature.destroy();
 });
 
 test("a failed current Genie answer poll shows its retry status without another send", async () => {
