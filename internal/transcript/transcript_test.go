@@ -897,12 +897,20 @@ func TestLatestTerminalAPIErrorIsExactAndTerminalOnly(t *testing.T) {
 		t.Fatalf("directory read returned terminal error (%q, %q)", got, stamp)
 	}
 	large := append([]byte(`{"type":"progress","payload":"`), bytes.Repeat([]byte{'x'}, 70*1024)...)
-	large = append(large, []byte(`"}`+"\n"+terminal+"\n")...)
+	large = append(large, []byte(`"}`+"\n"+`{"type":"system"}`+"\n"+terminal+"\n")...)
 	if err := os.WriteFile(path, large, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if got, stamp, ok := LatestTerminalAPIError(path); !ok || got != "rate_limit" || stamp != "2026-12-05T00:40:00Z" {
 		t.Fatalf("large transcript tail = (%q, %q, %v), want the terminal row after a partial first record", got, stamp, ok)
+	}
+	oversizedLine := append([]byte(`{"type":"progress","payload":"`), bytes.Repeat([]byte{'x'}, 70*1024)...)
+	oversizedLine = append(oversizedLine, []byte(`"}`+"\n")...)
+	if err := os.WriteFile(path, oversizedLine, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, stamp, ok := LatestTerminalAPIError(path); ok {
+		t.Fatalf("tail ending at its first complete newline returned terminal error (%q, %q)", got, stamp)
 	}
 	if err := os.WriteFile(path, bytes.Repeat([]byte{'x'}, 70*1024), 0o600); err != nil {
 		t.Fatal(err)

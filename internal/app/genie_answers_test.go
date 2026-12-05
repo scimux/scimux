@@ -166,6 +166,7 @@ func TestGenieTerminalErrorOwnershipRequiresCurrentQuestionAndMirroredError(t *t
 	}{
 		{name: "current question", events: []sessionlog.Event{{T: "user"}, {T: "assistant", Time: stamp}}, after: 0, timestamp: stamp, wantEvent: 1, wantCurrent: true},
 		{name: "older error remains history", events: []sessionlog.Event{{T: "user"}, {T: "assistant", Time: stamp}}, after: 2, timestamp: stamp, wantEvent: 1},
+		{name: "matching timestamp before current question is not current", events: []sessionlog.Event{{T: "assistant", Time: stamp}, {T: "user"}}, after: 1, timestamp: stamp, wantEvent: 0},
 		{name: "no current user", events: []sessionlog.Event{{T: "assistant", Time: stamp}}, after: 0, timestamp: stamp, wantEvent: 0},
 		{name: "timestamp does not match", events: []sessionlog.Event{{T: "user"}, {T: "assistant", Time: "other"}}, after: 0, timestamp: stamp, wantEvent: -1},
 		{name: "empty timestamp", events: []sessionlog.Event{{T: "user"}, {T: "assistant", Time: stamp}}, after: 0, wantEvent: -1},
