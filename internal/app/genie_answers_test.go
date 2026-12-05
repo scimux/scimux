@@ -187,6 +187,45 @@ func TestGenieAnswersDoesNotPairOldOwnerProjectionWithNewTurnLease(t *testing.T)
 	}
 }
 
+func TestGenieAnswersSuppressesProjectionWhenBoundOwnerDiffersFromTurnOwner(t *testing.T) {
+	a := newTestApp(t, &fakeTmux{})
+	a.testProc = &genieCountingProc{stubProc: &stubProc{}}
+	g, err := a.createGenie(genieInput{Name: "Ada", Harness: "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldNode, err := a.genieWarmStart(g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newNode := &Node{ID: "genie-rebound-projection", Agent: "codex", Transport: "codex"}
+	a.mu.Lock()
+	a.byID[newNode.ID] = newNode
+	a.mu.Unlock()
+	appendTestLog(t, a.sessionLogPath(newNode.ID),
+		sessionlog.Event{T: "user", Text: "stale projected question"},
+		sessionlog.Event{T: "assistant", Text: "stale projected answer"},
+	)
+	if !a.genieBeginTurn(g.ID) {
+		t.Fatal("begin old-owner turn")
+	}
+	a.genieSetTurnStart(g.ID, oldNode.ID, 0)
+	if err := a.setGenieNodeID(g.ID, newNode.ID); err != nil {
+		t.Fatal(err)
+	}
+	rec := routeRequest(newTestHandler(t, a), http.MethodGet, "/api/genies/ada/answers?after=0", "", false)
+	var body struct {
+		Answers []genieAnswer `json:"answers"`
+		Busy    bool          `json:"busy"`
+	}
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &body) != nil {
+		t.Fatalf("answers = %d %s", rec.Code, rec.Body)
+	}
+	if !body.Busy || len(body.Answers) != 0 || !a.genieIsBusy(g.ID) {
+		t.Fatalf("a new owner's completed page escaped its old-owner lease: body=%s lock=%v", rec.Body, a.genieIsBusy(g.ID))
+	}
+}
+
 func TestGenieAnswersReleaseOnlyCanonicalTerminalRateLimitError(t *testing.T) {
 	f := &fakeTmux{list: []string{"cl1"}, alive: map[string]bool{"cl1": true}}
 	a := newTestApp(t, f)
@@ -783,11 +822,8 @@ func TestGenieAnswersDoesNotReleaseANewTurnFromThePreviousAnswer(t *testing.T) {
 		t.Fatalf("new completed answer did not release its turn: %d %s", rec.Code, rec.Body)
 	}
 	a.genieSetTurnStart(g.ID, n.ID, 9)
-	a.genieWarmMu.Lock()
-	_, cursorRetained := a.genieBusyAfter[g.ID]
-	a.genieWarmMu.Unlock()
-	if cursorRetained {
-		t.Fatal("late cursor update recreated state after the turn ended")
+	if busy, nodeID, cursor := a.genieTurnState(g.ID); busy || nodeID != n.ID || cursor != 2 {
+		t.Fatalf("late cursor update changed the retained completed lease: %v/%q/%d", busy, nodeID, cursor)
 	}
 }
 
