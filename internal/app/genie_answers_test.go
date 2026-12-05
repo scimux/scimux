@@ -56,6 +56,28 @@ func TestGenieTurnStartRespectsOnlyTheClearSourceSeam(t *testing.T) {
 	}
 }
 
+func TestGenieAnswersOldProjectionCannotReleaseReboundTurn(t *testing.T) {
+	a := newTestApp(t, &fakeTmux{})
+	const id = "genie-lease"
+	if !a.genieBeginTurn(id) {
+		t.Fatal("begin old turn")
+	}
+	a.genieSetTurnStart(id, 5)
+	_, oldAfter := a.genieTurnState(id)
+	if oldAfter != 5 {
+		t.Fatalf("old projection cursor = %d, want 5", oldAfter)
+	}
+	a.genieEndTurn(id) // another reader completed the old turn
+	if !a.genieBeginTurn(id) {
+		t.Fatal("begin new turn after old completion")
+	}
+	a.genieSetTurnStart(id, 5) // an owner rebind can reuse a numeric log cursor
+	a.genieEndTurn(id)         // stale completion from the old projection
+	if !a.genieIsBusy(id) {
+		t.Fatal("stale completion released the newly accepted owner turn")
+	}
+}
+
 func TestGenieAnswersReleaseOnlyCanonicalTerminalRateLimitError(t *testing.T) {
 	f := &fakeTmux{list: []string{"cl1"}, alive: map[string]bool{"cl1": true}}
 	a := newTestApp(t, f)
