@@ -6737,9 +6737,11 @@ test("GW44 terminal API failure keeps the accepted question for one explicit ret
   const h = createFeature({ extraDeps: { api: async path => {
     if (path === "/api/genies") return { genies: [{ id: "ada-id", name: "Ada", default: true, node_id: "node-ada" }] };
     if (path.endsWith("/ask")) { asks++; return {}; }
-    if (path.includes("/answers?")) return asks
-      ? { answers: [], busy: false, next: 1, terminal_error: "rate_limit" }
-      : { answers: [], busy: false, next: 0 };
+    if (path.includes("/answers?")) return asks === 1
+      ? { answers: [{ seq: 1, text: "Synthetic provider limit" }], busy: false, next: 2, terminal_error: "rate_limit" }
+      : asks === 2
+        ? { answers: [{ seq: 3, text: "Genuine retry final" }], busy: false, next: 4 }
+        : { answers: [], busy: false, next: 0 };
     return {};
   } } });
   h.feature.bind(); h.feature.open(); await settle(); await inputSearch(h, "Ada: inspect quota");
@@ -6747,10 +6749,13 @@ test("GW44 terminal API failure keeps the accepted question for one explicit ret
   assert.equal(asks, 1, "terminal provider error never retries automatically");
   assert.equal(h.roots.searchinput.value, "inspect quota", "the exact accepted question remains available");
   assert.match(h.roots.searchfeed.innerHTML, /provider limit|quota|Try again/i, "the failure is short and actionable");
+  assert.doesNotMatch(h.roots.searchfeed.innerHTML, /Synthetic provider limit/, "the mirrored API-error event is never rendered as an answer row");
   h.flush(1000); await settle();
-  assert.equal(asks, 1, "idle polling does not resend a terminally failed question");
+  assert.equal(asks, 1, "repeated idle polling does not resend a terminally failed question");
+  assert.doesNotMatch(h.roots.searchfeed.innerHTML, /Synthetic provider limit/, "repeated error polls never restore the failed row as an answer");
   h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
   assert.equal(asks, 2, "only a second explicit Enter retries");
+  assert.match(h.roots.searchfeed.innerHTML, /Genuine retry final/, "a genuine final answer from an explicit retry remains available");
   h.feature.destroy();
 });
 

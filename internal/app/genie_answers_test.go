@@ -55,9 +55,10 @@ func TestGenieAnswersReleaseOnlyCanonicalTerminalRateLimitError(t *testing.T) {
 	a.mu.Lock()
 	a.tailers[n.ID] = &transcript.Tailer{Path: transcriptPath}
 	a.mu.Unlock()
-	if err := (&sessionlog.Writer{Path: a.sessionLogPath(n.ID)}).Append(sessionlog.Event{T: "user", Text: "Synthetic marked question"}); err != nil {
-		t.Fatal(err)
-	}
+	appendTestLog(t, a.sessionLogPath(n.ID),
+		sessionlog.Event{T: "user", Time: "2026-12-04T20:00:00Z", Text: "Synthetic marked question"},
+		sessionlog.Event{T: "assistant", Time: "2026-12-04T20:00:01Z", Text: "Synthetic provider limit"},
+	)
 	if !a.genieBeginTurn(g.ID) {
 		t.Fatal("begin terminal-error turn")
 	}
@@ -76,6 +77,68 @@ func TestGenieAnswersReleaseOnlyCanonicalTerminalRateLimitError(t *testing.T) {
 	}
 	if got.Busy || got.TerminalError != "rate_limit" || len(got.Answers) != 0 {
 		t.Fatalf("terminal result = %+v, want released lock, explicit rate_limit, and no fabricated answer", got)
+	}
+}
+
+func TestGenieAnswersTerminalFailureBelongsOnlyToItsAcceptedQuestion(t *testing.T) {
+	f := &fakeTmux{list: []string{"cl1"}, alive: map[string]bool{"cl1": true}}
+	a := newTestApp(t, f)
+	n, bundle := seedPermClaude(t, a, "cl1", hookSIDOwn)
+	g, err := a.createGenie(genieInput{Name: "Ada", Harness: "claude"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.setGenieNodeID(g.ID, n.ID); err != nil {
+		t.Fatal(err)
+	}
+	transcriptPath := filepath.Join(bundle, "synthetic-terminal-error-retry.jsonl")
+	const stamp = "2026-12-05T00:40:00Z"
+	transcriptText := "{\"type\":\"user\",\"timestamp\":\"2026-12-05T00:39:59Z\",\"message\":{\"role\":\"user\",\"content\":\"first question\"}}\n" +
+		"{\"type\":\"assistant\",\"timestamp\":\"" + stamp + "\",\"isApiErrorMessage\":true,\"error\":\"rate_limit\",\"message\":{\"role\":\"assistant\",\"stop_reason\":\"stop_sequence\",\"content\":\"Synthetic provider limit\"}}\n"
+	if err := os.WriteFile(transcriptPath, []byte(transcriptText), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	n.Transcript = transcriptPath
+	a.mu.Lock()
+	a.tailers[n.ID] = &transcript.Tailer{Path: transcriptPath}
+	a.mu.Unlock()
+	appendTestLog(t, a.sessionLogPath(n.ID),
+		sessionlog.Event{T: "user", Time: "2026-12-05T00:39:59Z", Text: "first question"},
+		sessionlog.Event{T: "assistant", Time: stamp, Text: "Synthetic provider limit"},
+	)
+	h := newTestHandler(t, a)
+	if !a.genieBeginTurn(g.ID) {
+		t.Fatal("begin first question")
+	}
+	a.genieSetTurnStart(g.ID, 0)
+	first := routeRequest(h, http.MethodGet, "/api/genies/ada/answers?after=0", "", false)
+	var firstBody struct {
+		Busy          bool          `json:"busy"`
+		Answers       []genieAnswer `json:"answers"`
+		TerminalError string        `json:"terminal_error"`
+	}
+	if err := json.Unmarshal(first.Body.Bytes(), &firstBody); err != nil {
+		t.Fatal(err)
+	}
+	if firstBody.Busy || firstBody.TerminalError != "rate_limit" || len(firstBody.Answers) != 0 {
+		t.Errorf("first failed question = %+v, want explicit failure, released lock, and no answer row", firstBody)
+	}
+
+	if !a.genieBeginTurn(g.ID) {
+		t.Fatal("begin explicit retry")
+	}
+	a.genieSetTurnStart(g.ID, len(sessionlog.ReadEvents(a.sessionLogPath(n.ID))))
+	second := routeRequest(h, http.MethodGet, "/api/genies/ada/answers?after=0", "", false)
+	var secondBody struct {
+		Busy          bool          `json:"busy"`
+		Answers       []genieAnswer `json:"answers"`
+		TerminalError string        `json:"terminal_error"`
+	}
+	if err := json.Unmarshal(second.Body.Bytes(), &secondBody); err != nil {
+		t.Fatal(err)
+	}
+	if !secondBody.Busy || secondBody.TerminalError != "" || len(secondBody.Answers) != 0 {
+		t.Fatalf("unconsumed retry question = %+v, want owned busy turn with no stale error or answer", secondBody)
 	}
 }
 
