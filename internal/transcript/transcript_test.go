@@ -885,6 +885,12 @@ func TestLatestTerminalAPIErrorIsExactAndTerminalOnly(t *testing.T) {
 	if got, stamp, ok := LatestTerminalAPIError(path); !ok || got != "rate_limit" || stamp != "2026-12-05T00:40:00Z" {
 		t.Fatalf("LatestTerminalAPIError = (%q, %q, %v), want rate_limit with canonical timestamp", got, stamp, ok)
 	}
+	if err := os.WriteFile(path, []byte(terminal+"\n"+`{"type":"system","subtype":"cost_update"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, stamp, ok := LatestTerminalAPIError(path); !ok || got != "rate_limit" || stamp != "2026-12-05T00:40:00Z" {
+		t.Fatalf("trailing non-turn metadata erased terminal error: (%q, %q, %v)", got, stamp, ok)
+	}
 	missing := filepath.Join(dir, "missing.jsonl")
 	if got, stamp, ok := LatestTerminalAPIError(missing); ok {
 		t.Fatalf("missing transcript returned terminal error (%q, %q)", got, stamp)
