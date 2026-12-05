@@ -187,6 +187,69 @@ func TestGenieAnswersDoesNotPairOldOwnerProjectionWithNewTurnLease(t *testing.T)
 	}
 }
 
+func TestGenieAnswersStaleSameOwnerCursorCannotReleaseLaterQuestion(t *testing.T) {
+	a := newTestApp(t, &fakeTmux{})
+	base := &genieCountingProc{stubProc: &stubProc{}}
+	a.testProc = base
+	g, err := a.createGenie(genieInput{Name: "Ada", Harness: "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := a.genieWarmStart(g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	appendTestLog(t, a.sessionLogPath(n.ID), sessionlog.Event{T: "user", Text: "first question"}, sessionlog.Event{T: "assistant", Text: "first answer"})
+	if !a.genieBeginTurn(g.ID) {
+		t.Fatal("begin first question")
+	}
+	a.genieSetTurnStart(g.ID, n.ID, 0)
+	proc := &blockingGenieAnswersProc{genieCountingProc: base, entered: make(chan struct{}), release: make(chan struct{})}
+	a.testProc = proc
+	h := newTestHandler(t, a)
+	staleResult := make(chan *httptest.ResponseRecorder, 1)
+	go func() { staleResult <- routeRequest(h, http.MethodGet, "/api/genies/ada/answers?after=0", "", false) }()
+	select {
+	case <-proc.entered:
+	case <-time.After(testEnterWait):
+		t.Fatal("stale answer read did not block at the live-state seam")
+	}
+
+	// A second real answers route completes question one while the first read
+	// is held. Then a new question on the same node receives a later cursor.
+	a.testProc = base
+	completed := routeRequest(h, http.MethodGet, "/api/genies/ada/answers?after=0", "", false)
+	var completedBody struct {
+		Answers []genieAnswer `json:"answers"`
+		Busy    bool          `json:"busy"`
+	}
+	if completed.Code != http.StatusOK || json.Unmarshal(completed.Body.Bytes(), &completedBody) != nil || completedBody.Busy || len(completedBody.Answers) != 1 || completedBody.Answers[0].Text != "first answer" {
+		t.Fatalf("second reader did not complete the first question: %d %s", completed.Code, completed.Body)
+	}
+	if !a.genieBeginTurn(g.ID) {
+		t.Fatal("begin later question on the same owner")
+	}
+	a.genieSetTurnStart(g.ID, n.ID, 2)
+	appendTestLog(t, a.sessionLogPath(n.ID), sessionlog.Event{T: "user", Text: "second question"})
+	close(proc.release)
+	var stale *httptest.ResponseRecorder
+	select {
+	case stale = <-staleResult:
+	case <-time.After(testEnterWait):
+		t.Fatal("stale answer read did not finish")
+	}
+	var staleBody struct {
+		Answers []genieAnswer `json:"answers"`
+		Busy    bool          `json:"busy"`
+	}
+	if stale.Code != http.StatusOK || json.Unmarshal(stale.Body.Bytes(), &staleBody) != nil {
+		t.Fatalf("stale answers = %d %s", stale.Code, stale.Body)
+	}
+	if !staleBody.Busy || len(staleBody.Answers) != 0 || !a.genieIsBusy(g.ID) {
+		t.Fatalf("old same-owner cursor released or populated the later question: body=%s lock=%v", stale.Body, a.genieIsBusy(g.ID))
+	}
+}
+
 func TestGenieAnswersConcurrentReadersKeepTheCompletedLeaseCurrent(t *testing.T) {
 	a := newTestApp(t, &fakeTmux{})
 	base := &genieCountingProc{stubProc: &stubProc{}}

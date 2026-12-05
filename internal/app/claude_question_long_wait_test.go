@@ -336,6 +336,11 @@ func TestLongWaitForeignSettlementLeavesHelperRunning(t *testing.T) {
 			dir := interactionBundle(t)
 			w := startLongWait(t, dir, "req-letter", hookSIDOwn, interactionHelperDeadline)
 			w.waitPublished()
+			// active.json and the standing record become readable before
+			// publishInteractionRequest returns. Its first injected sleep occurs
+			// only after writeStandingQuestion has invalidated prior records, so
+			// wait through that existing poll seam before adding a foreign one.
+			w.waitMorePolls(1)
 			tc.settle(w, time.Now())
 			w.waitMorePolls(20)
 			w.stillRunning()
