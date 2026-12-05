@@ -954,6 +954,13 @@ func TestLatestTerminalAPIErrorIsExactAndTerminalOnly(t *testing.T) {
 	if got, stamp, ok := LatestTerminalAPIError(path); ok {
 		t.Fatalf("an incomplete final record was accepted as terminal error (%q, %q)", got, stamp)
 	}
+	metadataOnly := []byte("{\"type\":\"system\",\"subtype\":\"cost_update\"}\nnot-json\n{\"type\":\"progress\"}\n")
+	if err := os.WriteFile(path, metadataOnly, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, stamp, ok := LatestTerminalAPIError(path); ok {
+		t.Fatalf("metadata/malformed-only tail returned terminal error (%q, %q)", got, stamp)
+	}
 }
 
 type terminalAPIErrorReadFile struct {
