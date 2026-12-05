@@ -24,6 +24,9 @@ go test ./internal/app        -run=XXX -fuzz=FuzzWebChildConfiguration -fuzztime
 The combined Node command runs both browser unit tests and the test-infrastructure
 unit lane. The latter tests the runner tools in `web/test/testdata/team-e2e` and
 does not require a browser or add a shipped dependency. Both lanes are required.
+Python 3 is a prerequisite of this combined Node suite: the synthetic Claude and
+Codex fixture unit tests launch it explicitly. CI installs `python3` before the
+suite runs; local runs need `python3` available on `PATH` too.
 
 The non-shipped Linux supervisor command reports cleanup status separately from
 `runner_exit`. `status clean` and command exit 0 mean the supervisor proved its

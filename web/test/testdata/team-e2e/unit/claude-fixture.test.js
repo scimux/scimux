@@ -55,7 +55,14 @@ finally:
       timeout: 15000,
       env: { ...process.env, HOME: home, SCIMUX_SYNTHETIC_COUNTER: counter },
     });
-    assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`);
+    assert.equal(run.status, 0, `synthetic Claude fixture failed:
+status=${run.status}
+signal=${run.signal || "none"}
+error=${run.error?.message || "none"}
+stdout:
+${run.stdout ?? ""}
+stderr:
+${run.stderr ?? ""}`);
     assert.match(run.stdout, /Synthetic response 1/);
     assert.match(run.stdout, /Synthetic response 2/);
     const attempts = (await readFile(`${counter}.attempts`, "utf8")).trim().split("\n").map(JSON.parse);
@@ -119,7 +126,14 @@ finally:
       cwd, encoding: "utf8", timeout: 15000,
       env: { ...process.env, HOME: home, SCIMUX_SYNTHETIC_COUNTER: counter, GENIE_TERMINAL_MARKER: "SYNTHETIC-LIMIT" },
     });
-    assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`);
+    assert.equal(run.status, 0, `synthetic Claude fixture failed:
+status=${run.status}
+signal=${run.signal || "none"}
+error=${run.error?.message || "none"}
+stdout:
+${run.stdout ?? ""}
+stderr:
+${run.stderr ?? ""}`);
     const attempts = (await readFile(`${counter}.attempts`, "utf8")).trim().split("\n").map(JSON.parse);
     assert.deepEqual(attempts.map(({ text }) => text), ["inspect SYNTHETIC-LIMIT"]);
     const [name] = (await readdir(projects)).filter(entry => entry.endsWith(".jsonl"));

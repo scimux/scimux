@@ -98,6 +98,45 @@ func TestPRWorkflowKeepsUntrustedCodeOnHostedRunner(t *testing.T) {
 	}
 }
 
+func TestCombinedNodeSuiteWorkflowsInstallPython3(t *testing.T) {
+	for _, lane := range []struct{ file, job string }{
+		{"pr.yml", "test:"},
+		{"build.yml", "build-and-test:"},
+		{"offline.yml", "offline-tests:"},
+		{"release-worker.yml", "build-and-test:"},
+	} {
+		t.Run(lane.file, func(t *testing.T) {
+			src := stripYAMLComments(mustReadFile(t, filepath.Join(repoRootFromTest(t), ".github/workflows", lane.file)))
+			blocks := workflowRunBlocks(workflowJobBlock(t, src, lane.job))
+			installBlock, nodeBlock := -1, -1
+			for i, block := range blocks {
+				if strings.Contains(block, "node --test web/test/*.test.js web/test/testdata/team-e2e/unit/*.test.js") {
+					nodeBlock = i
+				}
+				for _, line := range strings.Split(block, "\n") {
+					fields := strings.Fields(line)
+					apkInstall := len(fields) >= 2 && fields[0] == "apk" && fields[1] == "add"
+					aptInstall := strings.Contains(line, "apt-get install")
+					if !apkInstall && !aptInstall {
+						continue
+					}
+					for _, field := range fields {
+						if field == "python3" {
+							installBlock = i
+						}
+					}
+				}
+			}
+			if nodeBlock < 0 {
+				t.Fatal("combined Node unit suite is missing")
+			}
+			if installBlock < 0 || installBlock >= nodeBlock {
+				t.Fatalf("python3 must be installed before the combined Node suite (install run block %d, Node run block %d)", installBlock, nodeBlock)
+			}
+		})
+	}
+}
+
 func TestSelfHostedPushWorkflowsRunOnlyOnMain(t *testing.T) {
 	for _, name := range []string{"build.yml", "offline.yml"} {
 		t.Run(name, func(t *testing.T) {
