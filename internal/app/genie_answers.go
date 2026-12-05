@@ -187,7 +187,7 @@ func (a *app) handleGenieAnswers(w http.ResponseWriter, r *http.Request) {
 	terminalTimestamp := ""
 	terminalEvent := -1
 	terminalForTurn := false
-	busy, turnStart := a.genieTurnState(g.ID)
+	busy, turnNodeID, turnStart := a.genieTurnState(g.ID)
 	if n != nil && n.Agent == "claude" {
 		// Ask Claude's existing owner projection. Worker-managed sessions
 		// publish ReplyReady from the same chat projection; legacy sessions
@@ -215,8 +215,49 @@ func (a *app) handleGenieAnswers(w http.ResponseWriter, r *http.Request) {
 		next = after
 	}
 	if busy && (genieTurnDoneAfter(events, providerComplete, turnStart, agent) || (providerComplete && terminalForTurn)) {
-		a.genieEndTurn(g.ID)
-		busy = false
+		if a.genieEndTurnIfCurrent(g.ID, turnNodeID, turnStart) {
+			busy = false
+		} else {
+			// Another reader may have finished this turn and the user may have
+			// accepted the next one while this projection was in flight. Honor
+			// the newer lease and do not report the old question's failure.
+			currentBusy, currentNodeID, currentAfter := a.genieTurnState(g.ID)
+			busy = currentBusy
+			if currentNodeID != turnNodeID || currentAfter != turnStart {
+				terminalForTurn = false
+				providerComplete = false
+				next = after
+			}
+		}
+	}
+	// An ask may be accepted while this read was projecting the prior page.
+	// Recheck the existing lease and, for terminal status, the same ordinary
+	// log once more before serializing so a late GET cannot publish stale state.
+	currentBusy, currentNodeID, currentAfter := a.genieTurnState(g.ID)
+	leaseChanged := currentNodeID != turnNodeID || currentAfter != turnStart
+	if leaseChanged {
+		if currentBusy {
+			busy = true
+			providerComplete = false
+			next = after
+		}
+		if currentBusy || currentNodeID != "" || currentAfter >= 0 {
+			terminalForTurn = false
+			rows = nil
+		}
+	}
+	if terminalForTurn {
+		logNodeID := turnNodeID
+		if logNodeID == "" {
+			logNodeID = g.NodeID
+		}
+		latestEvents := sessionlog.ReadEvents(a.sessionLogPath(logNodeID))
+		latestQuestion := genieTurnStart(latestEvents)
+		latestError := genieTerminalErrorEvent(latestEvents, terminalTimestamp)
+		terminalForTurn = genieTerminalErrorBelongsToTurn(latestEvents, latestQuestion, latestError)
+		if !terminalForTurn {
+			rows = nil
+		}
 	}
 	resp := map[string]any{"answers": rows, "steps": steps, "busy": busy, "next": next, "trust_needed": a.genieTrustNeeded(n)}
 	if terminalForTurn {
@@ -303,12 +344,12 @@ func (a *app) genieIsBusy(id string) bool {
 
 // genieTurnState snapshots the existing lock and dispatch cursor together so
 // an answer read cannot pair a new question's lock with the prior cursor.
-func (a *app) genieTurnState(id string) (bool, int) {
+func (a *app) genieTurnState(id string) (bool, string, int) {
 	a.genieWarmMu.Lock()
 	defer a.genieWarmMu.Unlock()
 	after, ok := a.genieBusyAfter[id]
 	if !ok {
 		after = -1
 	}
-	return a.genieBusy[id], after
+	return a.genieBusy[id], a.genieBusyNode[id], after
 }
