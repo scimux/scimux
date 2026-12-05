@@ -197,9 +197,13 @@ func (a *app) handleState(w http.ResponseWriter, r *http.Request) {
 			workerStates[id] = a.workers.State(id)
 		}
 	}
+	genieNodes := a.genieNodeIDs()
 	a.mu.Lock()
 	views := make([]nodeView, 0, len(a.nodes))
 	for _, n := range a.nodes {
+		if genieNodes[n.ID] {
+			continue
+		}
 		var lastMS int64
 		if t, ok := a.lastChg[n.ID]; ok {
 			lastMS = t.UnixMilli()

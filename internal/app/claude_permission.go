@@ -123,6 +123,8 @@ func (a claudePermAnswer) allows(req claudePermRequest) bool {
 // only turn boundary, which is the same guarantee the structured transports
 // have.
 type claudePermContext struct {
+	// ReadOnly restricts the answer to read and search tools (GN-6).
+	ReadOnly     bool
 	Armed        bool
 	LeaseID      string
 	SessionID    string
@@ -176,6 +178,9 @@ func eligibleClaudePermission(ctx claudePermContext, req claudePermRequest) bool
 		return false
 	}
 	if ev.ToolName == "" || claudeQuestionTools[ev.ToolName] {
+		return false
+	}
+	if leaseRefusesKind(ctx.ReadOnly, claudePermToolKind(ev.ToolName)) {
 		return false
 	}
 	if ctx.TurnPromptID != "" && ev.PromptID != ctx.TurnPromptID {
@@ -859,6 +864,7 @@ func (a *app) resolveOneClaudePermission(n *Node, bundle, path, name string, req
 		ctx.Armed = st.Phase == autoPhaseArmed
 		ctx.LeaseID = st.LeaseID
 		ctx.TurnPromptID = st.TurnPromptID
+		ctx.ReadOnly = st.ReadOnly
 	}
 	leaseID := ctx.LeaseID
 	agent := n.Agent

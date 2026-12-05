@@ -14,7 +14,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/scimux/scimux/internal/storagebudget"
@@ -168,26 +167,7 @@ func (a *app) writeSettingsLocked(s settings) error {
 	if err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(filepath.Dir(a.settingsPath), ".settings-*.tmp")
-	if err != nil {
-		return err
-	}
-	tmp := f.Name()
-	// Leave nothing behind on any failure after this point: the rename is what
-	// publishes the value, so an abandoned temporary is debris, not a setting.
-	defer func() { _ = os.Remove(tmp) }()
-	if err := f.Chmod(0o600); err != nil {
-		f.Close()
-		return err
-	}
-	if _, err := f.Write(b); err != nil {
-		f.Close()
-		return err
-	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp, a.settingsPath)
+	return writeOwnerFileAtomic(a.settingsPath, ".settings-*.tmp", b)
 }
 
 type errSettings string
@@ -217,6 +197,12 @@ func (a *app) handleSettingsPut(w http.ResponseWriter, r *http.Request) {
 	var patch map[string]json.RawMessage
 	if json.Unmarshal(b, &patch) != nil {
 		http.Error(w, "settings must be valid JSON", 400)
+		return
+	}
+	// Genie records have their own endpoints (DECISIONS GN-11); a settings write
+	// that names the key is refused before anything is saved.
+	if _, ok := patch["genies"]; ok {
+		http.Error(w, "genies are saved through /api/genies", 400)
 		return
 	}
 	s := a.settings()

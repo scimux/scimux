@@ -190,6 +190,105 @@ func ParseLine(line []byte) (Turn, bool) {
 	return Turn{}, false
 }
 
+// TerminalAPIErrorLine recognizes the one bounded terminal Claude API error
+// currently needed by Genie. It intentionally does not infer completion from
+// quiet output, tool boundaries, permission waits, or stop_sequence alone.
+func TerminalAPIErrorLine(line []byte) (string, string, bool) {
+	var row struct {
+		Type              string          `json:"type"`
+		Timestamp         string          `json:"timestamp"`
+		IsAPIErrorMessage bool            `json:"isApiErrorMessage"`
+		Error             string          `json:"error"`
+		Message           json.RawMessage `json:"message"`
+	}
+	if json.Unmarshal(line, &row) != nil || row.Type != "assistant" || row.Timestamp == "" {
+		return "", "", false
+	}
+	var msg struct {
+		Role              string `json:"role"`
+		StopReason        string `json:"stop_reason"`
+		IsAPIErrorMessage bool   `json:"isApiErrorMessage"`
+		Error             string `json:"error"`
+	}
+	if json.Unmarshal(row.Message, &msg) != nil || msg.Role != "assistant" || msg.StopReason != "stop_sequence" || !(row.IsAPIErrorMessage || msg.IsAPIErrorMessage) {
+		return "", "", false
+	}
+	code := row.Error
+	if code == "" {
+		code = msg.Error
+	}
+	if code != "rate_limit" {
+		return "", "", false
+	}
+	return code, row.Timestamp, true
+}
+
+// LatestTerminalAPIError reads a bounded transcript tail. It skips non-turn
+// metadata after a terminal error but stops at a later user or assistant turn.
+// Transcript files may be large, so answer polling never scans a full history.
+func LatestTerminalAPIError(path string) (string, string, bool) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", "", false
+	}
+	defer f.Close()
+	return latestTerminalAPIErrorFrom(f)
+}
+
+type terminalAPIErrorFile interface {
+	Stat() (os.FileInfo, error)
+	ReadAt([]byte, int64) (int, error)
+}
+
+// latestTerminalAPIErrorFrom keeps the existing bounded file read behind its
+// narrow I/O boundary so stat and short-read outcomes stay directly testable.
+func latestTerminalAPIErrorFrom(f terminalAPIErrorFile) (string, string, bool) {
+	info, err := f.Stat()
+	if err != nil || info.Size() == 0 {
+		return "", "", false
+	}
+	const tailLimit = 64 * 1024
+	start := info.Size() - tailLimit
+	if start < 0 {
+		start = 0
+	}
+	buf := make([]byte, info.Size()-start)
+	if _, err := f.ReadAt(buf, start); err != nil && err != io.EOF {
+		return "", "", false
+	}
+	if start > 0 {
+		if cut := bytes.IndexByte(buf, '\n'); cut >= 0 {
+			buf = buf[cut+1:]
+		} else {
+			return "", "", false
+		}
+	}
+	if len(buf) == 0 {
+		return "", "", false
+	}
+	if buf[len(buf)-1] != '\n' {
+		if end := bytes.LastIndexByte(buf, '\n'); end >= 0 {
+			buf = buf[:end+1]
+		} else {
+			return "", "", false
+		}
+	}
+	lines := bytes.Split(buf[:len(buf)-1], []byte{'\n'})
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := lines[i]
+		if code, timestamp, ok := TerminalAPIErrorLine(line); ok {
+			return code, timestamp, true
+		}
+		var envelope struct {
+			Type string `json:"type"`
+		}
+		if json.Unmarshal(line, &envelope) == nil && (envelope.Type == "user" || envelope.Type == "assistant") {
+			return "", "", false
+		}
+	}
+	return "", "", false
+}
+
 const claudePastedContentPrefix = `<pasted_content id="`
 
 // unwrapClaudePastedContent removes Claude Code's transcript-only wrapper for

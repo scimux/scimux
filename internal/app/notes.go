@@ -1,13 +1,18 @@
 package app
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/scimux/scimux/internal/notestore"
 	"github.com/scimux/scimux/internal/referencemedia"
+	"github.com/scimux/scimux/internal/sessionlog"
 )
 
 // Notes HTTP API (phase 1b of the notes/notes feature). Thin handlers over
@@ -149,10 +154,12 @@ func (a *app) handleNoteCreate(w http.ResponseWriter, r *http.Request) {
 // disturbs the title or another section — that is the partial-update contract
 // that makes concurrent rename + autosave safe.
 type notePatch struct {
-	Title      *string      `json:"title"`       // rename the note
-	Order      *int         `json:"order"`       // reposition the note among notes
-	AddSection *string      `json:"add_section"` // append a section with this title ("" → "Section N")
-	Section    *sectionEdit `json:"section"`
+	Title          *string      `json:"title"`       // rename the note
+	Order          *int         `json:"order"`       // reposition the note among notes
+	AddSection     *string      `json:"add_section"` // append a section with this title ("" → "Section N")
+	Section        *sectionEdit `json:"section"`
+	ExpectedHash   string       `json:"expected_hash,omitempty"`    // conditional body replacement (Genie context)
+	SnapshotNodeID string       `json:"snapshot_node_id,omitempty"` // bound Genie worker for durable prior-body audit
 }
 
 // sectionEdit targets one existing section by id: delete removes it, otherwise
@@ -181,6 +188,10 @@ func (a *app) handleNotePatch(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad request: "+err.Error(), 400)
 		return
 	}
+	if body.SnapshotNodeID != "" && body.ExpectedHash == "" {
+		http.Error(w, "snapshot_node_id requires expected_hash", http.StatusBadRequest)
+		return
+	}
 	// Section id is a route/body identity: reject malformed before mutation or git.
 	if body.Section != nil && body.Section.ID != "" && !notestore.ValidID(body.Section.ID) {
 		http.Error(w, "invalid section id", 400)
@@ -192,6 +203,34 @@ func (a *app) handleNotePatch(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		a.noteError(w, err)
 		return
+	}
+	if body.ExpectedHash != "" {
+		if body.Section == nil || body.Section.Body == nil {
+			http.Error(w, "expected_hash requires a section body", http.StatusBadRequest)
+			return
+		}
+		current := ""
+		found := false
+		for i := range sh.Sections {
+			if sh.Sections[i].ID == body.Section.ID {
+				current, found = sh.Sections[i].Body, true
+				break
+			}
+		}
+		if !found {
+			http.Error(w, "note section not found", http.StatusNotFound)
+			return
+		}
+		if noteBodyHash(current) != body.ExpectedHash {
+			http.Error(w, "note changed", http.StatusConflict)
+			return
+		}
+		if body.SnapshotNodeID != "" {
+			if err := a.appendGenieNoteSnapshot(body.SnapshotNodeID, id, body.Section.ID, current); err != nil {
+				http.Error(w, "could not audit note replacement", http.StatusServiceUnavailable)
+				return
+			}
+		}
 	}
 	if body.Title != nil {
 		sh.Title = *body.Title
@@ -224,6 +263,52 @@ func (a *app) handleNotePatch(w http.ResponseWriter, r *http.Request) {
 		a.notes.TryCommit(id, notePatchCommitMessage(body))
 	}
 	writeJSON(w, sh)
+}
+
+// appendGenieNoteSnapshot durably records the complete prior section body in
+// the existing worker-owned session log before the note mutation. The event is
+// application-owned and is not a user/assistant turn or agent tool invocation.
+func (a *app) appendGenieNoteSnapshot(nodeID, noteID, sectionID, beforeBody string) error {
+	if nodeID == "" || a.workers == nil {
+		return errors.New("Genie worker unavailable")
+	}
+	a.genieMu.Lock()
+	defer a.genieMu.Unlock()
+	genies, err := a.readGenies()
+	if err != nil {
+		return err
+	}
+	bound := false
+	for _, g := range genies {
+		if g.NodeID == nodeID {
+			bound = true
+			break
+		}
+	}
+	if !bound {
+		return errors.New("Genie identity changed")
+	}
+	a.mu.Lock()
+	node := a.byID[nodeID]
+	a.mu.Unlock()
+	if node == nil {
+		return errors.New("Genie node unavailable")
+	}
+	event := sessionlog.Event{
+		T: "tool", Time: time.Now().UTC().Format(time.RFC3339Nano),
+		Tool: &sessionlog.ToolEvent{
+			ID: mustToken(), Title: "Genie note replacement snapshot",
+			Kind: "application_snapshot", Status: "completed",
+			RawInput: map[string]string{"note_id": noteID, "section_id": sectionID, "before_body": beforeBody},
+		},
+		Prov: json.RawMessage(`{"source":"application","kind":"genie_note_snapshot"}`),
+	}
+	return a.workers.AppendSessionEvent(nodeID, event)
+}
+
+func noteBodyHash(body string) string {
+	sum := sha256.Sum256([]byte(body))
+	return hex.EncodeToString(sum[:])
 }
 
 // notePatchWantsCommit reports whether this mutation is a versioning boundary.

@@ -3862,6 +3862,12 @@ export function createChatFeature(deps){
     /* accessors required by shell send / navigation */
     getChatSig: () => chatSig,
     getLastTurns: () => lastTurns,
+    contextForGenie: () => {
+      const turn = bubbleTurns[tappedTurn];
+      if (!turn) return null;
+      const node = typeof d.nodeById === "function" ? d.nodeById(g("sel", "")) : null;
+      return { kind: "message", text: turn.text || "", chat: node?.title || node?.agent || "Chat" };
+    },
     isEditingDesc: () => editingChatDesc,
   };
 }

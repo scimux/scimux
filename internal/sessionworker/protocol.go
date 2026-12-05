@@ -129,6 +129,9 @@ type LaunchRequest struct {
 	CreatedAt      string `json:"created_at,omitempty"`
 	HookID         string `json:"hook_id,omitempty"`
 	HookGeneration int    `json:"hook_generation,omitempty"`
+	// Warm marks a Genie warm launch: no first prompt is pasted, latched or
+	// delivered, and the session waits for a later Send (DECISIONS GN-1).
+	Warm bool `json:"warm,omitempty"`
 }
 
 // canonicalLaunch avoids carrying the prompt twice when Description has its

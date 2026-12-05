@@ -387,6 +387,123 @@ func TestEveryStructuredHarnessRunsBehindRealSessionWorker(t *testing.T) {
 	}
 }
 
+func TestGenieRestartWarmsFreshSyntheticCodexSession(t *testing.T) {
+	if testing.Short() {
+		t.Skip("requires private tmux socket")
+	}
+	root := t.TempDir()
+	home, data, bin := filepath.Join(root, "home"), filepath.Join(root, "data"), filepath.Join(root, "bin")
+	for _, dir := range []string{home, data, bin} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	launcher := "#!/bin/sh\nexec \"" + strings.ReplaceAll(exe, "\"", "\\\"") + "\" -test.run=^TestSyntheticCodexAgentHelperProcess$\n"
+	if err := os.WriteFile(filepath.Join(bin, "codex"), []byte(launcher), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("SCIMUX_SYNTHETIC_CODEX", "1")
+	socket := fmt.Sprintf("scimux-genie-restart-%d", time.Now().UnixNano())
+	tmux := tmuxsession.NewServer(socket)
+	if _, err := tmux.NewSession("genie-restart-fixture", root, "sleep 60"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = tmux.KillServer()
+		if err := os.Remove(tmux.SocketPath()); err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("remove private tmux socket: %v", err)
+		}
+	})
+
+	newRuntime := func() (*app, *workerManager, http.Handler) {
+		a, err := newApp(Config{Home: home, DataDir: data, Socket: socket}, appDeps{Server: tmux})
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.usage = nil
+		workers := newWorkerManager(exe, data, "genie-restart-test")
+		workers.home, workers.socket = home, socket
+		workers.startOptions = sessionWorkerStartOptions{
+			args: []string{"-test.run=^TestProductionSessionWorkerHelperProcess$"},
+			env:  []string{"SCIMUX_PRODUCTION_SESSION_WORKER_TEST=1"},
+		}
+		a.workers = workers
+		return a, workers, newTestHandler(t, a)
+	}
+	waitAnswer := func(h http.Handler, name, answer string) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			rec := routeRequest(h, http.MethodGet, "/api/genies/"+name+"/answers?after=0", "", false)
+			if rec.Code == http.StatusOK && strings.Contains(rec.Body.String(), answer) {
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		t.Fatalf("Genie %s did not return %q", name, answer)
+	}
+
+	firstApp, firstWorkers, firstHandler := newRuntime()
+	firstWorkersDone := false
+	t.Cleanup(func() {
+		if !firstWorkersDone {
+			firstWorkers.Shutdown()
+		}
+	})
+	_, err = firstApp.createGenie(genieInput{Name: "Ada", Harness: "codex", Model: "cheap", Effort: "low"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec := routeRequest(firstHandler, http.MethodPost, "/api/genies/ada/warm", "", true); rec.Code != http.StatusNoContent {
+		t.Fatalf("initial warm = %d %s", rec.Code, rec.Body)
+	}
+	initial, _ := firstApp.genieNamed("ada")
+	if rec := routeRequest(firstHandler, http.MethodPost, "/api/genies/ada/ask", `{"text":"first question"}`, true); rec.Code != http.StatusOK {
+		t.Fatalf("initial ask = %d %s", rec.Code, rec.Body)
+	}
+	waitAnswer(firstHandler, "ada", "pong")
+	firstWorkers.Shutdown()
+	firstWorkersDone = true
+
+	secondApp, secondWorkers, secondHandler := newRuntime()
+	t.Cleanup(secondWorkers.Shutdown)
+	loaded, ok := secondApp.genieNamed("ada")
+	if !ok || loaded.NodeID != initial.NodeID {
+		t.Fatalf("restart Genie binding = %+v, want the persisted old node %q", loaded, initial.NodeID)
+	}
+	if rec := routeRequest(secondHandler, http.MethodPost, "/api/genies/ada/warm", "", true); rec.Code != http.StatusNoContent {
+		t.Fatalf("warm after app restart = %d %s, want 204", rec.Code, rec.Body)
+	}
+	rewarmed, _ := secondApp.genieNamed("ada")
+	if rewarmed.NodeID == initial.NodeID {
+		t.Fatalf("warm after restart kept dead node %q", initial.NodeID)
+	}
+	secondApp.mu.Lock()
+	newNode := secondApp.byID[rewarmed.NodeID]
+	secondApp.mu.Unlock()
+	if newNode == nil || newNode.Prompt != "" {
+		t.Fatalf("recovered warm node = %+v, want an empty first prompt", newNode)
+	}
+	for _, event := range sessionlog.ReadEvents(secondApp.sessionLogPath(rewarmed.NodeID)) {
+		if event.T == "user" {
+			t.Fatalf("fresh warm wrote a user prompt before Enter: %+v", event)
+		}
+	}
+	if rec := routeRequest(secondHandler, http.MethodPost, "/api/genies/ada/ask", `{"text":"second question"}`, true); rec.Code != http.StatusOK {
+		t.Fatalf("ask after restart = %d %s, want 200", rec.Code, rec.Body)
+	}
+	waitAnswer(secondHandler, "ada", "pong")
+	final, _ := secondApp.genieNamed("ada")
+	if final.NodeID != rewarmed.NodeID || !containsString(final.Nodes, initial.NodeID) || !containsString(final.Nodes, rewarmed.NodeID) {
+		t.Fatalf("Genie node history after restart = %+v, want both old and fresh nodes", final)
+	}
+}
+
 type structuredHarnessAcceptance struct {
 	agent, binary, transport, helper string
 }

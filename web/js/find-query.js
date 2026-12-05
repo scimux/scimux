@@ -47,6 +47,7 @@ const RECOGNISED = new Set(["type", "kind", "in", "from", "until"]);
 /* U-15/U-16a: the People scope keys and the scope each names; groups: wins over people:
    (group: is its alias), and a value is free text. */
 const PEOPLE_SCOPE = { people: "people", groups: "group", group: "group" };
+const PLANNED_FIND_KEYS = new Set(["ask", "web", "re", "word", "or", "new"]);
 const TYPE_VALUES = {
   file: { kind: "file" }, files: { kind: "file" },
   chat: { kind: "chat" }, chats: { kind: "chat" },
@@ -61,6 +62,16 @@ const TYPE_VALUES = {
 };
 const KIND_ORDER = ["chat", "message", "note", "bookmark", "file", "comment"];
 const FORMAT_ORDER = ["pdf", "image", "md", "csv"];
+
+/* Genie settings uses the same browser-side recognition tables as parsing.
+   Keep this set check in one place; the shared keys fixture pins Go parity. */
+export function reservedFindWord(word){
+  const key = String(word || "").toLowerCase();
+  return Object.prototype.hasOwnProperty.call(KEY_SHORTCUTS, key)
+    || RECOGNISED.has(key)
+    || Object.prototype.hasOwnProperty.call(PEOPLE_SCOPE, key)
+    || PLANNED_FIND_KEYS.has(key);
+}
 
 const RE_ISO = /^(\d{4})-(\d{2})-(\d{2})$/;
 const RE_CLOCK = /^(\d{2}):(\d{2})$/;

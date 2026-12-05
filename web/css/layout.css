@@ -143,6 +143,39 @@
 #searchghost .findghosttail { pointer-events: auto; cursor: pointer; }
 #searchpanel[data-zone="field"] #searchfield { outline-color: var(--work); }
 #searchcat { flex: none; display: inline-flex; color: var(--work); }
+.geniechip { flex: none; border: 1px solid color-mix(in srgb, var(--work) 45%, var(--hairline));
+  border-radius: 999px; padding: 4px 9px; color: var(--work); background: color-mix(in srgb, var(--work) 8%, transparent);
+  font: inherit; font-size: 13px; }
+.geniecontextchip { flex: 0 1 46%; min-width: 0; max-width: 46%; display: inline-flex; align-items: center; gap: 2px;
+  overflow: hidden; border: 1px solid var(--hairline); border-radius: 999px;
+  padding: 4px 9px; color: var(--dim); background: var(--surface); font: inherit; font-size: 13px; }
+.geniecontextlabel { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.geniecontextcut { flex: none; white-space: nowrap; font-size: 10px; color: var(--work); }
+.geniecontextremove { flex: none; }
+#searchpanel[data-mode="genie"] #searchinput[readonly] { opacity: .58; -webkit-text-fill-color: var(--dim); }
+.genieprogress { height: 3px; margin: 3px 16px 9px; border-radius: 3px; position: relative; overflow: hidden;
+  background: rgba(var(--work-rgb), .16); }
+.genieprogress::after { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 34%;
+  border-radius: inherit; background: var(--work); box-shadow: 0 0 8px rgba(var(--work-rgb), .5);
+  will-change: transform; animation: workscan 1.25s ease-in-out infinite alternate; }
+.genieanswers { display: grid; gap: 2px; padding: 4px 0 8px; }
+.genieanswergroup { min-width: 0; }
+.geniequestion { padding: 7px 16px 2px; color: var(--dim); font-size: 12px; text-align: right; overflow-wrap: anywhere; }
+.genieanswer, .genieactionrow { display: flex; width: 100%; align-items: center; gap: 8px; text-align: left;
+  padding: 9px 16px; border: 0; background: transparent; color: var(--ink); font: inherit; line-height: 1.45;
+  overflow-wrap: anywhere; }
+.genieanswer { cursor: pointer; white-space: pre-wrap; }
+.genieanswer:hover, .genieactionrow:hover { background: color-mix(in srgb, var(--ink) 4%, transparent); }
+.genieanswer.selected, .genieactionrow.selected { outline: 2px solid var(--work); outline-offset: -2px;
+  background: color-mix(in srgb, var(--work) 8%, transparent); }
+.genieactionrow > span { flex: 1; min-width: 0; }
+.genieactionrow button { flex: none; border: 1px solid var(--hairline); border-radius: 8px; padding: 5px 9px;
+  color: var(--work); background: var(--surface); }
+.genieactionrow button:disabled { opacity: .5; }
+.geniesteps { padding: 6px 16px; color: var(--dim); font-size: 12px; }
+.geniesteps summary { cursor: pointer; }
+.geniesteps ol { margin: 6px 0 0; padding-left: 22px; }
+.geniestatus { padding: 7px 16px; color: var(--dim); font-size: 12px; }
 #searchcat svg { width: 15px; height: 15px; }
 #searchtokens { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
 #searchfield #searchinput { flex: 1 1 140px; }

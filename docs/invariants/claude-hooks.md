@@ -122,6 +122,15 @@ the missing file therefore releases the paste gate (`claudeStartPending`,
 fenced by session id) and nothing else; do not re-tighten it. The send gate stays held so no later prompt overtakes the
 first.
 
+The one exception is a Genie warm launch (GN-1, `LaunchRequest.Warm`): it
+carries no first prompt, so it pastes nothing, latches no submit gate and runs
+no initial delivery. The first Genie question is the first paste, and it waits
+for SessionStart (the send is refused until the session is strict). A Genie
+session never sends a prompt on its own; only a question the user sent with
+Enter reaches it. Its workspace trust is answered only through the existing
+dialog key (`y` on the live `workspace-trust:<sid>` epoch, GN-2): scimux never
+writes Claude's trust file.
+
 ## Delivery confirmation has two clocks
 
 , because SessionStart attests the
@@ -206,9 +215,16 @@ the turn is still open.
   N+1. The poller republishes the arm marker only below half of
   `claudeLeaseTTL` (30 min), so Stop still sees it on a long turn without an
   fsync every tick.
+- A read-only lease (a Genie without Auto-approve, GN-6) answers only the
+  `read` and `search` kinds: Claude's Read, Glob and Grep, and a structured
+  request whose ToolKind is `read` or `search`. Anything else (a write, a
+  command, an unknown kind) stays with the human. A Genie with Auto-approve on
+  holds the full lease, primed once per question.
 - An auto-approve failure (deadline, policy, competing hook, upstream
-  ask/deny) is an inline error only: while the lease is armed scimux
-  publishes no map/card attention and does not open the terminal. An unread
+  ask/deny) is an inline error only: while the lease covers a visible dialog
+  scimux publishes no map/card attention and does not open the terminal. A
+  dialog the read-only lease does not cover is attention like any unarmed
+  dialog, with no lease error recorded. An unread
   Error on the lease is dropped at the boundary, as for every agent — the
   session-log audit still has it. Disabling auto-approve reevaluates a
   still-current dialog epoch and only then publishes attention.

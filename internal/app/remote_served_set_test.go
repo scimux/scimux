@@ -125,7 +125,7 @@ func TestServedAssetInventoryIsDerivedAndNonEmpty(t *testing.T) {
 	}
 	for kind, want := range map[string]int{
 		"index": 1,
-		"js":    52, // origin/main 49 (+ its module) + find-nav.js and find-query.js (G6) + question-view.js (question card)
+		"js":    55, // merged served graph includes both main's question view and Genie's modules.
 		"css":   10,
 		"asset": 20,
 	} {

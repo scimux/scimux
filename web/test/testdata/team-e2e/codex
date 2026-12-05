@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 # Synthetic offline JSON-RPC fixture. Never delegates to an installed CLI.
-import json, os, sys, time
+import base64, json, os, sys, time
 if os.path.basename(sys.argv[0]) != 'codex': sys.exit(127)
 if sys.argv[1:] == ['--version']:
     print('synthetic-codex 1.0'); sys.exit(0)
@@ -10,16 +10,64 @@ if sys.argv[1:3] != ['app-server', '--stdio']:
     sys.exit(2)
 thread=0
 turn=0
+thread_cwds={}
 def emit(v): print(json.dumps(v),flush=True)
 def note(method,params): emit({'method':method,'params':params})
+def append_counter(suffix, value):
+    with open(os.environ['SCIMUX_SYNTHETIC_COUNTER']+suffix,'a') as out: out.write(json.dumps(value)+'\n')
+def completed(thread_id, turn_id, item):
+    note('item/completed',{'threadId':thread_id,'turnId':turn_id,'item':item})
+def approval_decision(thread_id, turn_id, number):
+    request_id='synthetic-approval-'+str(number)
+    emit({'id':request_id,'method':'item/fileChange/requestApproval','params':{
+        'threadId':thread_id,'turnId':turn_id,'itemId':'synthetic-write-'+str(number),
+        'startedAtMs':number,'reason':'Write the synthetic fixture file.','grantRoot':'synthetic-scratch'}})
+    while True:
+        line=sys.stdin.readline()
+        if not line: return ''
+        try: incoming=json.loads(line)
+        except Exception: continue
+        if incoming.get('id') == request_id:
+            return incoming.get('result',{}).get('decision','')
+        if incoming.get('method') == 'turn/interrupt':
+            append_counter('.controls',{'method':'turn/interrupt'})
+            if 'id' in incoming: emit({'id':incoming['id'],'result':{}})
+            return 'interrupt'
+def wait_for_held_interrupt(thread_id, turn_id):
+    # This dedicated deterministic mode blocks on protocol input, not a sleep
+    # loop, so the real owner can send and observe turn/interrupt promptly.
+    while True:
+        line=sys.stdin.readline()
+        if not line: return False
+        try: incoming=json.loads(line)
+        except Exception: continue
+        if incoming.get('method') != 'turn/interrupt': continue
+        append_counter('.controls',{'method':'turn/interrupt'})
+        if 'id' in incoming: emit({'id':incoming['id'],'result':{}})
+        note('turn/completed',{'threadId':thread_id,'turn':{'id':turn_id,'status':'interrupted'}})
+        return True
+def synthetic_svg(directory):
+    os.makedirs(directory,exist_ok=True)
+    with open(os.path.join(directory,'synthetic-answer.svg'),'w') as image:
+        image.write('<svg xmlns="http://www.w3.org/2000/svg" width="96" height="48" viewBox="0 0 96 48"><rect width="96" height="48" fill="#dcefeb"/><path d="M8 38 30 22l16 9 22-20 20 15" fill="none" stroke="#087e78" stroke-width="4"/></svg>')
+def synthetic_answer_assets(directory):
+    # A tiny independently synthetic 2×2 PNG plus real UTF-8 text bytes for
+    # the existing asset ingest and attachment-rendering paths.
+    os.makedirs(directory,exist_ok=True)
+    with open(os.path.join(directory,'synthetic-answer.png'),'wb') as image:
+        image.write(base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEUlEQVR4nGP4z8DwH4QZYAwAR8oH+WdZbrcAAAAASUVORK5CYII='))
+    with open(os.path.join(directory,'synthetic-answer.txt'),'w',encoding='utf-8',newline='') as text:
+        text.write('Synthetic text asset for rendering.\n')
 for line in sys.stdin:
     req=json.loads(line); method=req.get('method'); params=req.get('params',{})
     if method == 'initialize': result={'userAgent':'synthetic'}
     elif method == 'thread/start':
-        thread+=1; result={'thread':{'id':'synthetic-thread-'+str(thread),'path':''},'approvalPolicy':'on-request'}
+        thread+=1; thread_id='synthetic-thread-'+str(thread)
+        thread_cwds[thread_id]=params.get('cwd') or os.getcwd()
+        result={'thread':{'id':thread_id,'path':''},'approvalPolicy':'on-request'}
     elif method == 'turn/start':
         turn+=1; tid='synthetic-turn-'+str(turn); text='\n'.join(x.get('text','') for x in params.get('input',[]))
-        with open(os.environ['SCIMUX_SYNTHETIC_COUNTER']+'.attempts','a') as out: out.write(json.dumps({'method':method,'text':text})+'\n')
+        append_counter('.attempts',{'method':method,'text':text})
         if '[reject-dispatch]' in text:
             if '[delay-dispatch]' in text: time.sleep(3)
             emit({'id':req['id'],'error':{'code':-32603,'message':'Synthetic dispatch refusal'}})
@@ -29,15 +77,50 @@ for line in sys.stdin:
             deadline=time.monotonic()+45
             while not os.path.exists(release) and time.monotonic()<deadline: time.sleep(.05)
         if '[delay-dispatch]' in text: time.sleep(3)
-        with open(os.environ['SCIMUX_SYNTHETIC_COUNTER'],'a') as out: out.write(json.dumps({'method':method,'text':text})+'\n')
+        append_counter('',{'method':method,'text':text})
         emit({'id':req['id'],'result':{'turn':{'id':tid}}})
         note('turn/started',{'threadId':params['threadId'],'turn':{'id':tid}})
         if '[hold-active]' in text:
             release=os.environ['SCIMUX_SYNTHETIC_COUNTER']+'.release-active'
             deadline=time.monotonic()+45
             while not os.path.exists(release) and time.monotonic()<deadline: time.sleep(.05)
-        note('item/completed',{'threadId':params['threadId'],'turnId':tid,'item':{'type':'agentMessage','id':'msg-'+str(turn),'text':'Synthetic response '+str(turn)}})
+        if '[hold-interrupt]' in text:
+            wait_for_held_interrupt(params['threadId'],tid)
+            continue
+        asset_dir=thread_cwds.get(params.get('threadId'),os.getcwd())
+        if '[tool-step]' in text:
+            completed(params['threadId'],tid,{'type':'reasoning','id':'reason-'+str(turn),'text':'Synthetic private reasoning'})
+            completed(params['threadId'],tid,{'type':'commandExecution','id':'read-'+str(turn),'command':'synthetic read','status':'completed'})
+        if '[progress-tool-finals]' in text:
+            completed(params['threadId'],tid,{'type':'agentMessage','id':'progress-'+str(turn),'text':'Synthetic progress commentary.'})
+            completed(params['threadId'],tid,{'type':'commandExecution','id':'progress-read-'+str(turn),'command':'synthetic read','status':'completed'})
+            completed(params['threadId'],tid,{'type':'agentMessage','id':'final-'+str(turn)+'-a','text':'Synthetic completed answer A.'})
+            completed(params['threadId'],tid,{'type':'agentMessage','id':'final-'+str(turn)+'-b','text':'Synthetic completed answer B.'})
+        elif '[asset-answer]' in text:
+            synthetic_answer_assets(asset_dir)
+            completed(params['threadId'],tid,{'type':'agentMessage','id':'asset-'+str(turn),'text':'Synthetic assets: ![Synthetic raster](synthetic-answer.png) · [Synthetic notes](synthetic-answer.txt)'})
+        elif '[write-permission]' in text:
+            decision=approval_decision(params['threadId'],tid,turn)
+            if decision == 'interrupt':
+                note('turn/completed',{'threadId':params['threadId'],'turn':{'id':tid,'status':'interrupted'}})
+                continue
+            if decision == 'accept':
+                completed(params['threadId'],tid,{'type':'fileChange','id':'synthetic-write-'+str(turn),'status':'completed'})
+                answer='Synthetic write allowed.'
+            else:
+                answer='Synthetic write denied.'
+            completed(params['threadId'],tid,{'type':'agentMessage','id':'msg-'+str(turn),'text':answer})
+        elif '[image-answer]' in text:
+            synthetic_svg(asset_dir)
+            completed(params['threadId'],tid,{'type':'agentMessage','id':'msg-'+str(turn),'text':'Synthetic image answer: ![Synthetic chart](synthetic-answer.svg)'})
+        elif '[multiple-finals]' in text:
+            completed(params['threadId'],tid,{'type':'agentMessage','id':'msg-'+str(turn)+'-a','text':'Synthetic response '+str(turn)+' · option A'})
+            completed(params['threadId'],tid,{'type':'agentMessage','id':'msg-'+str(turn)+'-b','text':'Synthetic response '+str(turn)+' · option B'})
+        else:
+            answer=os.environ.get('SCIMUX_SYNTHETIC_ANSWER','Synthetic response '+str(turn))
+            completed(params['threadId'],tid,{'type':'agentMessage','id':'msg-'+str(turn),'text':answer})
         note('turn/completed',{'threadId':params['threadId'],'turn':{'id':tid,'status':'completed'}})
+        if os.environ.get('SCIMUX_SYNTHETIC_ONESHOT') == '1': break
         continue
     elif method == 'turn/interrupt':
         with open(os.environ['SCIMUX_SYNTHETIC_COUNTER']+'.controls','a') as out: out.write(json.dumps({'method':method})+'\n')

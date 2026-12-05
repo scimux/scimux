@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-import sys,os,json,subprocess,datetime,tty
+import sys,os,json,subprocess,datetime,tty,uuid
 if '--version' in sys.argv:
  print('2.1.278 (Claude Code)');sys.exit(0)
 args=sys.argv
@@ -39,11 +39,23 @@ def terminal_prompts():
 for line in terminal_prompts():
  text=line
  if not text.strip(): continue
+ if text.strip()=='/clear':
+  sid=str(uuid.uuid4())
+  path=os.path.join(root,sid+'.jsonl')
+  with open(path,'w') as f:f.write(json.dumps({'type':'summary','summary':'Synthetic fixture'})+'\n')
+  hook('SessionStart',{'hook_event_name':'SessionStart','source':'clear','cwd':os.getcwd(),'session_id':sid,'transcript_path':path})
+  sys.stdout.write('\x1b[2J\x1b[H');sys.stdout.write('Synthetic Claude ready\r\n');sys.stdout.flush()
+  continue
  with open(os.environ['SCIMUX_SYNTHETIC_COUNTER']+'.attempts','a') as count:count.write(json.dumps({'text':text})+'\n')
  sequence+=1
  with open(path,'a') as f:
   f.write(json.dumps({'type':'user','timestamp':stamp(),'message':{'role':'user','content':text}})+'\n');f.flush()
   with open(os.environ['SCIMUX_SYNTHETIC_COUNTER'],'a') as count:count.write(json.dumps({'text':text})+'\n')
-  f.write(json.dumps({'type':'assistant','timestamp':stamp(),'message':{'role':'assistant','content':'Synthetic response '+str(sequence)}})+'\n');f.flush()
- print('Synthetic response '+str(sequence),end='\r\n',flush=True)
+  marker=os.environ.get('GENIE_TERMINAL_MARKER','')
+  if marker and marker in text:
+   f.write(json.dumps({'type':'assistant','timestamp':stamp(),'isApiErrorMessage':True,'error':'rate_limit','message':{'role':'assistant','stop_reason':'stop_sequence','content':'Synthetic provider limit'}})+'\n');f.flush()
+   print('Synthetic provider limit',end='\r\n',flush=True)
+  else:
+   f.write(json.dumps({'type':'assistant','timestamp':stamp(),'message':{'role':'assistant','stop_reason':'end_turn','content':'Synthetic response '+str(sequence)}})+'\n');f.flush()
+   print('Synthetic response '+str(sequence),end='\r\n',flush=True)
  hook('Stop',{'hook_event_name':'Stop','session_id':sid,'stop_hook_active':False})

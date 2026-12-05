@@ -568,6 +568,24 @@ func TestReadTurnWindowRetainsAgentAndProv(t *testing.T) {
 	}
 }
 
+func TestReadTurnWindowRetainsRecordAddressForEveryTurn(t *testing.T) {
+	p := writeLines(t,
+		metaU1, // rec 0, seg 0
+		userLine("2026-07-01T10:01:00Z", "question"),           // rec 1
+		asstLine("2026-07-01T10:02:00Z", "answer"),             // rec 2
+		assetLine("2026-07-01T10:03:00Z", "a_1", "answer.png"), // rec 3
+		seamLine("2026-07-01T11:00:00Z"),                       // rec 4, seg→1
+		userLine("2026-07-01T11:01:00Z", "next question"),      // rec 5, seg 1
+	)
+	w, anchor, _, _, ok := ReadTurnWindow(p, 0, 1, 1, 2)
+	if !ok || anchor != 0 || len(w) != 3 {
+		t.Fatalf("window=%+v anchor=%d ok=%v", w, anchor, ok)
+	}
+	if w[0].Segment != 0 || w[0].Record != 1 || w[1].Segment != 0 || w[1].Record != 2 || w[2].Segment != 1 || w[2].Record != 5 {
+		t.Fatalf("turn addresses = (%d,%d), (%d,%d), (%d,%d); want (0,1), (0,2), (1,5)", w[0].Segment, w[0].Record, w[1].Segment, w[1].Record, w[2].Segment, w[2].Record)
+	}
+}
+
 func TestSearchOwnershipUnchangedWithProvenance(t *testing.T) {
 	// Asset hits still own the nearest preceding turn; seams still bound
 	// ownership. Provenance on the assistant must not change ordinals.

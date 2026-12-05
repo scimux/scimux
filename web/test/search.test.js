@@ -49,6 +49,23 @@ test("search.js exports factory and pure helpers; no later-feature imports", () 
   assert.doesNotMatch(searchSrc, /test\/debug accessors|getSearchSeq|_openHit/);
 });
 
+test("GW-16 Genie replacement hashes reuse the existing People SHA helper", () => {
+  assert.match(searchSrc, /import \{ sha256Hex \} from "\.\/people-preparation\.js"/);
+  assert.match(searchSrc, /sha256Hex\(new TextEncoder\(\)\.encode\(text\), subtle\)/);
+  assert.doesNotMatch(searchSrc, /padStart\(2, "0"\)/);
+});
+
+test("GW-14 context chip bounds its label and keeps an accessible removal control", () => {
+  const layout = readFileSync(join(__dirname, "../css/layout.css"), "utf8");
+  assert.match(searchSrc, /class="geniecontextlabel"/);
+  assert.match(searchSrc, /class="geniecontextcut"/);
+  assert.match(layout, /\.geniecontextcut \{ flex: none;[^}]*white-space: nowrap/s);
+  assert.match(searchSrc, /aria-label="Remove context \$\{esc\(contextState\.label\)\}"/);
+  assert.match(layout, /\.geniecontextchip \{[^}]*max-width: 46%/s);
+  assert.match(layout, /\.geniecontextlabel \{[^}]*flex: 1 1 0;[^}]*text-overflow: ellipsis/s);
+  assert.match(layout, /\.geniecontextremove \{ flex: none; \}/);
+});
+
 test("constants: min/max/debounce/recents caps and labels", () => {
   assert.equal(SEARCH_MIN, 2);
   assert.equal(SEARCH_MAX, 128);
@@ -516,7 +533,7 @@ function makeHit(dataset, text = "excerpt"){
   return hit;
 }
 
-async function settle(n = 8){
+async function settle(n = 20){
   for (let i = 0; i < n; i++) await Promise.resolve();
 }
 
@@ -1182,6 +1199,7 @@ function findFlow(overrides = {}){
       copyText: "copyText" in overrides ? overrides.copyText : (t => copies.push(t)),
       startNewActivity: overrides.startNewActivity || (t => newActivity.push(t)),
       checkTarget: overrides.checkTarget,
+      captureContext: overrides.captureContext,
       chats: () => [{ title: "poller timeout", uid: "aaaaaaaaaaaaaaaa", node: "poller-timeout" },
         { title: "harbor sync", uid: "bbbbbbbbbbbbbbbb", node: "" }],
     },
@@ -2414,6 +2432,44 @@ test("route: a note hit opens its matching section", async () => {
   assert.equal(h.jumps[0].kind, "note");
   assert.equal(h.jumps[0].noteId, "n-1");
   assert.equal(h.jumps[0].sectionId, "s-2");
+});
+
+test("G4 return from a note result gives fresh section context priority over its saved Find visit", async () => {
+  let context = null;
+  const h = routeFlow({ kind: "note", id: "note|n-1|s-2", field: "text", time: "2026-11-02T10:00:00Z",
+    excerpt: { before: "Chen: ", match: "poller", after: "" }, chat: {}, address: { note_id: "n-1", section_id: "s-2" } },
+  { captureContext: () => context });
+  h.roots.searchinput.value = "in:here poller";
+  h.roots.searchinput.selectionStart = h.roots.searchinput.value.length;
+  h.roots.searchinput.dispatch("input", { target: h.roots.searchinput, inputType: "insertFromPaste" });
+  h.flush(0); await settle();
+  const savedQuery = h.requests.at(-1);
+  assert.match(savedQuery, /q=in%3Ahere%20poller/, "the filter token is part of the saved query");
+  key(h, "ArrowDown"); key(h, "Enter");
+  assert.equal(h.roots.searchoverlay.hidden, true, "Enter takes the real note-row jump path");
+  assert.equal(h.roots.searchinput.value, "poller", "the jump leaves the prior Find field intact");
+  context = { kind: "section", text: "complete body", note: "Draft plan", section: "Next",
+    noteId: "note-a", sectionId: "sec-a", originalBody: "complete body" };
+  const requestCount = h.requests.length;
+  h.feature.open(); await settle();
+  assert.equal(h.roots.searchinput.value, "", "fresh section context starts with a plain empty query");
+  assert.match(h.roots.searchtokens.innerHTML, /Draft plan/);
+  assert.doesNotMatch(h.roots.searchtokens.innerHTML, /data-chip=/,
+    "the restored filter chip is removed from the fresh context visit");
+  assert.doesNotMatch(h.roots.searchfeed.innerHTML, /data-row=/,
+    "the previous note result rows do not survive into the fresh section visit");
+  assert.equal(h.requests.length, requestCount, "the old filter-chip query is not restored or dispatched");
+});
+
+test("selected message or draft context also starts a fresh Find visit", async () => {
+  let context = null;
+  const h = findFlow({ captureContext: () => context });
+  await typeQuery(h, "poller"); key(h, "ArrowDown"); key(h, "Enter");
+  context = { kind: "draft", text: "fresh words", selected: true };
+  h.feature.open(); await settle();
+  assert.equal(h.roots.searchinput.value, "fresh words", "the explicit selection seed wins over the saved query");
+  assert.match(h.roots.searchtokens.innerHTML, /Draft/);
+  h.feature.destroy();
 });
 
 test("route: a note matched by its title opens the note with no section", async () => {
@@ -4710,4 +4766,2267 @@ test("DP-7 layout: the wide layout hides only the list's thumbnails; the pane im
   assert.match(pane.body, /max-height: /, "a tall image is bounded");
   assert.match(pane.body, /object-fit: contain/);
   assert.doesNotMatch(pane.body, /display:\s*none/);
+});
+
+test("Genie chip pre-warms without asking; field edits, down and Escape never send a prompt", async () => {
+  const calls = [];
+  const h = createFeature({ extraDeps: { api: async (path, opts = {}) => {
+    calls.push([path, opts]);
+    if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+    return {};
+  } } });
+  h.feature.bind();
+  h.feature.open();
+  await settle();
+  await inputSearch(h, "Ada: count files in /work/demo/project");
+  assert.match(h.roots.searchtokens.innerHTML, /geniechip/, "the command becomes a Genie chip");
+  assert.equal(calls.filter(([path]) => path.endsWith("/warm")).length, 1);
+  assert.equal(calls.filter(([path]) => path.endsWith("/ask")).length, 0);
+  h.roots.searchoverlay.dispatch("keydown", { key: "c", metaKey: true, preventDefault(){}, stopPropagation(){} });
+  assert.equal(calls.filter(([path]) => path.endsWith("/ask")).length, 0);
+  h.roots.searchoverlay.dispatch("keydown", { key: "ArrowDown", preventDefault(){}, stopPropagation(){} });
+  assert.equal(calls.filter(([path]) => path.endsWith("/ask")).length, 0);
+  h.roots.searchoverlay.dispatch("keydown", { key: "Escape", isComposing: true, preventDefault(){}, stopPropagation(){} });
+  assert.equal(h.roots.searchoverlay.hidden, false, "composition keeps Escape from closing the session");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Escape", preventDefault(){}, stopPropagation(){} });
+  await settle();
+  assert.equal(calls.filter(([path]) => path.endsWith("/ask")).length, 0);
+  assert.equal(calls.filter(([path]) => path.endsWith("/reset")).length, 1);
+});
+
+function nativeInputFocus(h){
+  const input = h.roots.searchinput;
+  const body = { tagName: "BODY" };
+  let disabled = false;
+  Object.defineProperty(input, "disabled", {
+    configurable: true,
+    get(){ return disabled; },
+    set(value){
+      disabled = !!value;
+      if (disabled && h.document.activeElement === input) h.document.activeElement = body;
+    },
+  });
+  input.focus();
+}
+
+function installGenieRowDOM(h){
+  const feed = h.roots.searchfeed;
+  const body = { tagName: "BODY" };
+  let html = feed.innerHTML;
+  Object.defineProperty(feed, "innerHTML", {
+    configurable: true,
+    get(){ return html; },
+    set(value){
+      const active = h.document.activeElement;
+      if (active?.dataset?.genieRow !== undefined && active.parentNode === feed) h.document.activeElement = body;
+      html = String(value);
+    },
+  });
+  feed.querySelector = selector => {
+    const match = /\[data-genie-row="(\d+)"\]/.exec(selector);
+    if (!match || !html.includes(`data-genie-row="${match[1]}"`)) return null;
+    return {
+      id: `genie-answer-${match[1]}`,
+      dataset: { genieRow: match[1] },
+      parentNode: feed,
+      focus(){ h.document.activeElement = this; },
+    };
+  };
+  return body;
+}
+
+test("Genie busy lock preserves field focus and Escape reaches stop before closing", async () => {
+  const calls = [];
+  let releaseAsk;
+  const pendingAsk = new Promise(resolve => { releaseAsk = resolve; });
+  const h = createFeature({ extraDeps: { api: async (path) => {
+    calls.push(path);
+    if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+    if (path.endsWith("/ask")) return pendingAsk;
+    if (path.includes("/answers?")) return { answers: [], busy: true, next: 0 };
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle();
+  nativeInputFocus(h);
+  await inputSearch(h, "Ada: count files");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  await settle();
+  assert.equal(h.roots.searchinput.disabled, false, "the field stays focusable while locked");
+  assert.equal(h.roots.searchinput.readOnly, true);
+  assert.equal(h.roots.searchinput.attrs["aria-busy"], "true");
+  assert.equal(h.document.activeElement, h.roots.searchinput, "locking does not drop focus out of the overlay");
+  keyFocused(h, "Escape");
+  releaseAsk({}); await settle();
+  assert.equal(calls.filter(path => path.endsWith("/stop")).length, 1, "Escape sends stop while the field owns focus");
+  assert.equal(h.roots.searchoverlay.hidden, true);
+  assert.equal(calls.filter(path => path.endsWith("/reset")).length, 1);
+});
+
+test("Genie answer navigation moves down from the focused bar into the selected answer", async () => {
+  let asks = 0;
+  const h = createFeature({ extraDeps: { api: async (path) => {
+    if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+    if (path.endsWith("/ask")) { asks++; return {}; }
+    if (path.includes("/answers?")) return asks
+      ? { answers: [{ seq: 1, text: "Synthetic answer" }], busy: false, next: 1 }
+      : { answers: [], busy: false, next: 0 };
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle();
+  nativeInputFocus(h);
+  await inputSearch(h, "Ada: count files");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  await settle();
+  assert.equal(h.document.activeElement, h.roots.searchinput, "answer arrival keeps keyboard focus in the bar");
+  keyFocused(h, "ArrowDown");
+  assert.equal(h.roots.searchpanel.dataset.zone, "list");
+  assert.match(h.roots.searchfeed.innerHTML, /class="genieanswer selected"/);
+});
+
+test("Genie selection remains focused and selected after a poll redraw; Enter and ⌘C copy", async () => {
+  let asked = false;
+  const copies = [], toasts = [];
+  const h = createFeature({ extraDeps: {
+    copyText: text => copies.push(text), toast: text => toasts.push(text),
+    api: async path => {
+      if (path === "/api/genies") return { genies: [{ name: "Ada", default: true, node_id: "node-snapshot" }] };
+      if (path.endsWith("/ask")) { asked = true; return {}; }
+      if (path.includes("/answers?")) return asked
+        ? { answers: [{ seq: 1, question: "count files", text: "Synthetic answer" }], next: 2, busy: false }
+        : { answers: [], next: 0, busy: false };
+      return {};
+    },
+  } });
+  const body = installGenieRowDOM(h);
+  h.feature.bind(); h.feature.open(); await settle();
+  nativeInputFocus(h);
+  await inputSearch(h, "Ada: count files");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  await settle();
+  keyFocused(h, "ArrowDown");
+  assert.equal(h.document.activeElement.dataset.genieRow, "0", "the selected answer takes focus");
+  h.flush(1000); await settle();
+  assert.notEqual(h.document.activeElement, body, "a poll redraw never leaves focus on body");
+  assert.equal(h.document.activeElement.dataset.genieRow, "0", "the current row regains focus after redraw");
+  assert.match(h.roots.searchfeed.innerHTML, /role="option"[^>]*aria-selected="true"/);
+  keyFocused(h, "Enter");
+  assert.deepEqual(copies, ["Synthetic answer"]);
+  assert.deepEqual(toasts, ["Copied."]);
+  keyFocused(h, "c", { metaKey: true });
+  assert.deepEqual(copies, ["Synthetic answer", "Synthetic answer"]);
+  assert.deepEqual(toasts, ["Copied.", "Copied."]);
+});
+
+test("editing a follow-up after selecting an answer returns Enter to the field", async () => {
+  const asks = [];
+  const h = createFeature({ extraDeps: { api: async (path, opts = {}) => {
+    if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+    if (path.endsWith("/ask")) { asks.push(JSON.parse(opts.body).text); return {}; }
+    if (path.includes("/answers?")) return asks.length
+      ? { answers: [{ seq: asks.length, question: asks.at(-1), text: `Answer ${asks.length}` }], next: asks.length, busy: false }
+      : { answers: [], next: 0, busy: false };
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle();
+  nativeInputFocus(h);
+  await inputSearch(h, "Ada: first question");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  await settle();
+  keyFocused(h, "ArrowDown");
+  assert.equal(h.roots.searchpanel.dataset.zone, "list");
+  nativeInputFocus(h);
+  await inputSearch(h, "second question");
+  assert.equal(h.roots.searchpanel.dataset.zone, "field", "editing makes the input the active navigation zone");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  await settle();
+  assert.deepEqual(asks, ["first question", "second question"]);
+});
+
+test("each new Genie visit starts after the prior answer cursor, including after reset", async () => {
+  const answerCursors = [];
+  const h = createFeature({ extraDeps: { api: async path => {
+    if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+    if (path.includes("/answers?")) {
+      const after = new URLSearchParams(path.split("?")[1]).get("after");
+      answerCursors.push(after);
+      return after === "0"
+        ? { answers: [{ seq: 3, question: "prior question", text: "Prior answer" }], next: 5, busy: false }
+        : { answers: [], next: 5, busy: false };
+    }
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle();
+  await inputSearch(h, "Ada: current question"); await settle();
+  assert.doesNotMatch(h.roots.searchfeed.innerHTML, /Prior answer|prior question/);
+  assert.deepEqual(answerCursors.slice(0, 2), ["0", "5"], "the first read primes a fresh visit cursor");
+  h.feature.close(); await settle();
+  h.feature.open(); await settle();
+  await inputSearch(h, "Ada: another question"); await settle();
+  assert.doesNotMatch(h.roots.searchfeed.innerHTML, /Prior answer|prior question/);
+  assert.deepEqual(answerCursors.slice(-2), ["0", "5"], "a reopened bar also primes before polling");
+});
+
+test("Genie placeholder names the selected Genie", async () => {
+  const h = createFeature({ extraDeps: { api: async path => path === "/api/genies"
+    ? { genies: [{ name: "Ada", default: true }] } : {} } });
+  h.feature.bind(); h.feature.open(); await settle();
+  await inputSearch(h, "Ada: count files");
+  assert.equal(h.roots.searchinput.placeholder, "Ask Ada…");
+});
+
+test("without the app API adapter, opening Find does not route its search fetch through Genie discovery", async () => {
+  const paths = [];
+  const h = createFeature({ fetch: async path => { paths.push(path); return { ok: true, json: async () => ({ groups: [] }) }; } });
+  h.feature.bind();
+  h.feature.open();
+  await settle();
+  assert.deepEqual(paths, []);
+});
+
+test("Tab accepts the unique Genie-name and ask completions shown by the ghost", async () => {
+  const calls = [];
+  const h = createFeature({ extraDeps: { api: async path => {
+    calls.push(path);
+    if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle();
+  await inputSearch(h, "as");
+  assert.match(h.roots.searchghost.innerHTML, /findghosttail">k:/);
+  h.roots.searchoverlay.dispatch("keydown", { key: "Tab", preventDefault(){}, stopPropagation(){} });
+  await settle();
+  assert.equal(h.roots.searchpanel.dataset.mode, "genie");
+  assert.equal(calls.filter(path => path.endsWith("/warm")).length, 1);
+  h.roots.searchoverlay.dispatch("keydown", { key: "Escape", preventDefault(){}, stopPropagation(){} });
+  await settle();
+  h.feature.open(); await settle();
+  await inputSearch(h, "Ad");
+  h.roots.searchinput.selectionStart = h.roots.searchinput.value.length;
+  h.roots.searchinput.dispatch("input", { target: h.roots.searchinput });
+  await settle();
+  assert.match(h.roots.searchghost.innerHTML, /findghosttail">a:/);
+  h.roots.searchoverlay.dispatch("keydown", { key: "Tab", preventDefault(){}, stopPropagation(){} });
+  await settle();
+  assert.equal(h.roots.searchpanel.dataset.mode, "genie", "a unique Genie-name completion enters Genie mode");
+  assert.equal(calls.filter(path => path.endsWith("/warm")).length, 2);
+});
+
+test("Enter sends exactly the field text to the selected Genie and locks while busy", async () => {
+  const calls = [];
+  let asked = false;
+  const h = createFeature({ extraDeps: { api: async (path, opts = {}) => {
+    calls.push([path, opts]);
+    if (path === "/api/genies") return { genies: [{ name: "Ada", default: false }] };
+    if (path.endsWith("/ask")) { asked = true; return {}; }
+    if (path.endsWith("/answers?after=0&steps=1")) return { answers: [], steps: 0, busy: asked, next: 0 };
+    return {};
+  } } });
+  h.feature.bind();
+  h.feature.open();
+  await settle();
+  await inputSearch(h, "Ada: count files");
+  assert.equal(h.roots.searchinput.disabled, false, "warming is not an active ask");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  await settle();
+  const asks = calls.filter(([path]) => path.endsWith("/ask"));
+  assert.equal(asks.length, 1);
+  assert.deepEqual(JSON.parse(asks[0][1].body), { text: "count files" });
+  assert.equal(h.roots.searchinput.disabled, false);
+  assert.equal(h.roots.searchinput.readOnly, true);
+  assert.equal(h.roots.searchinput.attrs["aria-busy"], "true");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  assert.equal(calls.filter(([path]) => path.endsWith("/ask")).length, 1, "busy Enter cannot send a second prompt");
+});
+
+test("Enter freezes the submitted text while cold warm-up is held and ignores a second Enter", async () => {
+  const calls = [];
+  let context = { kind: "selection", text: "frozen context", note: "Synthetic note", section: "Initial" };
+  let releaseWarm;
+  const warm = new Promise(resolve => { releaseWarm = resolve; });
+  const h = createFeature({ extraDeps: { captureContext: () => context, api: async (path, opts = {}) => {
+    calls.push([path, opts]);
+    if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+    if (path.endsWith("/warm")) return warm;
+    if (path.includes("/answers?")) return { answers: [], busy: true, next: 0 };
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle();
+  await inputSearch(h, "Ada: Entered question");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  assert.equal(h.roots.searchinput.readOnly, true, "the accepted question locks before preparation awaits");
+  h.roots.searchinput.value = " typed without Enter";
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  h.roots.searchtokens.dispatch("click", { target: { closest(selector){ return selector === "[data-context-remove]" ? this : null; } } });
+  context = { kind: "selection", text: "later context", note: "Synthetic note", section: "Changed" };
+  releaseWarm({}); await settle();
+  const asks = calls.filter(([path]) => path.endsWith("/ask"));
+  assert.equal(asks.length, 1);
+  assert.deepEqual(JSON.parse(asks[0][1].body), {
+    text: "Entered question", context: { kind: "selection", text: "frozen context", note: "Synthetic note", section: "Initial" },
+  });
+});
+
+test("Enter during a failed cold warm resumes from owner and cursor checks exactly once", async () => {
+  let warmCalls = 0;
+  let asks = 0;
+  const h = createFeature({ extraDeps: { api: async (path) => {
+    if (path === "/api/genies") return { genies: [{ name: "Ada", default: true, node_id: "node-A" }] };
+    if (path.endsWith("/warm")) {
+      warmCalls++;
+      if (warmCalls === 1) throw new Error("synthetic warm outage");
+      return {};
+    }
+    if (path.endsWith("/ask")) { asks++; return {}; }
+    if (path.includes("/answers?")) return { answers: [], busy: false, next: asks };
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle();
+  await inputSearch(h, "Ada: Entered question");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  assert.equal(asks, 1, "one explicit Enter recovers from the failed warm promise");
+});
+
+test("closing during cold Genie preparation cancels without sending a prompt or stop", async () => {
+  const calls = [];
+  let releaseWarm;
+  const warm = new Promise(resolve => { releaseWarm = resolve; });
+  const h = createFeature({ extraDeps: { api: async (path, opts = {}) => {
+    calls.push([path, opts]);
+    if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+    if (path.endsWith("/warm")) return warm;
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle();
+  await inputSearch(h, "Ada: Entered question");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  h.feature.close(true);
+  releaseWarm({}); await settle();
+  assert.equal(calls.filter(([path]) => path.endsWith("/ask")).length, 0, "close cancels the prepared prompt");
+  assert.equal(calls.filter(([path]) => path.endsWith("/stop")).length, 0, "an undispatched question has nothing to interrupt");
+  assert.equal(calls.filter(([path]) => path.endsWith("/reset")).length, 1, "close still clears the warm session");
+  assert.equal(h.roots.searchoverlay.hidden, true);
+});
+
+test("a delayed prior-turn idle poll cannot unlock or overwrite the next accepted question", async () => {
+  const calls = [];
+  let releaseOldPoll;
+  let askCount = 0;
+  let heldFirstTurnPoll = false;
+  const h = createFeature({ extraDeps: { api: async (path, opts = {}) => {
+    calls.push([path, opts]);
+    if (path === "/api/genies") return { genies: [{ name: "Ada", default: true, node_id: "node-ada" }] };
+    if (path.endsWith("/ask")) { askCount++; return {}; }
+    if (path.endsWith("/key")) return {};
+    if (path.includes("/answers?")) {
+      if (askCount === 0) return { answers: [], busy: false, next: 0,
+        pending_permission: { request_id: "perm-1", title: "Read", options: [{ key: "y", kind: "allow" }] } };
+      if (askCount === 1 && !heldFirstTurnPoll) {
+        heldFirstTurnPoll = true;
+        return new Promise(resolve => { releaseOldPoll = resolve; });
+      }
+      if (askCount === 1) return { answers: [], busy: false, next: 1 };
+      if (askCount === 2) return { answers: [], busy: true, next: 1 };
+      return { answers: [], busy: true, next: 1 };
+    }
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle();
+  await inputSearch(h, "Ada: first");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  await settle();
+  h.roots.searchoverlay.dispatch("keydown", { key: "ArrowDown", preventDefault(){}, stopPropagation(){} });
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  await settle();
+  assert.equal(h.roots.searchinput.readOnly, true, "the pending older poll still owns the unresolved turn until the action poll follows it");
+  releaseOldPoll({ answers: [{ seq: 1, text: "late first answer" }], busy: true, next: 1,
+    pending_permission: { request_id: "perm-1", title: "Read", options: [{ key: "y", kind: "allow" }] } });
+  await settle();
+  assert.equal(h.roots.searchinput.readOnly, false, "the action's current poll observes the completed first turn");
+  assert.doesNotMatch(h.roots.searchfeed.innerHTML, /geniepermission/, "older permission state cannot return after Allow");
+  assert.match(h.roots.searchfeed.innerHTML, /late first answer/, "a late same-question final remains visible");
+  h.roots.searchinput.value = "second";
+  h.roots.searchinput.dispatch("input", { target: h.roots.searchinput }); await settle();
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  await settle();
+  assert.equal(h.roots.searchinput.readOnly, true, "the current accepted turn remains locked");
+});
+
+test("failed close reset keeps a visible Genie visit and gates the next question on reset", async () => {
+  const calls = [];
+  let failReset = false;
+  const h = createFeature({ extraDeps: { api: async (path, opts = {}) => {
+    calls.push([path, opts]);
+    if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+    if (path.endsWith("/ask")) return {};
+    if (path.endsWith("/reset") && failReset) throw new Error("synthetic reset failure");
+    if (path.includes("/answers?")) return { answers: [], busy: false, next: 1 };
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle();
+  await inputSearch(h, "Ada: first");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  failReset = true;
+  h.feature.close(true); await settle();
+  assert.equal(h.roots.searchoverlay.hidden, false, "a failed reset leaves a retryable visible visit");
+  assert.match(h.roots.searchfeed.innerHTML, /reset|clear|retry/i);
+  failReset = false;
+  h.roots.searchinput.value = "second";
+  h.roots.searchinput.dispatch("input", { target: h.roots.searchinput }); await settle();
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  assert.equal(h.roots.searchoverlay.hidden, false, "successful reset permits the explicit next question in the retained visit");
+  const paths = calls.map(([path]) => path);
+  assert.ok(paths.lastIndexOf("/api/genies/Ada/reset") < paths.lastIndexOf("/api/genies/Ada/ask"));
+});
+
+test("failed reset during a follow-up ask blocks dispatch until an explicit retry succeeds", async () => {
+  const calls = [];
+  let failReset = false;
+  let asks = 0;
+  const h = createFeature({ extraDeps: { api: async (path, opts = {}) => {
+    calls.push([path, opts]);
+    if (path === "/api/genies") return { genies: [{ name: "Ada", default: true, node_id: "node-ada" }] };
+    if (path.endsWith("/ask")) { asks++; return {}; }
+    if (path.endsWith("/reset") && failReset) throw new Error("synthetic reset failure");
+    if (path.includes("/answers?")) return { answers: [], busy: false, next: asks };
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle();
+  await inputSearch(h, "Ada: first");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  failReset = true;
+  h.feature.close(true); await settle();
+  h.roots.searchinput.value = "second";
+  h.roots.searchinput.dispatch("input", { target: h.roots.searchinput }); await settle();
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  assert.equal(asks, 1, "a failed reset never sends the follow-up question");
+  assert.match(h.roots.searchfeed.innerHTML, /Could not reset Ada\. Try again\./);
+  failReset = false;
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  assert.equal(asks, 2, "the next explicit Enter sends after reset succeeds");
+  const paths = calls.map(([path]) => path);
+  assert.ok(paths.lastIndexOf("/api/genies/Ada/reset") < paths.lastIndexOf("/api/genies/Ada/ask"));
+});
+
+test("closing while the explicit follow-up reset is pending prevents its later dispatch", async () => {
+  let resetCalls = 0;
+  let asks = 0;
+  let releaseFollowupReset;
+  const pendingReset = new Promise(resolve => { releaseFollowupReset = resolve; });
+  const h = createFeature({ extraDeps: { api: async (path) => {
+    if (path === "/api/genies") return { genies: [{ name: "Ada", default: true, node_id: "node-A" }] };
+    if (path.endsWith("/ask")) { asks++; return {}; }
+    if (path.endsWith("/reset")) {
+      resetCalls++;
+      if (resetCalls === 1) throw new Error("synthetic close reset failure");
+      if (resetCalls === 2) return pendingReset;
+      return {};
+    }
+    if (path.includes("/answers?")) return { answers: [], busy: false, next: asks };
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle();
+  await inputSearch(h, "Ada: first");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  h.feature.close(true); await settle();
+  h.roots.searchinput.value = "second";
+  h.roots.searchinput.dispatch("input", { target: h.roots.searchinput }); await settle();
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  assert.equal(resetCalls, 2, "follow-up is waiting on its reset");
+  h.feature.close(true); await settle();
+  assert.equal(h.roots.searchoverlay.hidden, true);
+  releaseFollowupReset({}); await settle();
+  assert.equal(asks, 1, "closing fences the prepared follow-up before its ask request");
+});
+
+test("an owner rebound between chip warm-up and first Enter uses the new owner's cursor", async () => {
+  let listCalls = 0;
+  let asks = 0;
+  let owner = "node-A";
+  const h = createFeature({ extraDeps: { api: async (path) => {
+    if (path === "/api/genies") {
+      listCalls++;
+      return { genies: [{ name: "Ada", default: true, node_id: listCalls >= 3 ? owner : "node-A" }] };
+    }
+    if (path.endsWith("/ask")) { asks++; return {}; }
+    if (path.includes("/answers?")) {
+      if (asks === 0) return { answers: [], busy: false, next: 0 };
+      return { answers: [{ seq: 1, text: "new bound owner answer" }], busy: false, next: 2 };
+    }
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle();
+  await inputSearch(h, "Ada: first question");
+  owner = "node-B";
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  assert.match(h.roots.searchfeed.innerHTML, /new bound owner answer/);
+  assert.equal(asks, 1);
+});
+
+test("closing during follow-up warm, owner lookup, or cursor prime never dispatches that question", async () => {
+  for (const stage of ["warm", "list", "cursor"]) {
+    const calls = [];
+    let asks = 0;
+    let warms = 0;
+    let followupStarted = false;
+    let releasePreparation;
+    const preparation = new Promise(resolve => { releasePreparation = resolve; });
+    const h = createFeature({ extraDeps: { api: async (path, opts = {}) => {
+      calls.push([path, opts]);
+      if (path === "/api/genies") {
+        if (followupStarted && stage === "list") return preparation;
+        return { genies: [{ name: "Ada", default: true, node_id: stage === "cursor" && followupStarted ? "node-B" : "node-A" }] };
+      }
+      if (path.endsWith("/warm")) {
+        warms++;
+        if (stage === "warm" && warms === 2) return preparation;
+        return {};
+      }
+      if (path.endsWith("/ask")) { asks++; return {}; }
+      if (path.includes("/answers?")) {
+        if (stage === "cursor" && followupStarted) return preparation;
+        return { answers: [], busy: false, next: asks };
+      }
+      return {};
+    } } });
+    h.feature.bind(); h.feature.open(); await settle();
+    await inputSearch(h, "Ada: first");
+    h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+    h.roots.searchinput.value = "second";
+    h.roots.searchinput.dispatch("input", { target: h.roots.searchinput }); await settle();
+    followupStarted = true;
+    h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+    assert.ok(calls.some(([path]) => stage === "warm" ? path.endsWith("/warm") && warms === 2 :
+      stage === "list" ? path === "/api/genies" : path.includes("/answers?")), `${stage} preparation was reached`);
+    h.feature.close(true); await settle();
+    releasePreparation({ genies: [{ name: "Ada", default: true, node_id: "node-B" }], answers: [], busy: false, next: 0 });
+    await settle();
+    assert.equal(asks, 1, `${stage} close cancels the follow-up before /ask`);
+    assert.equal(calls.filter(([path]) => path.endsWith("/stop")).length, 0, `${stage} had not dispatched a follow-up to interrupt`);
+    assert.equal(h.roots.searchoverlay.hidden, true, `${stage} close finishes after preparation unwinds`);
+  }
+});
+
+test("a rebound owner can show its new answer when its log reuses an earlier sequence", async () => {
+  let owner = "node-A";
+  let asks = 0;
+  const h = createFeature({ extraDeps: { api: async (path) => {
+    if (path === "/api/genies") return { genies: [{ name: "Ada", default: true, node_id: owner }] };
+    if (path.endsWith("/ask")) { asks++; return {}; }
+    if (path.includes("/answers?")) {
+      if (asks === 0) return { answers: [], busy: false, next: 0 };
+      if (asks === 1) return { answers: [{ seq: 1, text: "First owner answer" }], busy: false, next: 2 };
+      return { answers: [{ seq: 1, text: "Replacement owner answer" }], busy: false, next: 2 };
+    }
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle();
+  await inputSearch(h, "Ada: first question");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  assert.match(h.roots.searchfeed.innerHTML, /First owner answer/);
+  owner = "node-B";
+  h.roots.searchinput.value = "second question";
+  h.roots.searchinput.dispatch("input", { target: h.roots.searchinput }); await settle();
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  assert.match(h.roots.searchfeed.innerHTML, /Replacement owner answer/);
+});
+
+test("a follow-up refuses to dispatch when its current Genie owner is missing", async () => {
+  let listCalls = 0;
+  let asks = 0;
+  const h = createFeature({ extraDeps: { api: async (path) => {
+    if (path === "/api/genies") {
+      listCalls++;
+      return { genies: listCalls >= 4 ? "malformed" : [{ name: "Ada", default: true, node_id: "node-A" }] };
+    }
+    if (path.endsWith("/ask")) { asks++; return {}; }
+    if (path.includes("/answers?")) return { answers: [], busy: false, next: asks };
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle();
+  await inputSearch(h, "Ada: first");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  h.roots.searchinput.value = "second";
+  h.roots.searchinput.dispatch("input", { target: h.roots.searchinput }); await settle();
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  assert.equal(asks, 1, "no follow-up is sent to a stale Genie binding");
+  assert.match(h.roots.searchfeed.innerHTML, /Ada.*unavailable|unavailable.*Ada/i);
+});
+
+test("the first Enter refuses a malformed owner registry", async () => {
+  let listCalls = 0;
+  let asks = 0;
+  const h = createFeature({ extraDeps: { api: async (path) => {
+    if (path === "/api/genies") {
+      listCalls++;
+      return { genies: listCalls >= 3 ? null : [{ name: "Ada", default: true, node_id: "node-A" }] };
+    }
+    if (path.endsWith("/ask")) { asks++; return {}; }
+    if (path.includes("/answers?")) return { answers: [], busy: false, next: 0 };
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle();
+  await inputSearch(h, "Ada: explicit question");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  assert.equal(asks, 0, "a malformed registry does not reuse the selected chip's stale node");
+  assert.match(h.roots.searchfeed.innerHTML, /Ada.*unavailable|unavailable.*Ada/i);
+});
+
+test("closing during a first-owner cursor prime fences the later ask", async () => {
+  let listCalls = 0;
+  let owner = "node-A";
+  let entering = false;
+  let asks = 0;
+  let releaseCursor;
+  const pendingCursor = new Promise(resolve => { releaseCursor = resolve; });
+  const h = createFeature({ extraDeps: { api: async (path) => {
+    if (path === "/api/genies") {
+      listCalls++;
+      return { genies: [{ name: "Ada", default: true, node_id: entering ? owner : "node-A" }] };
+    }
+    if (path.endsWith("/ask")) { asks++; return {}; }
+    if (path.includes("/answers?")) {
+      if (entering && owner === "node-B") return pendingCursor;
+      return { answers: [], busy: false, next: 0 };
+    }
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle();
+  await inputSearch(h, "Ada: explicit question");
+  owner = "node-B";
+  entering = true;
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  h.feature.close(true); await settle();
+  releaseCursor({ answers: [], busy: false, next: 0 }); await settle();
+  assert.equal(asks, 0, "a late cursor response cannot dispatch a closed question");
+  assert.equal(h.roots.searchoverlay.hidden, true);
+});
+
+test("an unavailable owner cursor keeps the question retryable without dispatching it", async () => {
+  let listCalls = 0;
+  let cursorCalls = 0;
+  let asks = 0;
+  const h = createFeature({ extraDeps: { api: async (path) => {
+    if (path === "/api/genies") {
+      listCalls++;
+      return { genies: [{ name: "Ada", default: true, node_id: listCalls >= 3 ? "node-B" : "node-A" }] };
+    }
+    if (path.endsWith("/ask")) { asks++; return {}; }
+    if (path.includes("/answers?")) {
+      cursorCalls++;
+      if (cursorCalls === 3) throw new Error("synthetic cursor outage");
+      return { answers: [], busy: false, next: 0 };
+    }
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle();
+  await inputSearch(h, "Ada: explicit question");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  assert.equal(asks, 0, `cursor failure cannot dispatch the question (lists=${listCalls}, cursors=${cursorCalls})`);
+  assert.match(h.roots.searchfeed.innerHTML, /Answers are temporarily unavailable/);
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  assert.equal(asks, 1, "a later explicit Enter retries the cursor and sends once");
+});
+
+test("an unavailable follow-up owner cursor keeps the next question retryable", async () => {
+  let listCalls = 0;
+  let cursorCalls = 0;
+  let asks = 0;
+  let followup = false;
+  const h = createFeature({ extraDeps: { api: async (path) => {
+    if (path === "/api/genies") {
+      listCalls++;
+      return { genies: [{ name: "Ada", default: true, node_id: followup ? "node-B" : "node-A" }] };
+    }
+    if (path.endsWith("/ask")) { asks++; return {}; }
+    if (path.includes("/answers?")) {
+      cursorCalls++;
+      if (followup && cursorCalls === 4) throw new Error("synthetic follow-up cursor outage");
+      return { answers: [], busy: false, next: asks };
+    }
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle();
+  await inputSearch(h, "Ada: first");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  h.roots.searchinput.value = "second";
+  h.roots.searchinput.dispatch("input", { target: h.roots.searchinput }); await settle();
+  followup = true;
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  assert.equal(asks, 1, "cursor failure cannot send the follow-up");
+  assert.match(h.roots.searchfeed.innerHTML, /Answers are temporarily unavailable/);
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  assert.equal(asks, 2, "retry sends the follow-up once after priming the rebound owner");
+});
+
+test("Escape stops an active Genie before closing the bar, then resets it", async () => {
+  const calls = [];
+  let asked = false;
+  let stopSawOpen = false;
+  let failStop = true;
+  let rejectAsk;
+  const pendingAsk = new Promise((resolve, reject) => { rejectAsk = reject; });
+  const h = createFeature({ extraDeps: { api: async (path, opts = {}) => {
+    calls.push([path, opts]);
+    if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+    if (path.endsWith("/warm")) return {};
+    if (path.endsWith("/ask")) { asked = true; return pendingAsk; }
+    if (path.endsWith("/answers?after=0&steps=1")) return { answers: [], steps: 0, busy: asked, next: 0 };
+    if (path.endsWith("/stop")) {
+      stopSawOpen = !h.roots.searchoverlay.hidden;
+      if (failStop) throw new Error("synthetic stop failure");
+      return {};
+    }
+    return {};
+  } } });
+  h.feature.bind();
+  h.feature.open();
+  await settle();
+  await inputSearch(h, "Ada: count files");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  await settle();
+  assert.equal(h.roots.searchinput.disabled, false);
+  assert.equal(h.roots.searchinput.readOnly, true);
+  h.roots.searchoverlay.dispatch("keydown", { key: "Escape", preventDefault(){}, stopPropagation(){} });
+  h.roots.searchoverlay.dispatch("keydown", { key: "Escape", preventDefault(){}, stopPropagation(){} });
+  rejectAsk(new Error("synthetic refusal after Escape"));
+  await settle();
+  assert.equal(stopSawOpen, true, "the overlay stays open until stop is sent");
+  assert.equal(h.roots.searchoverlay.hidden, false, "failed stop retains the visible recovery state");
+  assert.match(h.roots.searchfeed.innerHTML, /Could not stop Ada\. Try again\./);
+  failStop = false;
+  h.roots.searchoverlay.dispatch("keydown", { key: "Escape", preventDefault(){}, stopPropagation(){} });
+  await settle();
+  assert.equal(h.roots.searchoverlay.hidden, true);
+  assert.equal(calls.filter(([path]) => path.endsWith("/stop")).length, 2);
+  assert.equal(calls.filter(([path]) => path.endsWith("/reset")).length, 1);
+});
+
+test("Escape cancels an already scheduled answer poll while stopping a busy Genie", async () => {
+  let releaseAsk;
+  const pendingAsk = new Promise(resolve => { releaseAsk = resolve; });
+  const calls = [];
+  const h = createFeature({ extraDeps: { api: async path => {
+    calls.push(path);
+    if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+    if (path.endsWith("/ask")) return pendingAsk;
+    if (path.includes("/answers?")) return { answers: [], busy: false, next: 0 };
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle();
+  await inputSearch(h, "Ada: count files"); await settle();
+  const pollTimer = h.timers.findLast(timer => !timer.cleared);
+  assert.ok(pollTimer, "pre-warm polling scheduled a retry");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  await settle();
+  assert.equal(calls.filter(path => path.endsWith("/ask")).length, 1, "the ask is dispatched before stop is requested");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Escape", preventDefault(){}, stopPropagation(){} });
+  releaseAsk({}); await settle();
+  assert.equal(pollTimer.cleared, true);
+  assert.equal(calls.filter(path => path.endsWith("/stop")).length, 1);
+});
+
+test("answer polling appends follow-ups in memory and keyboard, shortcut, and tap copy the right row", async () => {
+  const calls = [], copies = [];
+  let askCount = 0;
+  const h = createFeature({ extraDeps: {
+    copyText: text => copies.push(text),
+    api: async (path, opts = {}) => {
+      calls.push([path, opts]);
+      if (path === "/api/genies") return { genies: [{ name: "Ada", default: true, node_id: "node-ada" }] };
+      if (path.endsWith("/ask")) { askCount++; return {}; }
+      if (path.includes("/answers?")) {
+        const after = new URLSearchParams(path.split("?")[1]).get("after");
+        if (askCount === 0) return { answers: [], busy: false, next: 0 };
+        if (after === "0") return { answers: [{ seq: 1, text: "First answer" }], steps: 1, step_list: [{ title: "Read" }], busy: false, next: 1 };
+        return { answers: [{ seq: 2, text: "Follow-up answer" }], busy: false, next: 2 };
+      }
+      return {};
+    },
+  } });
+  h.roots.searchfeed.scrollHeight = 100;
+  h.feature.bind();
+  h.feature.open();
+  await settle();
+  await inputSearch(h, "Ada: count files");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  await settle();
+  assert.match(h.roots.searchfeed.innerHTML, /First answer/);
+  assert.match(h.roots.searchfeed.innerHTML, /Show steps/);
+  assert.ok(h.roots.searchfeed.scrollTop > 0, "new answers keep the newest row in view");
+  h.roots.searchoverlay.dispatch("keydown", { key: "c", metaKey: true, preventDefault(){}, stopPropagation(){} });
+  assert.deepEqual(copies, ["First answer"]);
+
+  await inputSearch(h, "and in /work/demo");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  await settle();
+  assert.match(h.roots.searchfeed.innerHTML, /First answer/);
+  assert.match(h.roots.searchfeed.innerHTML, /Follow-up answer/);
+  assert.match(h.roots.searchfeed.innerHTML, /class="geniequestion">count files<\/div>/);
+  let rowFocuses = 0;
+  h.roots.searchfeed.querySelector = () => ({ focus(){ rowFocuses++; } });
+  h.roots.searchoverlay.dispatch("keydown", { key: "ArrowDown", preventDefault(){}, stopPropagation(){} });
+  assert.ok(rowFocuses >= 1, "the selected answer row receives focus");
+  h.roots.searchoverlay.dispatch("keydown", { key: "ArrowUp", preventDefault(){}, stopPropagation(){} });
+  h.roots.searchoverlay.dispatch("keydown", { key: "ArrowDown", preventDefault(){}, stopPropagation(){} });
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  assert.deepEqual(copies, ["First answer", "First answer"], "Enter copies the selected row");
+  const tapped = { dataset: { genieRow: "1" }, closest(sel){ return sel === "[data-genie-row]" ? this : null; } };
+  h.roots.searchfeed.dispatch("click", { target: tapped });
+  assert.deepEqual(copies, ["First answer", "First answer", "Follow-up answer"], "tapping a row copies it");
+  assert.deepEqual([...h.storage._map.keys()], [], "questions and answers never enter browser storage");
+  assert.equal(calls.filter(([path]) => path.endsWith("/ask")).length, 2);
+});
+
+test("Show steps retains tool records across an empty answer delta", async () => {
+  let asked = false;
+  let answerPolls = 0;
+  const h = createFeature({ extraDeps: { api: async path => {
+    if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+    if (path.endsWith("/ask")) { asked = true; return {}; }
+    if (path.includes("/answers?")) {
+      if (!asked) return { answers: [], steps: 0, step_list: [], next: 0, busy: false };
+      answerPolls++;
+      if (answerPolls === 1) return { answers: [], steps: 1, step_list: [{ seq: 2, title: "Read docs" }], next: 3, busy: true };
+      return { answers: [{ seq: 4, text: "There are twelve docs." }], steps: 1, step_list: [], next: 5, busy: false };
+    }
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle();
+  await inputSearch(h, "Ada: count docs");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  await settle();
+  assert.match(h.roots.searchfeed.innerHTML, /Show steps \(1\)/);
+  h.flush(450); await settle();
+  assert.match(h.roots.searchfeed.innerHTML, /There are twelve docs\./);
+  assert.match(h.roots.searchfeed.innerHTML, /<details class="geniesteps"><summary>Show steps \(1\)<\/summary><ol><li>Read docs<\/li><\/ol><\/details>/);
+  assert.doesNotMatch(h.roots.searchfeed.innerHTML, /<details class="geniesteps" open/);
+});
+
+test("Show steps deduplicates and orders new tool records in later deltas", async () => {
+  let asked = false;
+  let answerPolls = 0;
+  const h = createFeature({ extraDeps: { api: async path => {
+    if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+    if (path.endsWith("/ask")) { asked = true; return {}; }
+    if (path.includes("/answers?")) {
+      if (!asked) return { answers: [], steps: 0, step_list: [], next: 0, busy: false };
+      answerPolls++;
+      if (answerPolls === 1) return { answers: [], steps: 1, step_list: [{ seq: 2, title: "Read docs" }], next: 3, busy: true };
+      return { answers: [{ seq: 4, text: "There are twelve docs." }], steps: 2,
+        step_list: [{ seq: 2, title: "Read docs" }, { seq: 3, title: "Search files" }], next: 5, busy: false };
+    }
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle();
+  await inputSearch(h, "Ada: count docs");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  await settle();
+  h.flush(450); await settle();
+  assert.match(h.roots.searchfeed.innerHTML, /<details class="geniesteps"><summary>Show steps \(2\)<\/summary><ol><li>Read docs<\/li><li>Search files<\/li><\/ol><\/details>/);
+});
+
+test("late final alternatives remain visible after the first answer ends the turn", async () => {
+  let asked = false;
+  let answerPolls = 0;
+  const h = createFeature({ extraDeps: { api: async path => {
+    if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+    if (path.endsWith("/ask")) { asked = true; return {}; }
+    if (path.includes("/answers?")) {
+      if (!asked) return { answers: [], next: 0, busy: false };
+      answerPolls++;
+      if (answerPolls === 1) return { answers: [{ seq: 4, text: "Option A" }], next: 5, busy: false };
+      return { answers: [{ seq: 5, text: "Option B" }], next: 6, busy: false };
+    }
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle();
+  await inputSearch(h, "Ada: compare choices");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  await settle();
+  assert.match(h.roots.searchfeed.innerHTML, /Option A/);
+  h.flush(1000); await settle();
+  assert.match(h.roots.searchfeed.innerHTML, /Option B/);
+});
+
+test("copy reports an asynchronous clipboard refusal and tolerates a missing clipboard adapter", async () => {
+  const toasts = [];
+  let asked = false;
+  const h = createFeature({ extraDeps: {
+    copyText: () => Promise.reject(new Error("clipboard unavailable")), toast: message => toasts.push(message),
+    api: async path => {
+      if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+      if (path.endsWith("/ask")) { asked = true; return {}; }
+      if (path.includes("/answers?")) return asked
+        ? { answers: [{ seq: 1, text: "answer" }], next: 1, busy: false }
+        : { answers: [], next: 1, busy: false };
+      return {};
+    },
+  } });
+  h.feature.bind(); h.feature.open(); await settle();
+  await inputSearch(h, "Ada: count files");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  h.roots.searchoverlay.dispatch("keydown", { key: "c", ctrlKey: true, preventDefault(){}, stopPropagation(){} });
+  await settle();
+  assert.deepEqual(toasts, ["Could not copy."]);
+  const copied = [];
+  let asyncAsked = false;
+  const asyncClipboard = createFeature({ extraDeps: {
+    copyText: () => Promise.resolve(), toast: message => copied.push(message),
+    api: async path => path === "/api/genies" ? { genies: [{ name: "Ada", default: true }] }
+      : path.endsWith("/ask") ? (asyncAsked = true, {})
+        : path.includes("/answers?") ? asyncAsked
+          ? { answers: [{ seq: 1, text: "answer" }], next: 1, busy: false }
+          : { answers: [], next: 1, busy: false } : {},
+  } });
+  asyncClipboard.feature.bind(); asyncClipboard.feature.open(); await settle();
+  await inputSearch(asyncClipboard, "Ada: count files");
+  asyncClipboard.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  asyncClipboard.roots.searchoverlay.dispatch("keydown", { key: "c", metaKey: true, preventDefault(){}, stopPropagation(){} });
+  await settle();
+  assert.deepEqual(copied, ["Copied."]);
+  let noClipboardAsked = false;
+  const noClipboard = createFeature({ extraDeps: {
+    copyText: undefined,
+    api: async path => path === "/api/genies" ? { genies: [{ name: "Ada", default: true }] }
+      : path.endsWith("/ask") ? (noClipboardAsked = true, {})
+        : path.includes("/answers?") ? noClipboardAsked
+          ? { answers: [{ seq: 1, text: "answer" }], next: 1, busy: false }
+          : { answers: [], next: 1, busy: false } : {},
+  } });
+  noClipboard.feature.bind(); noClipboard.feature.open(); await settle();
+  await inputSearch(noClipboard, "Ada: count files");
+  noClipboard.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  noClipboard.roots.searchoverlay.dispatch("keydown", { key: "c", metaKey: true, preventDefault(){}, stopPropagation(){} });
+});
+
+test("Enter on a selected Genie answer produces one transient Copied confirmation", async () => {
+  const toasts = [];
+  let asked = false;
+  const h = createFeature({ extraDeps: {
+    copyText: () => undefined, toast: message => toasts.push(message),
+    api: async path => {
+      if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+      if (path.endsWith("/ask")) { asked = true; return {}; }
+      if (path.includes("/answers?")) return asked
+        ? { answers: [{ seq: 1, text: "Synthetic answer" }], next: 1, busy: false }
+        : { answers: [], next: 0, busy: false };
+      return {};
+    },
+  } });
+  h.feature.bind(); h.feature.open(); await settle();
+  await inputSearch(h, "Ada: count files");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  await settle();
+  h.roots.searchoverlay.dispatch("keydown", { key: "ArrowDown", preventDefault(){}, stopPropagation(){} });
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  assert.deepEqual(toasts, ["Copied."]);
+});
+
+test("permission and trust requests are inline rows with keyboard and tap actions", async () => {
+  const calls = [];
+  let permission = true, trust = false;
+  let trustCalls = 0;
+  const h = createFeature({ extraDeps: { api: async (path, opts = {}) => {
+    calls.push([path, opts]);
+    if (path === "/api/genies") return { genies: [{ name: "Ada", node_id: "11111111111111111111111111111111", default: true }] };
+    if (path.includes("/answers?")) return { answers: [], busy: false, next: 0,
+      pending_permission: permission ? { request_id: "request-1", title: "read files", options: [
+        { key: "y", kind: "allow" }, { key: "n", kind: "reject" },
+      ] } : null, trust_needed: trust };
+    if (path.endsWith("/key")) { permission = false; trust = true; return {}; }
+    if (path.endsWith("/trust")) { trustCalls++; if (trustCalls > 1) trust = false; return {}; }
+    return {};
+  } } });
+  h.feature.bind();
+  h.feature.open();
+  await settle();
+  await inputSearch(h, "Ada: inspect files");
+  await settle();
+  assert.match(h.roots.searchfeed.innerHTML, /data-genie-allow="y"/);
+  assert.match(h.roots.searchfeed.innerHTML, /data-genie-deny="n"/);
+  h.roots.searchoverlay.dispatch("keydown", { key: "ArrowDown", preventDefault(){}, stopPropagation(){} });
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  await settle();
+  assert.equal(JSON.parse(calls.find(([path]) => path.endsWith("/key"))[1].body).key, "y");
+  assert.match(h.roots.searchfeed.innerHTML, /data-genie-trust/);
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  await settle();
+  assert.equal(trustCalls, 1, "Enter invokes the selected Trust action");
+  assert.match(h.roots.searchfeed.innerHTML, /data-genie-trust/);
+  const trustButton = { closest(sel){ return sel === "[data-genie-trust]" ? this : null; } };
+  h.roots.searchfeed.dispatch("click", { target: trustButton });
+  await settle();
+  assert.equal(calls.filter(([path]) => path.endsWith("/trust")).length, 2);
+  assert.doesNotMatch(h.roots.searchfeed.innerHTML, /data-genie-trust/);
+  h.roots.searchfeed.dispatch("click", { target: trustButton }); await settle();
+  assert.equal(calls.filter(([path]) => path.endsWith("/trust")).length, 2, "stale trust controls are ignored");
+});
+
+test("Genie refusals show brief not-ready and busy status text", async () => {
+  for (const [status, message, expected] of [
+    [0, JSON.stringify({ reason: "not_ready" }), "Ada is starting"],
+    [409, JSON.stringify({ reason: "busy" }), "Ada is still answering"],
+    [409, JSON.stringify({ reason: "trust_needed" }), "workspace trust for Ada"],
+    [500, "synthetic failure", "Could not ask Ada"],
+    [500, "", "Could not ask Ada"],
+  ]) {
+    const h = createFeature({ extraDeps: { api: async (path) => {
+      if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+      if (path.endsWith("/ask")) { const err = new Error(message); err.status = status; throw err; }
+      if (path.includes("/answers?")) return { answers: [], busy: false, next: 0 };
+      return {};
+    } } });
+    h.feature.bind(); h.feature.open(); await settle();
+    await inputSearch(h, "Ada: check status");
+    h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+    await settle();
+    assert.match(h.roots.searchfeed.innerHTML, new RegExp(expected));
+    assert.equal(h.roots.searchinput.disabled, false);
+  }
+});
+
+test("every Genie ask refusal names the Genie and keeps the question available for retry", async () => {
+  for (const [status, message, expected] of [
+    [409, JSON.stringify({ reason: "not_ready" }), "Ada is starting"],
+    [409, JSON.stringify({ reason: "busy" }), "Ada is still answering"],
+    [409, JSON.stringify({ reason: "trust_needed" }), "Claude needs workspace trust for Ada"],
+    [0, "network failure", "Could not ask Ada"],
+  ]) {
+    const h = createFeature({ extraDeps: { api: async path => {
+      if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+      if (path.endsWith("/ask")) { const err = new Error(message); err.status = status; throw err; }
+      if (path.includes("/answers?")) return { answers: [], busy: false, next: 0 };
+      return {};
+    } } });
+    h.feature.bind(); h.feature.open(); await settle();
+    await inputSearch(h, "Ada: count files");
+    h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+    await settle();
+    assert.match(h.roots.searchfeed.innerHTML, new RegExp(expected));
+    assert.equal(h.roots.searchinput.value, "count files", "a refusal leaves the question ready for retry");
+  }
+});
+
+test("a not-ready refusal re-warms with the named slider and does not retry the question", async () => {
+  const calls = [];
+  let releaseWarm;
+  const rewarm = new Promise(resolve => { releaseWarm = resolve; });
+  let warms = 0;
+  const h = createFeature({ extraDeps: { api: async path => {
+    calls.push(path);
+    if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+    if (path.endsWith("/warm")) return ++warms === 1 ? {} : rewarm;
+    if (path.endsWith("/ask")) { const err = new Error(JSON.stringify({ reason: "not_ready" })); err.status = 409; throw err; }
+    if (path.includes("/answers?")) return { answers: [], busy: false, next: 0 };
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle();
+  await inputSearch(h, "Ada: count files");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  await settle();
+  assert.equal(warms, 2, "not_ready requests a fresh warm attempt");
+  assert.match(h.roots.searchfeed.innerHTML, /class="genieprogress"/);
+  assert.match(h.roots.searchfeed.innerHTML, /Ada is starting/);
+  assert.equal(h.roots.searchinput.value, "count files");
+  assert.equal(calls.filter(path => path.endsWith("/ask")).length, 1, "re-warm never retries a question without Enter");
+  releaseWarm({}); await settle();
+  assert.equal(calls.filter(path => path.endsWith("/ask")).length, 1);
+  assert.equal(h.roots.searchinput.value, "count files");
+});
+
+test("the inline Deny button sends the offered reject key", async () => {
+  const calls = [];
+  const h = createFeature({ extraDeps: { api: async (path, opts = {}) => {
+    calls.push([path, opts]);
+    if (path === "/api/genies") return { genies: [{ name: "Ada", node_id: "22222222222222222222222222222222", default: true }] };
+    if (path.includes("/answers?")) return { answers: [], busy: false, next: 0,
+      pending_permission: { request_id: "request-2", title: "write files", options: [{ key: "n", kind: "reject" }] } };
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle();
+  await inputSearch(h, "Ada: inspect files"); await settle();
+  h.roots.searchoverlay.dispatch("keydown", { key: "ArrowDown", preventDefault(){}, stopPropagation(){} });
+  h.roots.searchoverlay.dispatch("keydown", { key: "Escape", preventDefault(){}, stopPropagation(){} });
+  await settle();
+  const deny = { closest(sel){ return sel === "[data-genie-deny]" ? this : null; } };
+  h.roots.searchfeed.dispatch("click", { target: deny });
+  await settle();
+  const choices = calls.filter(([path]) => path.endsWith("/key"));
+  assert.equal(choices.length, 2);
+  assert.ok(choices.every(([, opts]) => JSON.parse(opts.body).key === "n"));
+});
+
+test("permission and trust refusals stay visible without sending an unavailable action", async () => {
+  for (const [nodeID, options] of [
+    ["", []], ["33333333333333333333333333333333", [{ key: "y", kind: "allow" }]],
+    ["33333333333333333333333333333333", null],
+  ]) {
+    const calls = [];
+    const h = createFeature({ extraDeps: { api: async (path, opts = {}) => {
+      calls.push([path, opts]);
+      if (path === "/api/genies") return { genies: [{ name: "Ada", node_id: nodeID, default: true }] };
+      if (path.includes("/answers?")) return { answers: [], busy: false, next: 0,
+        pending_permission: { request_id: "request-3", options },
+        trust_needed: true };
+      if (path.endsWith("/key")) throw new Error("synthetic key refusal");
+      if (path.endsWith("/trust")) throw new Error("synthetic trust refusal");
+      return {};
+    } } });
+    h.feature.bind(); h.feature.open(); await settle();
+    await inputSearch(h, "Ada: inspect files"); await settle();
+    h.roots.searchoverlay.dispatch("keydown", { key: "ArrowDown", preventDefault(){}, stopPropagation(){} });
+    h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+    await settle();
+    if (options?.length) assert.match(h.roots.searchfeed.innerHTML, /Permission could not be answered/);
+    else {
+      assert.equal(calls.some(([path]) => path.endsWith("/key")), false);
+      if (nodeID) assert.match(h.roots.searchfeed.innerHTML, /Permission choice unavailable/);
+    }
+    const trust = { closest(sel){ return sel === "[data-genie-trust]" ? this : null; } };
+    h.roots.searchfeed.dispatch("click", { target: trust }); await settle();
+    assert.match(h.roots.searchfeed.innerHTML, /Trust could not be confirmed/);
+  }
+});
+
+test("Genie discovery and warm failures stay in the bar and answer polling reports a retryable status", async () => {
+  const unavailable = [];
+  const noGenies = createFeature({ extraDeps: { api: async path => {
+    unavailable.push(path);
+    if (path === "/api/genies") throw new Error("offline");
+    return {};
+  } } });
+  noGenies.feature.bind(); noGenies.feature.open(); await settle();
+  await inputSearch(noGenies, "Ada: check files");
+  assert.doesNotMatch(noGenies.roots.searchtokens.innerHTML, /geniechip/);
+  assert.equal(unavailable.some(path => path.endsWith("/warm")), false);
+
+  const warmCalls = [];
+  const warm = createFeature({ extraDeps: { api: async path => {
+    warmCalls.push(path);
+    if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+    if (path.endsWith("/warm")) throw new Error("warm refused");
+    return {};
+  } } });
+  warm.feature.bind(); warm.feature.open(); await settle();
+  await inputSearch(warm, "Ada: check files"); await settle();
+  assert.match(warm.roots.searchfeed.innerHTML, /Could not prepare Ada/);
+  warm.roots.searchoverlay.dispatch("keydown", { key: "Escape", preventDefault(){}, stopPropagation(){} });
+  await settle();
+  assert.equal(warmCalls.filter(path => path.endsWith("/reset")).length, 1, "close resets even after warm failed");
+
+  const poll = createFeature({ extraDeps: { api: async path => {
+    if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+    if (path.includes("/answers?")) throw new Error("temporary read failure");
+    return {};
+  } } });
+  poll.feature.bind(); poll.feature.open(); await settle();
+  await inputSearch(poll, "Ada: check files"); await settle();
+  assert.match(poll.roots.searchfeed.innerHTML, /Answers are temporarily unavailable/);
+});
+
+test("Genie ask keeps the question and reports a named retry status when its fresh cursor cannot load", async () => {
+  const calls = [];
+  const h = createFeature({ extraDeps: { api: async path => {
+    calls.push(path);
+    if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+    if (path.includes("/answers?")) throw new Error("offline");
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle();
+  nativeInputFocus(h);
+  await inputSearch(h, "Ada: count files"); await settle();
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  await settle();
+  assert.equal(h.roots.searchinput.value, "count files", "the question stays available to retry");
+  assert.match(h.roots.searchfeed.innerHTML, /Ada: Answers are temporarily unavailable\. Try again\./);
+  assert.equal(calls.some(path => path.endsWith("/ask")), false, "cursor failure never submits the prompt");
+});
+
+test("Genie poll refusal shows a retry status after the fresh cursor succeeds", async () => {
+  let answerReads = 0, recovered = false;
+  const h = createFeature({ extraDeps: { api: async path => {
+    if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+    if (path.includes("/answers?")) {
+      answerReads++;
+      if (answerReads === 1) return { answers: [], next: 0, busy: false };
+      if (!recovered) throw new Error("poll refused");
+      return { answers: [], next: 0, busy: false };
+    }
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle();
+  await inputSearch(h, "Ada: count files"); await settle();
+  h.flush(1000); await settle();
+  assert.match(h.roots.searchfeed.innerHTML, /Answers are temporarily unavailable/);
+  recovered = true;
+  h.flush(1200); await settle();
+  assert.doesNotMatch(h.roots.searchfeed.innerHTML, /Answers are temporarily unavailable/,
+    "the successful retry clears its own transient outage status");
+});
+
+test("closing while Enter waits for warm suppresses the delayed cursor retry", async () => {
+  let releaseWarm;
+  const warmPending = new Promise(resolve => { releaseWarm = resolve; });
+  const calls = [];
+  const h = createFeature({ extraDeps: { api: async path => {
+    calls.push(path);
+    if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+    if (path.endsWith("/warm")) return warmPending;
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle();
+  nativeInputFocus(h);
+  await inputSearch(h, "Ada: count files");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  h.roots.searchoverlay.dispatch("keydown", { key: "Escape", preventDefault(){}, stopPropagation(){} });
+  await settle(); releaseWarm({}); await settle();
+  assert.equal(calls.some(path => path.includes("/answers?")), false);
+  assert.equal(calls.some(path => path.endsWith("/ask")), false);
+});
+
+test("closing during warm invalidates late warm and answer responses before they can render", async () => {
+  let releaseWarm, releaseAnswers;
+  const warmPending = new Promise(resolve => { releaseWarm = resolve; });
+  const answersPending = new Promise(resolve => { releaseAnswers = resolve; });
+  const calls = [];
+  const h = createFeature({ extraDeps: { api: async path => {
+    calls.push(path);
+    if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+    if (path.endsWith("/warm")) return warmPending;
+    if (path.includes("/answers?")) return answersPending;
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle();
+  await inputSearch(h, "Ada: count files");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Escape", preventDefault(){}, stopPropagation(){} });
+  await settle();
+  releaseWarm({}); await settle();
+  assert.equal(calls.some(path => path.includes("/answers?")), false, "a stale warm result cannot start polling");
+  h.feature.open(); await settle();
+  await inputSearch(h, "Ada: count files");
+  releaseWarm({}); await settle();
+  assert.equal(calls.some(path => path.includes("/answers?")), true);
+  h.roots.searchoverlay.dispatch("keydown", { key: "Escape", preventDefault(){}, stopPropagation(){} });
+  releaseAnswers({ answers: [{ seq: 1, text: "late answer" }], next: 1 });
+  await settle();
+  assert.doesNotMatch(h.roots.searchfeed.innerHTML, /late answer/);
+});
+
+test("Genie discovery ignores stale replies and keeps the selected name through a refresh", async () => {
+  const pending = [];
+  const calls = [];
+  const h = createFeature({ extraDeps: { api: async path => {
+    calls.push(path);
+    if (path === "/api/genies") return new Promise((resolve, reject) => pending.push({ resolve, reject }));
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open();
+  h.roots.searchoverlay.dispatch("keydown", { key: "Escape", preventDefault(){}, stopPropagation(){} });
+  h.feature.open();
+  assert.equal(pending.length, 2);
+  pending[0].resolve({ genies: [{ name: "Stale", default: true }] });
+  await settle();
+  assert.equal(calls.some(path => path.endsWith("/warm")), false);
+  pending[1].resolve({ genies: [{ name: "Ada", default: true }] });
+  await settle();
+  await inputSearch(h, "Ada: count files"); await settle();
+  assert.equal(calls.filter(path => path.endsWith("/warm")).length, 1);
+  assert.match(h.roots.searchtokens.innerHTML, /Ada/);
+
+  const staleFailures = [];
+  const failureHarness = createFeature({ extraDeps: { api: async path => path === "/api/genies"
+    ? new Promise((resolve, reject) => staleFailures.push({ resolve, reject })) : {} } });
+  failureHarness.feature.bind(); failureHarness.feature.open();
+  failureHarness.roots.searchoverlay.dispatch("keydown", { key: "Escape", preventDefault(){}, stopPropagation(){} });
+  failureHarness.feature.open();
+  staleFailures[0].reject(new Error("stale discovery failure"));
+  staleFailures[1].resolve({ genies: null });
+  await settle();
+  await inputSearch(failureHarness, "Ada: count files");
+  assert.doesNotMatch(failureHarness.roots.searchtokens.innerHTML, /geniechip/);
+});
+
+test("a Genie command typed before discovery enters Genie mode when names arrive", async () => {
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  const calls = [];
+  const h = createFeature({ extraDeps: { api: async path => {
+    calls.push(path);
+    return path === "/api/genies" ? pending : {};
+  } } });
+  h.feature.bind(); h.feature.open();
+  await inputSearch(h, "Ada: count files");
+  assert.notEqual(h.roots.searchpanel.dataset.mode, "genie");
+  release({ genies: [{ name: "Ada", default: true }] }); await settle();
+  assert.equal(h.roots.searchpanel.dataset.mode, "genie");
+  assert.equal(calls.filter(path => path.endsWith("/warm")).length, 1);
+  assert.equal(calls.filter(path => path.endsWith("/ask")).length, 0);
+});
+
+test("late warm and poll failures after close cannot repaint a dismissed bar", async () => {
+  let rejectWarm;
+  const warmPending = new Promise((resolve, reject) => { rejectWarm = reject; });
+  const warmCalls = [];
+  const warm = createFeature({ extraDeps: { api: async path => {
+    warmCalls.push(path);
+    return path === "/api/genies" ? { genies: [{ name: "Ada", default: true }] }
+      : path.endsWith("/warm") ? warmPending : {};
+  } } });
+  warm.feature.bind(); warm.feature.open(); await settle();
+  await inputSearch(warm, "Ada: count files");
+  warm.roots.searchoverlay.dispatch("keydown", { key: "Escape", preventDefault(){}, stopPropagation(){} });
+  rejectWarm(new Error("late warm failure")); await settle();
+  assert.equal(warm.roots.searchoverlay.hidden, true);
+  assert.equal(warmCalls.some(path => path.endsWith("/reset")), true);
+
+  let rejectAnswers;
+  const answersPending = new Promise((resolve, reject) => { rejectAnswers = reject; });
+  const poll = createFeature({ extraDeps: { api: async path => path === "/api/genies"
+    ? { genies: [{ name: "Ada", default: true }] }
+    : path.includes("/answers?") ? answersPending : {} } });
+  poll.feature.bind(); poll.feature.open(); await settle();
+  await inputSearch(poll, "Ada: count files"); await settle();
+  poll.roots.searchoverlay.dispatch("keydown", { key: "Escape", preventDefault(){}, stopPropagation(){} });
+  rejectAnswers(new Error("late answer failure")); await settle();
+  assert.equal(poll.roots.searchoverlay.hidden, true);
+  assert.doesNotMatch(poll.roots.searchfeed.innerHTML, /temporarily unavailable/);
+});
+
+test("missing result feed is safe, and destroy cancels the scheduled Genie poll", async () => {
+  const calls = [];
+  const h = createFeature({ extraDeps: { api: async path => {
+    calls.push(path);
+    if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+    if (path.includes("/answers?")) return { answers: [], busy: false, next: 0 };
+    return {};
+  } } });
+  h.roots.searchfeed = null;
+  h.feature.bind(); h.feature.open(); await settle();
+  await inputSearch(h, "Ada: count files"); await settle();
+  const timer = h.timers.findLast(item => !item.cleared);
+  assert.ok(timer, "the answer poll is scheduled");
+  const polls = calls.filter(path => path.includes("/answers?")).length;
+  h.feature.destroy();
+  timer.fn();
+  h.flush(2000); await settle();
+  assert.equal(calls.filter(path => path.includes("/answers?")).length, polls);
+});
+
+test("entering Genie mode aborts a pending Find request", async () => {
+  let searchOptions;
+  const h = createFeature({
+    fetch: (path, opts) => { if (path.startsWith("/api/search")) { searchOptions = opts; return new Promise(() => {}); } return Promise.resolve({ ok: true, json: async () => ({ groups: [] }) }); },
+    extraDeps: { api: async path => path === "/api/genies" ? { genies: [{ name: "Ada", default: true }] } : {} },
+  });
+  h.feature.bind(); h.feature.open(); await settle();
+  await inputSearch(h, "count files");
+  assert.ok(searchOptions, "Find request started");
+  await inputSearch(h, "Ada: count files");
+  assert.equal(searchOptions.signal.aborted, true);
+});
+
+test("removing the chip during a pending ask suppresses late answer polling and stops before reset", async () => {
+  for (const rejectAsk of [false, true]) {
+    let finishAsk;
+    const pendingAsk = new Promise((resolve, reject) => { finishAsk = rejectAsk ? reject : resolve; });
+    const calls = [];
+    let asked = false;
+    const h = createFeature({ extraDeps: { api: async path => {
+      calls.push(path);
+      if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+      if (path.endsWith("/ask")) { asked = true; return pendingAsk; }
+      if (path.includes("/answers?")) return { answers: [], busy: asked, next: 0 };
+      if (rejectAsk && path.endsWith("/stop")) throw new Error("synthetic stop failure");
+      if (rejectAsk && path.endsWith("/reset")) throw new Error("synthetic reset failure");
+      return {};
+    } } });
+    h.feature.bind(); h.feature.open(); await settle();
+    await inputSearch(h, "Ada: count files");
+    const pollsBeforeAsk = calls.filter(path => path.includes("/answers?")).length;
+    h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+    await settle();
+    const remove = { closest(sel){ return sel === "[data-genie-remove]" ? this : null; } };
+    h.roots.searchtokens.dispatch("click", { target: remove });
+    finishAsk(rejectAsk ? new Error("synthetic refusal") : {});
+    await settle(16);
+    assert.equal(calls.filter(path => path.includes("/answers?")).length, pollsBeforeAsk);
+    const stopAt = calls.indexOf("/api/genies/Ada/stop");
+    const resetAt = calls.indexOf("/api/genies/Ada/reset");
+    assert.notEqual(stopAt, -1, "the active owner is stopped before chip removal completes");
+    if (rejectAsk) assert.equal(resetAt, -1, "failed stop does not reset or discard the live turn");
+    else assert.ok(stopAt < resetAt, "successful stop precedes reset");
+  }
+});
+
+test("Backspace in an empty Genie field removes the chip and resets the session", async () => {
+  const calls = [];
+  const h = createFeature({ extraDeps: { api: async path => {
+    calls.push(path);
+    if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle();
+  await inputSearch(h, "Ada: count files");
+  await inputSearch(h, "");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  assert.equal(calls.filter(path => path.endsWith("/ask")).length, 0, "an empty Genie field has nothing to send");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Backspace", preventDefault(){}, stopPropagation(){} });
+  await settle();
+  assert.equal(h.roots.searchpanel.dataset.mode, "");
+  assert.equal(calls.filter(path => path.endsWith("/reset")).length, 1);
+  await inputSearch(h, "Ada: count files");
+  const remove = { closest(sel){ return sel === "[data-genie-remove]" ? this : null; } };
+  h.roots.searchtokens.dispatch("click", { target: remove });
+  await settle();
+  assert.equal(h.roots.searchpanel.dataset.mode, "");
+  assert.equal(calls.filter(path => path.endsWith("/reset")).length, 2, "the chip close button also resets");
+  h.roots.searchtokens.dispatch("click", { target: remove });
+});
+
+test("failed reset keeps a chip removal retryable", async () => {
+  let failReset = true;
+  const calls = [];
+  const h = createFeature({ extraDeps: { api: async path => {
+    calls.push(path);
+    if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+    if (path.endsWith("/reset") && failReset) throw new Error("synthetic reset failure");
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle();
+  await inputSearch(h, "Ada: count files");
+  const remove = { closest(sel){ return sel === "[data-genie-remove]" ? this : null; } };
+  h.roots.searchtokens.dispatch("click", { target: remove }); await settle();
+  assert.equal(h.roots.searchpanel.dataset.mode, "genie");
+  assert.match(h.roots.searchfeed.innerHTML, /Could not reset Ada\. Try again\./);
+  failReset = false;
+  h.roots.searchtokens.dispatch("click", { target: remove }); await settle();
+  assert.equal(h.roots.searchpanel.dataset.mode, "");
+  assert.equal(calls.filter(path => path.endsWith("/reset")).length, 2);
+});
+
+test("chip removal and Escape share one in-flight Genie lifecycle action", async () => {
+  for (const first of ["remove", "escape"]) {
+    let releaseFirstReset;
+    const firstReset = new Promise(resolve => { releaseFirstReset = resolve; });
+    let resets = 0;
+    const h = createFeature({ extraDeps: { api: async path => {
+      if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+      if (path.endsWith("/reset")) return ++resets === 1 ? firstReset : {};
+      return {};
+    } } });
+    h.feature.bind(); h.feature.open(); await settle();
+    await inputSearch(h, "Ada: count files");
+    const remove = { closest(sel){ return sel === "[data-genie-remove]" ? this : null; } };
+    if (first === "remove") h.roots.searchtokens.dispatch("click", { target: remove });
+    else h.feature.close(true);
+    await settle();
+    if (first === "remove") h.roots.searchoverlay.dispatch("keydown", { key: "Escape", preventDefault(){}, stopPropagation(){} });
+    else h.roots.searchtokens.dispatch("click", { target: remove });
+    await settle();
+    assert.equal(resets, 1, `${first} owns the one pending reset`);
+    releaseFirstReset({}); await settle();
+    if (first === "remove") {
+      assert.equal(h.roots.searchpanel.dataset.mode, "", "chip removal completes without a duplicate reset");
+      h.roots.searchoverlay.dispatch("keydown", { key: "Escape", preventDefault(){}, stopPropagation(){} });
+      assert.equal(h.roots.searchoverlay.hidden, true, "Escape remains available after removal finishes");
+    } else assert.equal(h.roots.searchoverlay.hidden, true, "close completes without a duplicate reset");
+  }
+});
+
+test("Escape does not start a second stop while chip removal owns an active turn", async () => {
+  let releaseAsk;
+  const pendingAsk = new Promise(resolve => { releaseAsk = resolve; });
+  const calls = [];
+  let asked = false;
+  const h = createFeature({ extraDeps: { api: async path => {
+    calls.push(path);
+    if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+    if (path.endsWith("/ask")) { asked = true; return pendingAsk; }
+    if (path.includes("/answers?")) return { answers: [], busy: asked, next: 0 };
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle();
+  await inputSearch(h, "Ada: count files");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  const remove = { closest(sel){ return sel === "[data-genie-remove]" ? this : null; } };
+  h.roots.searchtokens.dispatch("click", { target: remove });
+  h.roots.searchoverlay.dispatch("keydown", { key: "Escape", preventDefault(){}, stopPropagation(){} });
+  releaseAsk({}); await settle();
+  assert.equal(calls.filter(path => path.endsWith("/stop")).length, 1);
+  assert.equal(calls.filter(path => path.endsWith("/reset")).length, 1);
+  assert.equal(h.roots.searchpanel.dataset.mode, "");
+  assert.equal(h.roots.searchoverlay.hidden, false, "chip removal leaves Find open");
+});
+
+test("opening Find with a selected note context seeds plain search and keeps a removable context chip", async () => {
+  const calls = [];
+  const h = createFeature({ extraDeps: {
+    captureContext: () => ({ kind: "selection", text: "needle", note: "Draft plan", section: "Next", noteId: "note-a", sectionId: "sec-a", originalBody: "needle body", start: 0, end: 6 }),
+    api: async (path, opts = {}) => { calls.push([path, opts]); return { genies: [] }; },
+  } });
+  h.feature.bind();
+  h.feature.open();
+  await settle();
+  assert.equal(h.roots.searchinput.value, "needle");
+  assert.match(h.roots.searchtokens.innerHTML, /Selection/);
+  assert.match(h.roots.searchtokens.innerHTML, /Draft plan/);
+  assert.doesNotMatch(JSON.stringify([...h.storage._map.entries()]), /needle|note-a|sec-a/);
+  assert.equal(calls.filter(([path]) => String(path).endsWith("/ask")).length, 0, "capturing context never asks a Genie before Enter");
+  h.roots.searchinput.value = "own words";
+  h.roots.searchinput.dispatch("input", { inputType: "insertText" });
+  assert.equal(h.roots.searchinput.value, "own words", "typing replaces the seeded search query");
+  assert.match(h.roots.searchtokens.innerHTML, /Draft plan/, "context remains while the query changes");
+  const remove = { closest: selector => selector === "[data-context-remove]" ? remove : null };
+  h.roots.searchtokens.dispatch("click", { target: remove });
+  assert.doesNotMatch(h.roots.searchtokens.innerHTML, /Draft plan/, "the context chip can be removed");
+});
+
+test("G4f GW-10 a fresh explicit note selection wins over a saved Find visit", async () => {
+  let context = null;
+  const h = createFeature({ extraDeps: { captureContext: () => context } });
+  h.feature.bind(); h.feature.open();
+  await inputSearch(h, "old query"); await settle();
+  h.feature.close(false);
+  context = { kind: "selection", text: "needle", note: "Plan", section: "Next", noteId: "note-a", sectionId: "sec-a", originalBody: "needle", start: 0, end: 6 };
+  h.feature.open(); await settle();
+  assert.equal(h.roots.searchinput.value, "needle");
+  assert.match(h.roots.searchtokens.innerHTML, /Selection/);
+});
+
+test("G4 GW-10 focused section context overrides a saved Find visit", async () => {
+  let context = null;
+  const h = createFeature({ extraDeps: { captureContext: () => context } });
+  h.feature.bind(); h.feature.open(); await inputSearch(h, "old query");
+  assert.equal(h.roots.searchinput.value, "old query", "the prior Find input is present before leaving the visit");
+  h.feature.close(false);
+  context = { kind: "section", text: "", note: "Draft plan", section: "Next", noteId: "note-a", sectionId: "sec-a", originalBody: "complete body" };
+  h.feature.open(); await settle();
+  assert.equal(h.roots.searchinput.value, "", "a fresh section context starts with an empty plain-search query");
+  assert.match(h.roots.searchtokens.innerHTML, /Draft plan/);
+  assert.match(h.roots.searchtokens.innerHTML, /Draft plan/);
+});
+
+test("G4f GW-11 a selected note seeds and immediately dispatches plain Find", async () => {
+  const calls = [];
+  const h = createFeature({ fetch: async (url) => { calls.push(String(url)); return { ok: true, json: async () => ({ groups: [] }) }; }, extraDeps: {
+    captureContext: () => ({ kind: "selection", text: "needle", note: "Plan", section: "Next" }),
+  } });
+  h.feature.bind(); h.feature.open(); await settle();
+  assert.ok(calls.some(path => path.includes("/api/search?q=needle")), "opening selected context runs the existing search path");
+});
+
+test("G4f GW-12 real text insertion replaces the seeded selection and preserves context", async () => {
+  const h = createFeature({ extraDeps: {
+    captureContext: () => ({ kind: "selection", text: "needle", note: "Plan", section: "Next" }),
+  } });
+  h.feature.bind(); h.feature.open(); await settle();
+  const input = h.roots.searchinput;
+  assert.equal(input.selectionStart, 0);
+  assert.equal(input.selectionEnd, 6);
+  input.dispatch("beforeinput", { inputType: "insertText", data: "own words" });
+  input.value = "own words"; input.selectionStart = input.selectionEnd = input.value.length;
+  input.dispatch("input", { inputType: "insertText", data: "own words" }); await settle();
+  assert.equal(input.value, "own words");
+  assert.match(h.roots.searchtokens.innerHTML, /Plan/, "typed text replaces the selected seed, not its context");
+});
+
+test("G4f selected search seed uses the browser selection range API", async () => {
+  const h = createFeature({ extraDeps: {
+    captureContext: () => ({ kind: "selection", text: "needle", note: "Plan", section: "Next" }),
+  } });
+  let range = null;
+  h.roots.searchinput.setSelectionRange = (start, end) => {
+    range = [start, end];
+    h.roots.searchinput.selectionStart = start;
+    h.roots.searchinput.selectionEnd = end;
+  };
+  h.feature.bind(); h.feature.open(); await settle();
+  assert.deepEqual(range, [0, 6]);
+  assert.match(h.roots.searchtokens.innerHTML, /Plan/);
+});
+
+test("a Genie ask carries bounded context only after Enter", async () => {
+  const calls = [];
+  const h = createFeature({ extraDeps: {
+    captureContext: () => ({ kind: "selection", text: "needle", note: "Draft plan", section: "Next", noteId: "note-a", sectionId: "sec-a", originalBody: "needle" }),
+    api: async (path, opts = {}) => {
+      calls.push([path, opts]);
+      if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+      if (path.endsWith("/answers?after=0&steps=1")) return { next: 0, answers: [], busy: false };
+      return {};
+    },
+  } });
+  h.feature.bind(); h.feature.open(); await settle();
+  await inputSearch(h, "Ada: count files"); await settle();
+  assert.equal(calls.filter(([path]) => path.endsWith("/ask")).length, 0);
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  await settle();
+  const ask = calls.find(([path]) => path.endsWith("/ask"));
+  assert.ok(ask);
+  assert.deepEqual(JSON.parse(ask[1].body), {
+    text: "count files", context: { kind: "selection", text: "needle", note: "Draft plan", section: "Next" },
+  });
+});
+
+test("a clipped note context renders its bounded-context notice", async () => {
+  const h = findFlow({ captureContext: () => ({ kind: "selection", text: "x".repeat(8001), note: "Draft", section: "Next" }) });
+  await settle();
+  assert.match(h.roots.searchtokens.innerHTML, /class="geniecontextcut"/);
+  assert.match(h.roots.searchtokens.innerHTML, /Cut · 8,000/);
+  h.feature.destroy();
+});
+
+test("removing context from an active Genie clears its ask context without asking", async () => {
+  const calls = [];
+  const h = createFeature({ extraDeps: {
+    captureContext: () => ({ kind: "selection", text: "private synthetic text", note: "Plan", section: "Next" }),
+    api: async (path, opts = {}) => { calls.push([path, opts]); return { genies: [{ name: "Ada", default: true }] }; },
+  } });
+  h.feature.bind(); h.feature.open(); await settle(); await inputSearch(h, "Ada:");
+  assert.match(h.roots.searchtokens.innerHTML, /Selection/);
+  const remove = { closest: selector => selector === "[data-context-remove]" ? remove : null };
+  h.roots.searchtokens.dispatch("click", { target: remove });
+  assert.doesNotMatch(h.roots.searchtokens.innerHTML, /Selection/);
+  assert.equal(calls.some(([path]) => path.endsWith("/ask")), false);
+  h.feature.destroy();
+});
+
+test("Enter replaces only the selected note span through the hash guard and Undo restores it", async () => {
+  const calls = [], toasts = [];
+  let asked = false, askCount = 0;
+  const context = { kind: "selection", text: "def", note: "Draft plan", section: "Next",
+    noteId: "note-a", sectionId: "sec-a", originalBody: "abc def ghi", start: 4, end: 7 };
+  const h = createFeature({ extraDeps: {
+    captureContext: () => context,
+    replaceNoteContext: async (...args) => { calls.push(args); },
+    toast: (...args) => toasts.push(args),
+    api: async (path, opts = {}) => {
+      if (path === "/api/genies") return { genies: [{ name: "Ada", default: true, node_id: "node-snapshot" }] };
+      if (path.endsWith("/ask")) { asked = true; askCount++; return {}; }
+      if (path.includes("/answers?")) return asked
+        ? { answers: [{ seq: 1, question: "rewrite", text: "X" }], next: 1, busy: false }
+        : { answers: [], next: 0, busy: false };
+      return {};
+    },
+  } });
+  h.feature.bind(); h.feature.open(); await settle();
+  await inputSearch(h, "Ada: rewrite");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  assert.match(h.roots.searchfeed.innerHTML, /class="genieanswer/, `answer should render; feed=${h.roots.searchfeed.innerHTML}; ask count=${calls.length}`);
+  h.roots.searchoverlay.dispatch("keydown", { key: "ArrowDown", preventDefault(){}, stopPropagation(){} });
+  assert.equal(h.roots.searchpanel.dataset.zone, "list", "↓ selects the note answer row");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  for (let i = 0; i < 200 && calls.length < 1; i++) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(calls.length, 1, `calls=${JSON.stringify(calls)} toasts=${JSON.stringify(toasts)}`);
+  assert.equal(calls[0][0], "note-a");
+  assert.equal(calls[0][1], "sec-a");
+  assert.equal(calls[0][2], "abc X ghi");
+  assert.equal(calls[0][3].length, 64, "the replacement carries a SHA-256 compare hash");
+  assert.equal(calls[0][4], "node-snapshot", "the original saved Genie node binds its durable snapshot");
+  assert.equal(askCount, 1, "replacement does not send an additional model turn");
+  assert.equal(toasts[0][0], "Replaced · ");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  for (let i = 0; i < 200 && calls.length < 2; i++) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(calls[1][2], "abc X ghi", "a second replacement clears the prior Undo timer");
+  await toasts[1][1].onClick();
+  for (let i = 0; i < 200 && calls.length < 3; i++) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(calls[2][2], "abc def ghi", "Undo restores the exact original body");
+  assert.equal(calls[2].length, 4, "Undo remains an ordinary compare-hash save without a new snapshot");
+  assert.equal(askCount, 1, "Undo does not send a model turn");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  for (let i = 0; i < 200 && calls.length < 4; i++) await new Promise(resolve => setTimeout(resolve, 10));
+  const keydown = h.document._listeners.keydown.find(item => item.fn)?.fn;
+  assert.equal(typeof keydown, "function");
+  keydown({ key: "z", metaKey: false, ctrlKey: false, altKey: false, preventDefault(){}, stopPropagation(){} });
+  keydown({ key: "z", metaKey: true, ctrlKey: false, altKey: false, preventDefault(){}, stopPropagation(){} });
+  for (let i = 0; i < 200 && calls.length < 5; i++) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(calls[4][2], "abc def ghi", "⌘Z uses the same guarded restore");
+  keydown({ key: "z", metaKey: true, ctrlKey: false, altKey: false, preventDefault(){}, stopPropagation(){} });
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  for (let i = 0; i < 200 && calls.length < 6; i++) await new Promise(resolve => setTimeout(resolve, 10));
+  h.flush(3000);
+});
+
+test("⌘C copies an answer while note context is attached", async () => {
+  const copies = [];
+  let asked = false;
+  const h = createFeature({ extraDeps: {
+    captureContext: () => ({ kind: "selection", text: "def", note: "Draft plan", section: "Next", noteId: "note-a", sectionId: "sec-a", originalBody: "abc def", start: 4, end: 7 }),
+    copyText: text => copies.push(text),
+    api: async path => {
+      if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+      if (path.endsWith("/ask")) { asked = true; return {}; }
+      if (path.includes("/answers?")) return asked ? { answers: [{ seq: 1, text: "Answer" }], next: 1, busy: false } : { answers: [], next: 0, busy: false };
+      return {};
+    },
+  } });
+  h.feature.bind(); h.feature.open(); await settle();
+  await inputSearch(h, "Ada: rewrite");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  h.roots.searchoverlay.dispatch("keydown", { key: "c", metaKey: true, preventDefault(){}, stopPropagation(){} });
+  assert.deepEqual(copies, ["Answer"]);
+});
+
+test("note replacement conflicts and failures report the correct short outcome", async () => {
+  for (const failure of [{ status: 409 }, { status: 500 }]) {
+    const toasts = [];
+    let asked = false;
+    const h = createFeature({ extraDeps: {
+      captureContext: () => ({ kind: "selection", text: "old", note: "Plan", section: "Next",
+        noteId: "note-a", sectionId: "sec-a", originalBody: "old", start: 0, end: 3 }),
+      replaceNoteContext: async () => { throw failure; },
+      toast: (...args) => toasts.push(args),
+      api: async path => {
+        if (path === "/api/genies") return { genies: [{ name: "Ada", default: true, node_id: "genie-node" }] };
+        if (path.endsWith("/ask")) { asked = true; return {}; }
+        if (path.includes("/answers?")) return asked ? { answers: [{ seq: 1, text: "new" }], next: 1, busy: false } : { answers: [], next: 0, busy: false };
+        return {};
+      },
+    } });
+    h.feature.bind(); h.feature.open(); await settle();
+    await inputSearch(h, "Ada: rewrite");
+    h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+    h.roots.searchoverlay.dispatch("keydown", { key: "ArrowDown", preventDefault(){}, stopPropagation(){} });
+    h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+    for (let i = 0; i < 200 && !toasts.length && !h.roots.searchfeed.innerHTML.includes("The note changed"); i++)
+      await new Promise(resolve => setTimeout(resolve, 10));
+    if (failure.status === 409) {
+      assert.match(h.roots.searchfeed.innerHTML, /The note changed — copy instead/);
+      assert.equal(toasts.length, 0);
+    } else assert.deepEqual(toasts, [["Could not replace the note."]]);
+    h.feature.destroy();
+  }
+});
+
+test("note replacement refuses a missing Genie binding with or without an optional toast", async () => {
+  for (const withToast of [true, false]) {
+    let asked = false, replaces = 0;
+    const toasts = [];
+    const deps = {
+      captureContext: () => ({ kind: "selection", text: "old", note: "Plan", section: "Next",
+        noteId: "note-a", sectionId: "sec-a", originalBody: "old", start: 0, end: 3 }),
+      replaceNoteContext: async () => { replaces++; },
+      api: async path => {
+        if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+        if (path.endsWith("/ask")) { asked = true; return {}; }
+        if (path.includes("/answers?")) return asked ? { answers: [{ seq: 1, text: "new" }], next: 1 } : { answers: [], next: 0 };
+        return {};
+      },
+    };
+    if (withToast) deps.toast = (...args) => toasts.push(args);
+    const h = createFeature({ extraDeps: deps });
+    h.feature.bind(); h.feature.open(); await settle(); await inputSearch(h, "Ada: rewrite");
+    h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+    h.roots.searchoverlay.dispatch("keydown", { key: "ArrowDown", preventDefault(){}, stopPropagation(){} });
+    h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+    for (let i = 0; i < 100 && !replaces && !toasts.length; i++) await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(replaces, 0, "an unbound Genie never writes the note");
+    if (withToast) assert.deepEqual(toasts, [["Could not replace the note."]]);
+    h.feature.destroy();
+  }
+});
+
+test("GW20 a successful idle answer poll preserves note conflict feedback", async () => {
+  let asked = false;
+  const h = createFeature({ extraDeps: {
+    captureContext: () => ({ kind: "selection", text: "old", note: "Plan", section: "Next",
+      noteId: "note-a", sectionId: "sec-a", originalBody: "old", start: 0, end: 3 }),
+    replaceNoteContext: async () => { throw { status: 409 }; },
+    api: async path => {
+      if (path === "/api/genies") return { genies: [{ name: "Ada", default: true, node_id: "genie-node" }] };
+      if (path.endsWith("/ask")) { asked = true; return {}; }
+      if (path.includes("/answers?")) return asked
+        ? { answers: [{ seq: 1, text: "new" }], next: 1, busy: false }
+        : { answers: [], next: 0, busy: false };
+      return {};
+    },
+  } });
+  h.feature.bind(); h.feature.open(); await settle();
+  await inputSearch(h, "Ada: rewrite");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  h.roots.searchoverlay.dispatch("keydown", { key: "ArrowDown", preventDefault(){}, stopPropagation(){} });
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  for (let i = 0; i < 200 && !h.roots.searchfeed.innerHTML.includes("The note changed"); i++) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.match(h.roots.searchfeed.innerHTML, /The note changed — copy instead/, "the failed stale save explains the safe next action");
+  h.flush(1000); await settle();
+  assert.match(h.roots.searchfeed.innerHTML, /The note changed — copy instead/, "an unrelated successful idle poll preserves that refusal");
+  h.feature.destroy();
+});
+
+test("G4 GW-15 a stale replacement response after close is ignored", async () => {
+  let release; const pending = new Promise((resolve, reject) => { release = () => reject({ status: 500 }); });
+  let resetClosed;
+  const resetComplete = new Promise(resolve => { resetClosed = resolve; });
+  const toasts = [];
+  const h = createFeature({ extraDeps: {
+    captureContext: () => ({ kind: "selection", text: "x", note: "Plan", section: "Next", noteId: "note-a", sectionId: "sec-a", originalBody: "x", start: 0, end: 1 }),
+    replaceNoteContext: () => pending,
+    toast: (...args) => toasts.push(args),
+    api: async path => path === "/api/genies" ? { genies: [{ name: "Ada", default: true, node_id: "genie-node" }] } : path.endsWith("/ask") ? {} : path.includes("/answers?") ? { answers: [{ seq: 1, text: "y" }], next: 1, busy: false } : path.endsWith("/reset") ? (resetClosed(), {}) : {},
+  }});
+  h.feature.bind(); h.feature.open(); await settle(); await inputSearch(h, "Ada: rewrite");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  h.roots.searchoverlay.dispatch("keydown", { key: "ArrowDown", preventDefault(){}, stopPropagation(){} });
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  await new Promise(resolve => setTimeout(resolve, 10)); h.feature.close();
+  await resetComplete; await settle();
+  assert.equal(h.roots.searchoverlay.hidden, true, "the dismissal must finish before the stale write rejects");
+  release(); await settle();
+  assert.deepEqual(toasts, [], "a failed write from the dismissed Genie visit cannot show stale failure UI");
+  h.feature.destroy();
+});
+
+test("search focus uses the animation-frame timeout fallback when the shell omits it", () => {
+  const h = createFeature({ extraDeps: { requestAnimationFrame: null } });
+  h.feature.bind(); h.feature.open();
+  assert.notEqual(h.document.activeElement, h.roots.searchinput, "focus waits for the scheduled animation-frame fallback");
+  h.flush(0);
+  assert.equal(h.document.activeElement, h.roots.searchinput, "opening Find leaves keyboard focus in its search field");
+  h.feature.destroy();
+});
+
+test("closing during note replacement hashing keeps the Genie identity fence", async () => {
+  let asked = false, replaces = 0;
+  const h = createFeature({ extraDeps: {
+    captureContext: () => ({ kind: "section", text: "before", note: "Plan", section: "Next",
+      noteId: "note-a", sectionId: "sec-a", originalBody: "before" }),
+    replaceNoteContext: async () => { replaces++; },
+    api: async path => {
+      if (path === "/api/genies") return { genies: [{ name: "Ada", default: true, node_id: "node-a" }] };
+      if (path.endsWith("/ask")) { asked = true; return {}; }
+      if (path.includes("/answers?")) return asked ? { answers: [{ seq: 1, text: "after" }], next: 1 } : { answers: [], next: 0 };
+      return {};
+    },
+  } });
+  h.feature.bind(); h.feature.open(); await settle(); await inputSearch(h, "Ada: rewrite");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  h.roots.searchoverlay.dispatch("keydown", { key: "ArrowDown", preventDefault(){}, stopPropagation(){} });
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  h.feature.close(); await settle();
+  assert.equal(replaces, 0, "the asynchronous hash result cannot write after the Genie session closes");
+  h.feature.destroy();
+});
+
+test("section replacement and Undo failures use the whole-section hash path", async () => {
+  for (const failure of [{ status: 409 }, { status: 500 }]) for (const answerText of ["new", ""]) {
+    let asked = false, replaces = 0;
+    const calls = [], toasts = [];
+    const h = createFeature({ extraDeps: {
+      captureContext: () => ({ kind: "section", text: "", note: "Plan", section: "Next",
+        noteId: "note-a", sectionId: "sec-a", originalBody: "" }),
+      replaceNoteContext: async (...args) => { calls.push(args); if (replaces++ > 0) throw failure; },
+      toast: (...args) => toasts.push(args),
+      api: async path => {
+        if (path === "/api/genies") return { genies: [{ name: "Ada", default: true, node_id: "genie-node" }] };
+        if (path.endsWith("/ask")) { asked = true; return {}; }
+        if (path.includes("/answers?")) return asked ? { answers: [{ seq: 1, text: answerText }], next: 1, busy: false } : { answers: [], next: 0, busy: false };
+        return {};
+      },
+    } });
+    h.feature.bind(); h.feature.open(); await settle(); await inputSearch(h, "Ada: rewrite");
+    h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+    h.roots.searchoverlay.dispatch("keydown", { key: "ArrowDown", preventDefault(){}, stopPropagation(){} });
+    h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+    for (let i = 0; i < 200 && calls.length === 0; i++) await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(calls[0][2], answerText, "section context replaces the complete prior body");
+    assert.equal(calls[0][3].length, 64);
+    await toasts[0][1].onClick();
+    for (let i = 0; i < 200 && toasts.length < 2; i++) await new Promise(resolve => setTimeout(resolve, 10));
+    if (failure.status === 409) assert.equal(toasts[1][0], "The note changed — copy instead");
+    else assert.equal(toasts[1][0], "Could not undo the replacement.");
+    await toasts[0][1].onClick(); /* already consumed: guarded no-op */
+    h.feature.destroy();
+  }
+});
+
+test("stale answer polls and rejections are ignored after the Genie closes", async () => {
+  for (const reject of [false, true]) {
+    let answerReads = 0, pending;
+    const h = createFeature({ extraDeps: {
+      api: async path => {
+        if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+        if (path.endsWith("/warm")) return {};
+        if (path.includes("/answers?")) {
+          answerReads++;
+          if (answerReads === 1) return { answers: [], next: 0, busy: false };
+          return new Promise((resolve, rejectPromise) => { pending = { resolve, reject: rejectPromise }; });
+        }
+        if (path.endsWith("/ask")) return {};
+        return {};
+      },
+    } });
+    h.feature.bind(); h.feature.open(); await settle(); await inputSearch(h, "Ada: status"); await settle();
+    h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+    for (let i = 0; i < 200 && !pending; i++) await new Promise(resolve => setTimeout(resolve, 5));
+    assert.ok(pending, "the post-ask answer poll is pending");
+    h.roots.searchoverlay.dispatch("keydown", { key: "Escape", preventDefault(){}, stopPropagation(){} });
+    if (reject) pending.reject(new Error("synthetic poll failure"));
+    else pending.resolve({ answers: [{ seq: 1, text: "late" }], next: 1, busy: false });
+    await new Promise(resolve => setTimeout(resolve, 5));
+    assert.equal(h.roots.searchoverlay.hidden, true);
+    assert.doesNotMatch(h.roots.searchfeed.innerHTML, /late|Answers are temporarily unavailable/,
+      "a closed visit cannot render a stale answer or error");
+    h.feature.destroy();
+  }
+});
+
+test("GW40 Enter settles its owned cold-start progress after the final answer", async () => {
+  let releaseWarm;
+  const warm = new Promise(resolve => { releaseWarm = resolve; });
+  let asked = false;
+  const h = createFeature({ extraDeps: { api: async path => {
+    if (path === "/api/genies") return { genies: [{ id: "ada-id", name: "Ada", default: true, node_id: "node-ada" }] };
+    if (path.endsWith("/warm")) return warm;
+    if (path.endsWith("/ask")) { asked = true; return {}; }
+    if (path.includes("/answers?")) return asked
+      ? { answers: [{ seq: 1, text: "Synthetic final" }], next: 1, busy: false }
+      : { answers: [], next: 0, busy: false };
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle();
+  await inputSearch(h, "Ada: count files");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  releaseWarm({}); await settle();
+  assert.match(h.roots.searchfeed.innerHTML, /Synthetic final/);
+  assert.doesNotMatch(h.roots.searchfeed.innerHTML, /class="genieprogress"/, "completed owned preparation must not leave the bar spinning");
+  h.feature.destroy();
+});
+
+test("GW42 a confirmed deleted stable Genie id can close its old bar", async () => {
+  let deleted = false;
+  const api = async path => {
+    if (path === "/api/genies") return { genies: deleted ? [] : [{ id: "ada-id", name: "Ada", default: true }] };
+    if (path.endsWith("/reset")) throw Object.assign(new Error("not found"), { status: 404 });
+    return {};
+  };
+  const h = createFeature({ extraDeps: { api } });
+  h.feature.bind(); h.feature.open(); await settle();
+  await inputSearch(h, "Ada:");
+  // Another view successfully deleted the stable definition while this bar remained open.
+  deleted = true;
+  h.roots.searchoverlay.dispatch("keydown", { key: "Escape", preventDefault(){}, stopPropagation(){} });
+  await settle();
+  assert.equal(h.roots.searchoverlay.hidden, true, "a current list confirming the id is gone makes reset unnecessary");
+  h.feature.destroy();
+});
+
+test("GW43 an Allow-triggered poll owns same-question status over an older pending reply", async () => {
+  let releaseOld, releaseCurrent;
+  let polls = 0, allow = false, asked = false;
+  const calls = [];
+  const h = createFeature({ extraDeps: { api: async path => {
+    calls.push(path);
+    if (path === "/api/genies") return { genies: [{ id: "ada-id", name: "Ada", default: true, node_id: "node-ada" }] };
+    if (path.endsWith("/ask")) { asked = true; return {}; }
+    if (path.endsWith("/key")) { allow = true; return {}; }
+    if (path.includes("/answers?")) {
+      polls++;
+      if (!asked) return { answers: [], busy: false, next: 0,
+        pending_permission: { request_id: "p1", title: "Read", options: [{ key: "y", kind: "allow" }] } };
+      if (!releaseOld) return new Promise(resolve => { releaseOld = resolve; });
+      if (allow && !releaseCurrent) return new Promise(resolve => { releaseCurrent = resolve; });
+      return allow ? { answers: [{ seq: 1, text: "Synthetic final" }], next: 1, busy: false }
+        : { answers: [], next: 0, busy: true, pending_permission: { request_id: "p1", title: "Read", options: [{ key: "y", kind: "allow" }] } };
+    }
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle(); await inputSearch(h, "Ada: inspect");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  for (let i = 0; i < 30 && !releaseOld; i++) await Promise.resolve();
+  assert.equal(typeof releaseOld, "function", `the older same-question poll is pending; calls=${JSON.stringify(calls)}`);
+  h.roots.searchoverlay.dispatch("keydown", { key: "ArrowDown", preventDefault(){}, stopPropagation(){} });
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  releaseOld({ answers: [], busy: true, next: 0,
+    pending_permission: { request_id: "p1", title: "Read", options: [{ key: "y", kind: "allow" }] } });
+  for (let i = 0; i < 30 && !releaseCurrent; i++) await Promise.resolve();
+  assert.equal(typeof releaseCurrent, "function", "the action's authoritative poll follows the older request");
+  assert.doesNotMatch(h.roots.searchfeed.innerHTML, /geniepermission/, "older permission state cannot repaint after Allow");
+  assert.equal(h.roots.searchinput.readOnly, true, "older busy state cannot unlock while authoritative poll is pending");
+  releaseCurrent({ answers: [{ seq: 1, text: "Synthetic final" }], next: 1, busy: false }); await settle();
+  assert.equal(h.roots.searchinput.readOnly, false);
+  assert.match(h.roots.searchfeed.innerHTML, /Synthetic final/);
+  h.feature.destroy();
+});
+
+test("a poll queued behind a pending Genie read is canceled when the visit closes", async () => {
+  let releaseOld, asks = false, allowed = false, polls = 0;
+  const calls = [];
+  const h = createFeature({ extraDeps: { api: async path => {
+    calls.push(path);
+    if (path === "/api/genies") return { genies: [{ id: "ada-id", name: "Ada", default: true, node_id: "node-ada" }] };
+    if (path.endsWith("/ask")) { asks = true; return {}; }
+    if (path.endsWith("/key")) { allowed = true; return {}; }
+    if (path.endsWith("/stop") || path.endsWith("/reset")) return {};
+    if (path.includes("/answers?")) {
+      polls++;
+      if (!asks) return { answers: [], busy: false, next: 0,
+        pending_permission: { request_id: "p1", title: "Read", options: [{ key: "y", kind: "allow" }] } };
+      if (!releaseOld) return new Promise(resolve => { releaseOld = resolve; });
+      return allowed ? { answers: [], busy: true, next: 0 } : { answers: [], busy: true, next: 0 };
+    }
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle(); await inputSearch(h, "Ada: inspect");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  for (let i = 0; i < 30 && !releaseOld; i++) await Promise.resolve();
+  assert.equal(typeof releaseOld, "function", "the current answer read is pending");
+  h.roots.searchoverlay.dispatch("keydown", { key: "ArrowDown", preventDefault(){}, stopPropagation(){} });
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  h.feature.close(true);
+  for (let i = 0; i < 30 && !h.roots.searchoverlay.hidden; i++) await settle();
+  assert.equal(h.roots.searchoverlay.hidden, true, "the close completes while its earlier read is pending");
+  releaseOld({ answers: [], busy: true, next: 0,
+    pending_permission: { request_id: "p1", title: "Read", options: [{ key: "y", kind: "allow" }] } });
+  await settle(40);
+  assert.equal(polls, 3, `the queued request checks visit ownership before making another GET; calls=${JSON.stringify(calls)}`);
+  assert.equal(h.roots.searchoverlay.hidden, true);
+  h.feature.destroy();
+});
+
+test("GW44 terminal API failure keeps the accepted question for one explicit retry", async () => {
+  let asks = 0, answerReads = 0;
+  const askTexts = [];
+  const h = createFeature({ extraDeps: { api: async (path, opts = {}) => {
+    if (path === "/api/genies") return { genies: [{ id: "ada-id", name: "Ada", default: true, node_id: "node-ada" }] };
+    if (path.endsWith("/ask")) { asks++; askTexts.push(JSON.parse(opts.body).text); return {}; }
+    if (path.includes("/answers?")) {
+      answerReads++;
+      return asks === 1
+        ? { answers: [{ seq: 1, text: "Synthetic provider limit" }], busy: false, next: 2, terminal_error: "rate_limit" }
+        : asks === 2
+          ? { answers: [{ seq: 3, text: "Genuine retry final" }], busy: false, next: 4 }
+          : { answers: [], busy: false, next: 0 };
+    }
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle(); await inputSearch(h, "Ada: inspect quota");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  assert.equal(asks, 1, "terminal provider error never retries automatically");
+  assert.equal(h.roots.searchinput.value, "inspect quota", "the exact accepted question remains available");
+  assert.match(h.roots.searchfeed.innerHTML, /provider limit|quota|Try again/i, "the failure is short and actionable");
+  assert.doesNotMatch(h.roots.searchfeed.innerHTML, /Synthetic provider limit/, "the mirrored API-error event is never rendered as an answer row");
+  await inputSearch(h, "edited retry wording");
+  h.flush(1000); await settle();
+  assert.ok(answerReads >= 2, "the failed status is re-read while the bar is idle");
+  assert.equal(asks, 1, "repeated idle polling does not resend a terminally failed question");
+  assert.equal(h.roots.searchinput.value, "edited retry wording", "a repeated failure poll preserves the user's retry edit");
+  assert.doesNotMatch(h.roots.searchfeed.innerHTML, /Synthetic provider limit/, "repeated error polls never restore the failed row as an answer");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  assert.equal(asks, 2, "only a second explicit Enter retries");
+  assert.deepEqual(askTexts, ["inspect quota", "edited retry wording"], "the explicit retry sends the edited text");
+  assert.match(h.roots.searchfeed.innerHTML, /Genuine retry final/, "a genuine final answer from an explicit retry remains available");
+  h.feature.destroy();
+});
+
+test("a later terminal poll removes only its provisional error row and keeps the prior answer", async () => {
+  let asks = 0, secondPolls = 0;
+  const h = createFeature({ extraDeps: { api: async (path, opts = {}) => {
+    if (path === "/api/genies") return { genies: [{ id: "ada-id", name: "Ada", default: true, node_id: "node-ada" }] };
+    if (path.endsWith("/ask")) { asks++; return {}; }
+    if (path.includes("/answers?")) {
+      if (asks === 1) return { answers: [{ seq: 1, text: "First successful answer" }], busy: false, next: 2 };
+      if (asks === 2) {
+        secondPolls++;
+        const answer = { seq: 3, text: "Synthetic provider limit" };
+        return secondPolls === 1
+          ? { answers: [answer], busy: true, next: 4 }
+          : { answers: [answer], busy: false, next: 4, terminal_error: "rate_limit" };
+      }
+      return { answers: [], busy: false, next: 0 };
+    }
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle(); await inputSearch(h, "Ada: first question");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  assert.match(h.roots.searchfeed.innerHTML, /First successful answer/);
+  await inputSearch(h, "second question");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  assert.match(h.roots.searchfeed.innerHTML, /Synthetic provider limit/, "the mirrored row may arrive before its terminal marker");
+  assert.match(h.roots.searchfeed.innerHTML, /First successful answer/, "the first question's answer remains in history");
+  h.flush(1000); await settle(40);
+  assert.ok(secondPolls >= 2, "the later poll delivered the terminal marker");
+  assert.match(h.roots.searchfeed.innerHTML, /provider limit|Try again/i, "the current question remains an actionable failure");
+  assert.match(h.roots.searchfeed.innerHTML, /First successful answer/, "terminal cleanup preserves the prior question's answer");
+  assert.doesNotMatch(h.roots.searchfeed.innerHTML, /Synthetic provider limit/, "the current failed row is removed from answer actions");
+  assert.equal(asks, 2, "polling the terminal marker never sends another question");
+  h.feature.destroy();
+});
+
+test("an idle poll from the prior question cannot unlock or populate a newly accepted question", async () => {
+  let releaseOldPoll;
+  let asks = 0, answerReads = 0;
+  const h = createFeature({ extraDeps: { api: async path => {
+    if (path === "/api/genies") return { genies: [{ id: "ada-id", name: "Ada", default: true, node_id: "node-ada" }] };
+    if (path.endsWith("/warm")) return {};
+    if (path.endsWith("/ask")) { asks++; return {}; }
+    if (path.includes("/answers?")) {
+      answerReads++;
+      if (asks === 1 && answerReads === 4) return new Promise(resolve => { releaseOldPoll = resolve; });
+      if (asks === 1 && answerReads > 4) return { answers: [{ seq: 1, text: "First question answer" }], next: 1, busy: false };
+      if (asks === 2) return { answers: [], next: 1, busy: true };
+      return { answers: [], next: 0, busy: false };
+    }
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle(); await inputSearch(h, "Ada: first");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  h.flush(1000); await settle();
+  assert.equal(typeof releaseOldPoll, "function", "the prior idle poll is in flight");
+  await inputSearch(h, "second");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  assert.equal(asks, 2);
+  assert.equal(h.roots.searchinput.readOnly, true, "the accepted second question is locked");
+  releaseOldPoll({ answers: [{ seq: 2, text: "Late first-question alternative" }], next: 2, busy: false }); await settle();
+  assert.equal(h.roots.searchinput.readOnly, true, "late prior idle status cannot unlock the second question");
+  assert.doesNotMatch(h.roots.searchfeed.innerHTML, /Late first-question alternative/, "a prior owner answer is never attributed to the second question");
+  h.feature.destroy();
+});
+
+test("GW42 a deleted active Genie owner can close after its stop reports missing", async () => {
+  let deleted = false, asked = false;
+  const h = createFeature({ extraDeps: { api: async path => {
+    if (path === "/api/genies") return { genies: deleted ? [] : [{ id: "ada-id", name: "Ada", default: true, node_id: "node-ada" }] };
+    if (path.endsWith("/ask")) { asked = true; return {}; }
+    if (path.endsWith("/stop")) { deleted = true; throw Object.assign(new Error("missing"), { status: 404 }); }
+    if (path.includes("/answers?")) return { answers: [], busy: asked, next: 0 };
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle(); await inputSearch(h, "Ada: stop later");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  assert.equal(h.roots.searchinput.readOnly, true);
+  h.roots.searchoverlay.dispatch("keydown", { key: "Escape", preventDefault(){}, stopPropagation(){} }); await settle();
+  assert.equal(h.roots.searchoverlay.hidden, true, "stable-id absence confirms the owner was deleted by the other view");
+  h.feature.destroy();
+});
+
+test("GW42 a definition deleted during reset can close after reset reports missing", async () => {
+  let deleted = false, asked = false;
+  const h = createFeature({ extraDeps: { api: async path => {
+    if (path === "/api/genies") return { genies: deleted ? [] : [{ id: "ada-id", name: "Ada", default: true }] };
+    if (path.endsWith("/ask")) { asked = true; return {}; }
+    if (path.endsWith("/reset")) { deleted = true; throw Object.assign(new Error("missing"), { status: 404 }); }
+    if (path.includes("/answers?")) return { answers: [], busy: false, next: asked ? 1 : 0 };
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle(); await inputSearch(h, "Ada: reset later");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  h.roots.searchoverlay.dispatch("keydown", { key: "Escape", preventDefault(){}, stopPropagation(){} }); await settle();
+  assert.equal(h.roots.searchoverlay.hidden, true, "the confirming list distinguishes deletion from reset failure");
+  h.feature.destroy();
+});
+
+test("a Genie rename follows stable identity while an unreadable current list keeps recovery visible", async () => {
+  for (const outcome of ["renamed", "unreadable", "invalid", "name-fallback", "name-missing"]) {
+    let renamed = false, lookupFails = false, lookups = 0;
+    const calls = [];
+    const h = createFeature({ extraDeps: { api: async path => {
+      calls.push(path);
+      if (path === "/api/genies") {
+        lookups++;
+        if (lookupFails) {
+          if (outcome === "unreadable") throw new Error("synthetic config read failure");
+          if (outcome === "invalid") return { genies: null };
+        }
+        const genie = { name: renamed ? "Bea" : "Ada", default: true };
+        if (outcome !== "name-fallback" && outcome !== "name-missing") genie.id = "ada-id";
+        return { genies: [genie] };
+      }
+      if (path.endsWith("/ask")) return {};
+      return {};
+    } } });
+    h.feature.bind(); h.feature.open(); await settle(); await inputSearch(h, "Ada: check");
+    if (outcome === "renamed") {
+      renamed = true;
+      h.roots.searchoverlay.dispatch("keydown", { key: "Escape", preventDefault(){}, stopPropagation(){} }); await settle();
+      assert.ok(calls.includes("/api/genies/Bea/reset"), "reset follows the current name for the same stable id");
+      assert.equal(h.roots.searchoverlay.hidden, true);
+    } else if (outcome === "name-fallback") {
+      h.roots.searchoverlay.dispatch("keydown", { key: "Escape", preventDefault(){}, stopPropagation(){} }); await settle();
+      assert.ok(calls.includes("/api/genies/Ada/reset"), "legacy name-only ownership still resolves the current Genie");
+      assert.equal(h.roots.searchoverlay.hidden, true);
+    } else if (outcome === "name-missing") {
+      renamed = true;
+      h.roots.searchoverlay.dispatch("keydown", { key: "Escape", preventDefault(){}, stopPropagation(){} }); await settle();
+      assert.equal(calls.some(path => path.endsWith("/reset")), false, "a name-only mismatch never resets another Genie");
+      assert.equal(h.roots.searchoverlay.hidden, true);
+    } else {
+      lookupFails = true;
+      h.roots.searchoverlay.dispatch("keydown", { key: "Escape", preventDefault(){}, stopPropagation(){} }); await settle();
+      assert.equal(h.roots.searchoverlay.hidden, false, `${outcome} current-list failure retains a retryable visit`);
+      assert.match(h.roots.searchfeed.innerHTML, /Could not check Ada\. Try again\./);
+      assert.equal(calls.some(path => path.endsWith("/reset")), false, "unknown ownership never guesses a reset target");
+    }
+    h.feature.destroy();
+  }
+});
+
+test("chip removal keeps the Genie visit when its current definition cannot be checked", async () => {
+  let lookups = 0;
+  const calls = [];
+  const h = createFeature({ extraDeps: { api: async path => {
+    calls.push(path);
+    if (path === "/api/genies") {
+      lookups++;
+      if (lookups > 1) throw new Error("synthetic current-list failure");
+      return { genies: [{ name: "Ada", default: true }] };
+    }
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle();
+  await inputSearch(h, "Ada: inspect");
+  const remove = { closest(sel){ return sel === "[data-genie-remove]" ? this : null; } };
+  h.roots.searchtokens.dispatch("click", { target: remove }); await settle();
+  assert.equal(h.roots.searchpanel.dataset.mode, "genie", "an unreadable ownership list preserves the retryable visit");
+  assert.match(h.roots.searchfeed.innerHTML, /Could not check Ada\. Try again\./);
+  assert.equal(calls.some(path => path.endsWith("/reset")), false, "unknown ownership does not guess a reset target");
+  h.feature.destroy();
+});
+
+test("a failed current Genie answer poll shows its retry status without another send", async () => {
+  let asks = 0;
+  const h = createFeature({ extraDeps: { api: async path => {
+    if (path === "/api/genies") return { genies: [{ id: "ada-id", name: "Ada", default: true }] };
+    if (path.endsWith("/ask")) { asks++; return {}; }
+    if (path.includes("/answers?")) {
+      if (asks) throw new Error("synthetic read failure");
+      return { answers: [], next: 0, busy: false };
+    }
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle(); await inputSearch(h, "Ada: status");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  assert.equal(asks, 1);
+  assert.match(h.roots.searchfeed.innerHTML, /Answers are temporarily unavailable/);
+  h.feature.destroy();
+});
+
+test("note replacement reports unavailable hashing instead of sending a patch", async () => {
+  const toasts = [];
+  let asked = false, replaces = 0;
+  const h = createFeature({ extraDeps: {
+    captureContext: () => ({ kind: "selection", text: "old", note: "Plan", section: "Next",
+      noteId: "note-a", sectionId: "sec-a", originalBody: "old", start: 0, end: 3 }),
+    replaceNoteContext: async () => { replaces++; },
+    toast: (...args) => toasts.push(args),
+    api: async path => {
+      if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+      if (path.endsWith("/ask")) { asked = true; return {}; }
+      if (path.includes("/answers?")) return asked ? { answers: [{ seq: 1, text: "new" }], next: 1, busy: false } : { answers: [], next: 0, busy: false };
+      return {};
+    },
+  } });
+  const original = globalThis.TextEncoder;
+  Object.defineProperty(globalThis, "TextEncoder", { configurable: true, writable: true, value: undefined });
+  try {
+    h.feature.bind(); h.feature.open(); await settle(); await inputSearch(h, "Ada: rewrite");
+    h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+    h.roots.searchoverlay.dispatch("keydown", { key: "ArrowDown", preventDefault(){}, stopPropagation(){} });
+    h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+    for (let i = 0; i < 200 && !toasts.length; i++) await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(replaces, 0);
+    assert.equal(toasts[0][0], "Could not replace the note.");
+  } finally {
+    Object.defineProperty(globalThis, "TextEncoder", { configurable: true, writable: true, value: original });
+    h.feature.destroy();
+  }
 });

@@ -44,7 +44,10 @@ import {
   closeTokens, MAX_INPUT, keyCompletion, completionKeyAction, newCommand,
 } from "./find-query.js";
 import * as nav from "./find-nav.js";
+import { parseGenieCommand, genieNameCompletion, genieBarAction, genieFeedHTML,
+  captureGenieContext, plainSearchSeed, addContextToVisit, genieAskContext } from "./genie-bar.js";
 import { assetInlineHTML, isImageName, isTextName, fileFormatLabel } from "./asset-preview.js";
+import { sha256Hex } from "./people-preparation.js";
 
 /* ---------- public constants ---------- */
 
@@ -869,6 +872,17 @@ export function createSearchFeature(deps){
      the field shows while ↑/↓ cycle them (U-13a), -1 for none. */
   let command = null;
   let recentAt = -1;
+  let genies = [];
+  let geniesLoaded = false;
+  let geniesSeq = 0;
+  let genieState = null;
+  let contextState = null;
+  let contextSeed = "";
+  let contextUndo = null;
+  let contextUndoTimer = null;
+  let geniePollSeq = 0;
+  let geniePollTimer = null;
+  const genieResetRequired = new Set();
 
   function root(name){
     if (roots[name]) return roots[name];
@@ -927,6 +941,558 @@ export function createSearchFeature(deps){
     return !!(ov && !ov.hidden);
   }
 
+  function genieAPI(path, opts = {}){
+    return d.api(path, opts);
+  }
+
+  function fetchGenies(){
+    if (typeof d.api !== "function") return;
+    const seq = ++geniesSeq;
+    Promise.resolve(genieAPI("/api/genies", { method: "GET" })).then((data) => {
+      if (seq !== geniesSeq) return;
+      genies = Array.isArray(data?.genies) ? data.genies : [];
+      geniesLoaded = true;
+      if (genieState) {
+        const current = genies.find((item) => item.name.toLowerCase() === genieState.name.toLowerCase());
+        if (current) {
+          genieState.genie = current;
+          if (!genieState.preparing) genieState.ownerNodeID = current.node_id || "";
+        }
+      }
+      if (isOpen() && !genieState) {
+        const parsed = parseGenieCommand(fieldText(), genies);
+        if (parsed) enterGenie(parsed);
+        else renderGhost();
+      }
+    }).catch(() => {
+      if (seq === geniesSeq) { genies = []; geniesLoaded = true; renderGhost(); }
+    });
+  }
+
+  function enterGenie(parsed){
+    const g = genies.find((item) => item.name.toLowerCase() === parsed.name.toLowerCase());
+    const input = root("searchinput");
+    typedFrame = null;
+    searchSeq++;
+    if (searchAbort) { searchAbort.abort(); searchAbort = null; }
+    input.value = parsed.question;
+    chips = [];
+    pin = null;
+    model = null;
+    flat = [];
+    localTokens = [];
+    command = null;
+    genieState = { name: g.name, genie: g, via: parsed.via, question: parsed.question,
+      context: contextState,
+      defaultPlaceholder: input.dataset?.defaultPlaceholder || input.placeholder || "Search, or type type: in: from:",
+      answers: [], steps: 0, step_list: [], next: 0, pending_permission: null, trust_needed: false,
+      busy: false, warming: false, accepted: false, cursorReady: false, cursorPromise: null,
+      status: "", statusSource: "", zone: nav.ZONE_FIELD, selected: 0,
+      ownerNodeID: g.node_id || "", hasAsked: false,
+      resetRequired: genieResetRequired.has(g.name.toLowerCase()), askEpoch: 0,
+      pollTail: null, pollRevision: 0 };
+    fnav = { ...fnav, zone: nav.ZONE_FIELD, chooser: null, rows: [], selected: 0, cursor: "", pending: 0 };
+    root("searchpanel").dataset.mode = "genie";
+    renderAll();
+    warmGenie(genieState);
+    return true;
+  }
+
+  function warmGenie(mode, { keepStatus = false } = {}){
+    const seq = ++geniePollSeq;
+    mode.warming = true;
+    mode.status = `${mode.name} is starting…`;
+    renderAll();
+    mode.warmPromise = Promise.resolve(genieAPI(`/api/genies/${encodeURIComponent(mode.name)}/warm`, { method: "POST" }));
+    mode.warmPromise.then(() => {
+      if (genieState !== mode || seq !== geniePollSeq) return;
+      mode.cursorPromise = primeGenieCursor(mode, seq);
+      mode.cursorPromise.then((ready) => {
+        if (genieState !== mode || seq !== geniePollSeq) return;
+        mode.warming = false;
+        if (!ready) { renderAll(); return; }
+        if (!keepStatus) mode.status = "";
+        fetchGenies();
+        if (keepStatus) renderAll();
+        else pollGenieAnswers(mode, seq);
+      });
+    }).catch(() => {
+      if (genieState !== mode || seq !== geniePollSeq) return;
+      mode.warming = false;
+      mode.status = `Could not prepare ${mode.name}. Try again.`;
+      renderAll();
+    });
+  }
+
+  function primeGenieCursor(mode, seq, { resetTurn = true } = {}){
+    const path = `/api/genies/${encodeURIComponent(mode.name)}/answers?after=0&steps=1`;
+    mode.cursorPromise = Promise.resolve(genieAPI(path, { method: "GET" })).then((data) => {
+      if (genieState !== mode || seq !== geniePollSeq) return false;
+      mode.next = Number.isInteger(data?.next) ? data.next : 0;
+      if (resetTurn) {
+        mode.answers = [];
+        mode.steps = 0;
+        mode.step_list = [];
+        mode.pending_permission = data?.pending_permission || null;
+        mode.trust_needed = data?.trust_needed === true;
+        mode.busy = data?.busy === true;
+      }
+      mode.cursorReady = true;
+      return true;
+    }).catch(() => {
+      if (genieState === mode && seq === geniePollSeq) {
+        mode.cursorReady = false;
+        mode.cursorPromise = null;
+        mode.status = `${mode.name}: Answers are temporarily unavailable. Try again.`;
+        renderAll();
+      }
+      return false;
+    });
+    return mode.cursorPromise;
+  }
+
+  function genieRows(mode = genieState){
+    const rows = mode.answers.map((answer) => ({ kind: "answer", answer }));
+    if (mode.pending_permission) rows.push({ kind: "permission", permission: mode.pending_permission });
+    if (mode.trust_needed) rows.push({ kind: "trust" });
+    return rows;
+  }
+
+  function renderGenieFeed(){
+    const feed = root("searchfeed");
+    if (!feed) return;
+    const keepFocusedRow = fnav.zone === nav.ZONE_LIST && activeEl()?.dataset?.genieRow !== undefined;
+    const rows = genieRows();
+    const priorZone = fnav.zone;
+    fnav = nav.reRows(fnav, rows.map(() => "message")).state;
+    if (!rows.length && priorZone === nav.ZONE_LIST) fnav = { ...fnav, zone: nav.ZONE_FIELD };
+    feed.innerHTML = genieFeedHTML({ ...genieState, rows, selected: fnav.selected, zone: fnav.zone }, esc);
+    if (genieState.answers.length && feed.scrollHeight !== undefined) feed.scrollTop = feed.scrollHeight;
+    root("searchpanel").dataset.zone = fnav.zone;
+    if (keepFocusedRow) focusZone();
+  }
+
+  function scheduleGeniePoll(mode, seq, delay = 700){
+    if (geniePollTimer) clearTimeoutFn(geniePollTimer);
+    geniePollTimer = setTimeoutFn(() => {
+      geniePollTimer = null;
+      pollGenieAnswers(mode, seq);
+    }, delay);
+  }
+
+  function pollGenieAnswers(mode, seq){
+    if (genieState !== mode || seq !== geniePollSeq || !isOpen()) return Promise.resolve();
+    const revision = ++mode.pollRevision;
+    // Timer polls and permission/trust actions share this per-visit queue. A
+    // slower response from the same question can never land after a newer one.
+    const request = () => {
+      if (genieState !== mode || seq !== geniePollSeq || !isOpen()) return null;
+      const path = `/api/genies/${encodeURIComponent(mode.name)}/answers?after=${encodeURIComponent(mode.next)}&steps=1`;
+      return genieAPI(path, { method: "GET" });
+    };
+    const previous = mode.pollTail;
+    const poll = previous ? Promise.resolve(previous).catch(() => {}).then(request) : Promise.resolve(request());
+    const handled = poll.then((data) => {
+      if (!data) return;
+      if (genieState !== mode || seq !== geniePollSeq) return;
+      const terminalError = mode.accepted && data?.terminal_error === "rate_limit" ? data.terminal_error : "";
+      if (terminalError) {
+        // A terminal API error may be mirrored as an assistant record for
+        // history. It is never a successful answer action, even if a stale
+        // or repeated poll also includes its text in `answers`.
+        mode.answers = mode.answers.filter((answer) => answer.turnEpoch !== mode.askEpoch);
+      } else {
+        const existing = new Set(mode.answers.map((answer) => `${answer.turnEpoch}:${answer.seq}`));
+        for (const answer of Array.isArray(data?.answers) ? data.answers : []) {
+          const answerKey = `${mode.askEpoch}:${answer.seq}`;
+          if (mode.accepted && !existing.has(answerKey)) mode.answers.push({
+            ...answer,
+            ownerNodeID: mode.ownerNodeID,
+            turnEpoch: mode.askEpoch,
+            question: answer.question || mode.pendingQuestion,
+          });
+        }
+      }
+      // Older same-question replies may add a late final answer, but they no
+      // longer own cursor, permissions, progress, or the input lock once a
+      // newer poll has been requested (including after Allow/Trust).
+      if (revision !== mode.pollRevision) {
+        renderAll();
+        return;
+      }
+      if (Number.isInteger(data?.next)) mode.next = Math.max(mode.next, data.next);
+      mode.steps = Number(data?.steps) || 0;
+      const earlierSteps = mode.step_list;
+      const newSteps = Array.isArray(data?.step_list) ? data.step_list : [];
+      mode.step_list = [...new Map([...earlierSteps, ...newSteps].map(step => [step.seq, step])).values()]
+        .sort((a, b) => a.seq - b.seq);
+      mode.pending_permission = data?.pending_permission || null;
+      mode.trust_needed = data?.trust_needed === true;
+      if (terminalError) {
+        mode.terminalError = terminalError;
+        mode.status = `${mode.name}: Claude hit a provider limit. Try again.`;
+        mode.statusSource = "terminal";
+      }
+      const wasBusy = mode.busy;
+      mode.busy = data?.busy === true;
+      if (wasBusy && !mode.busy && mode.accepted && !terminalError) {
+        // A provider can publish another final row shortly after the first
+        // one ends the busy period. Keep accepting rows for this question
+        // until the user explicitly starts the next question.
+        root("searchinput").value = "";
+      }
+      if (mode.statusSource === "poll") {
+        mode.status = "";
+        mode.statusSource = "";
+      }
+      renderAll();
+      scheduleGeniePoll(mode, seq, mode.busy ? 450 : 1000);
+    }).catch(() => {
+      if (genieState !== mode || seq !== geniePollSeq || revision !== mode.pollRevision) return;
+      mode.status = "Answers are temporarily unavailable.";
+      mode.statusSource = "poll";
+      renderAll();
+      scheduleGeniePoll(mode, seq, 1200);
+    });
+    const tail = handled.catch(() => {});
+    mode.pollTail = tail;
+    return handled.finally(() => { if (mode.pollTail === tail) mode.pollTail = null; });
+  }
+
+  async function sendGenieQuestion(){
+    const mode = genieState;
+    const question = fieldText().trim();
+    const context = mode.context ? { ...mode.context } : null;
+    const contextPayload = genieAskContext(context);
+    const askEpoch = ++mode.askEpoch;
+    const seq = ++geniePollSeq;
+    if (geniePollTimer) { clearTimeoutFn(geniePollTimer); geniePollTimer = null; }
+    mode.preparing = true;
+    mode.pendingQuestion = question;
+    mode.pendingContext = context;
+    mode.question = question;
+    mode.accepted = false;
+    mode.askDispatched = false;
+    mode.steps = 0;
+    mode.step_list = [];
+    mode.busy = true;
+    mode.terminalError = "";
+    mode.status = "";
+    mode.statusSource = "";
+    root("searchinput").value = question;
+    renderAll();
+    const stillCurrent = () => genieState === mode && mode.askEpoch === askEpoch &&
+      !mode.closing && !mode.stopping && isOpen();
+    if (!mode.cursorReady && mode.warmPromise) {
+      try { await mode.warmPromise; } catch {}
+    }
+    if (!stillCurrent()) return;
+    // Enter now owns this preparation even if it superseded the chip's warm
+    // callback. Keep the indicator alive through mode.busy, not warming.
+    mode.warming = false;
+    renderAll();
+    try {
+      if (mode.resetRequired || genieResetRequired.has(mode.name.toLowerCase())) {
+        try { await genieAPI(`/api/genies/${encodeURIComponent(mode.name)}/reset`, { method: "POST" }); }
+        catch (cause) { throw Object.assign(new Error("reset"), { stage: "reset", cause }); }
+        if (!stillCurrent()) return;
+        mode.resetRequired = false;
+        genieResetRequired.delete(mode.name.toLowerCase());
+      }
+      if (mode.hasAsked) {
+        // A visit can outlive eviction after its first turn, so only a new
+        // explicit follow-up retouches the MRU owner and primes its log cursor.
+        await genieAPI(`/api/genies/${encodeURIComponent(mode.name)}/warm`, { method: "POST" });
+        if (!stillCurrent()) return;
+        const list = await genieAPI("/api/genies", { method: "GET" });
+        if (!stillCurrent()) return;
+        const current = (Array.isArray(list?.genies) ? list.genies : [])
+          .find(item => item.name.toLowerCase() === mode.name.toLowerCase());
+        if (!current) throw new Error("genie_unavailable");
+        const ownerNodeID = current?.node_id || "";
+        if (ownerNodeID !== mode.ownerNodeID) {
+          mode.ownerNodeID = ownerNodeID;
+          mode.next = 0;
+        }
+        mode.genie = current;
+        const ready = await primeGenieCursor(mode, seq, { resetTurn: false });
+        if (!stillCurrent()) return;
+        if (!ready) throw new Error("answers_unavailable");
+      } else {
+        const list = await genieAPI("/api/genies", { method: "GET" });
+        if (!stillCurrent()) return;
+        const current = (Array.isArray(list?.genies) ? list.genies : [])
+          .find(item => item.name.toLowerCase() === mode.name.toLowerCase());
+        if (!current) throw new Error("genie_unavailable");
+        const ownerNodeID = current?.node_id || "";
+        const ownerChanged = ownerNodeID !== mode.ownerNodeID;
+        mode.genie = current;
+        if (ownerChanged) {
+          mode.ownerNodeID = ownerNodeID;
+          mode.next = 0;
+          mode.cursorReady = false;
+        }
+        if (!mode.cursorReady) {
+          // Enter may have superseded the chip's initial cursor read while it
+          // was in flight. Prime once under this accepted question's epoch.
+          const ready = await primeGenieCursor(mode, seq);
+          if (!stillCurrent()) return;
+          if (!ready) throw new Error("answers_unavailable");
+        }
+        mode.busy = true;
+      }
+      mode.preparing = false;
+      mode.askDispatched = true;
+      mode.askPromise = Promise.resolve(genieAPI(`/api/genies/${encodeURIComponent(mode.name)}/ask`, {
+        method: "POST", body: JSON.stringify({ text: question, ...(contextPayload ? { context: contextPayload } : {}) }),
+      }));
+      await mode.askPromise;
+      if (!stillCurrent()) return;
+      mode.accepted = true;
+      mode.hasAsked = true;
+      pollGenieAnswers(mode, seq);
+    } catch (err) {
+      if (!stillCurrent()) return;
+      mode.preparing = false;
+      mode.warming = false;
+      mode.busy = false;
+      const reason = parseGenieReason(err);
+      if (err?.message === "answers_unavailable") {
+        mode.cursorReady = false;
+        mode.status = `${mode.name}: Answers are temporarily unavailable. Try again.`;
+      }
+      else if (err?.stage === "reset") {
+        mode.resetRequired = true;
+        genieResetRequired.add(mode.name.toLowerCase());
+        mode.status = `Could not reset ${mode.name}. Try again.`;
+      }
+      else if (err?.message === "genie_unavailable") mode.status = `${mode.name} is unavailable. Try again.`;
+      else if (reason === "trust_needed") { mode.trust_needed = true; mode.status = `Claude needs workspace trust for ${mode.name}.`; }
+      else if (reason === "not_ready") {
+        mode.status = `${mode.name} is starting…`;
+        warmGenie(mode, { keepStatus: true });
+        return;
+      }
+      else if (err?.status === 409) mode.status = `${mode.name} is still answering.`;
+      else mode.status = `Could not ask ${mode.name}. Try again.`;
+      renderAll();
+    }
+  }
+
+  function parseGenieReason(err){
+    try { return JSON.parse(err?.message || "{}").reason || ""; } catch { return ""; }
+  }
+
+  async function endGenieSession(mode){
+    ++geniePollSeq;
+    if (geniePollTimer) { clearTimeoutFn(geniePollTimer); geniePollTimer = null; }
+    if (mode.warmPromise) await mode.warmPromise.catch(() => {});
+    if (mode.askPromise) await mode.askPromise.catch(() => {});
+    mode.warming = false;
+    let current = await currentGenieDefinition(mode);
+    if (!current) {
+      // DELETE already stopped the owned session before removing the stable
+      // definition. Its absence is the only name-independent proof of stop.
+      mode.busy = false;
+      mode.askDispatched = false;
+      mode.terminalError = "";
+      mode.resetRequired = false;
+      genieResetRequired.delete(mode.name.toLowerCase());
+      return;
+    }
+    mode.genie = current;
+    mode.name = current.name;
+    if (mode.busy && (!mode.preparing || mode.askDispatched)) {
+      try { await genieAPI(`/api/genies/${encodeURIComponent(mode.name)}/stop`, { method: "POST" }); }
+      catch (cause) {
+        if (await currentGenieDefinition(mode) === null) {
+          mode.busy = false;
+          mode.askDispatched = false;
+          return;
+        }
+        throw Object.assign(new Error("stop"), { stage: "stop", cause });
+      }
+      mode.busy = false;
+      mode.askDispatched = false;
+    }
+    try { await genieAPI(`/api/genies/${encodeURIComponent(mode.name)}/reset`, { method: "POST" }); }
+    catch (cause) {
+      if (await currentGenieDefinition(mode) === null) {
+        mode.resetRequired = false;
+        genieResetRequired.delete(mode.name.toLowerCase());
+        return;
+      }
+      mode.resetRequired = true;
+      genieResetRequired.add(mode.name.toLowerCase());
+      throw Object.assign(new Error("reset"), { stage: "reset", cause });
+    }
+    mode.resetRequired = false;
+    mode.askDispatched = false;
+    genieResetRequired.delete(mode.name.toLowerCase());
+  }
+
+  async function currentGenieDefinition(mode){
+    let data;
+    try { data = await genieAPI("/api/genies", { method: "GET" }); }
+    catch (cause) { throw Object.assign(new Error("lookup"), { stage: "lookup", cause }); }
+    const list = Array.isArray(data?.genies) ? data.genies : null;
+    if (!list) throw Object.assign(new Error("lookup"), { stage: "lookup" });
+    if (mode.genie?.id) return list.find(item => item?.id === mode.genie.id) || null;
+    return list.find(item => item?.name?.toLowerCase() === mode.name.toLowerCase()) || null;
+  }
+
+  async function stopGenieAndClose(){
+    const mode = genieState;
+    if (!mode || mode.stopping) return;
+    close(true);
+  }
+
+  function removeGenieChip(){
+    if (!genieState) return;
+    const mode = genieState;
+    const question = mode.question || "";
+    if (mode.stopping || mode.closing) return;
+    mode.stopping = true;
+    endGenieSession(mode).then(() => {
+      genieState = null;
+      mode.stopping = false;
+      root("searchpanel").dataset.mode = "";
+      const input = root("searchinput");
+      input.disabled = false;
+      input.value = question;
+      fieldEdited(question.length, true);
+    }).catch(err => {
+      mode.stopping = false;
+      mode.status = err?.stage === "stop" ? `Could not stop ${mode.name}. Try again.`
+        : err?.stage === "lookup" ? `Could not check ${mode.name}. Try again.`
+          : `Could not reset ${mode.name}. Try again.`;
+      mode.statusSource = "action";
+      renderAll();
+    });
+  }
+
+  function copyGenieAnswer(forceCopy = false){
+    const rows = genieRows();
+    const selected = fnav.zone === nav.ZONE_LIST ? rows[fnav.selected] : null;
+    const answer = selected?.kind === "answer" ? selected.answer : [...genieState.answers].at(-1);
+    if (!forceCopy && answer && (genieState.context?.kind === "selection" || genieState.context?.kind === "section") &&
+        genieState.context.noteId && genieState.context.sectionId)
+      return replaceNoteContext(genieState.context, answer.text);
+    if (typeof d.copyText !== "function" || !answer) return;
+    const result = d.copyText(answer.text);
+    const confirm = () => d.toast("Copied.");
+    const refuse = () => d.toast("Could not copy.");
+    if (result && typeof result.then === "function") result.then(confirm, refuse);
+    else confirm();
+  }
+
+  async function replaceNoteContext(context, answer){
+    const mode = genieState;
+    const originalBody = String(context.originalBody || "");
+    const start = context.kind === "selection" ? Number(context.start) : 0;
+    const end = context.kind === "selection" ? Number(context.end) : originalBody.length;
+    const nextBody = originalBody.slice(0, start) + String(answer || "") + originalBody.slice(end);
+    try {
+      const expectedHash = await digestText(originalBody);
+      if (genieState !== mode) return;
+      const snapshotNodeID = mode.genie.node_id;
+      if (!snapshotNodeID) { if (typeof d.toast === "function") d.toast("Could not replace the note."); return; }
+      await d.replaceNoteContext(context.noteId, context.sectionId, nextBody, expectedHash, snapshotNodeID);
+      contextUndo = { ...context, originalBody: nextBody, undoBody: originalBody, kind: "section" };
+      if (contextUndoTimer) clearTimeoutFn(contextUndoTimer);
+      contextUndoTimer = setTimeoutFn(() => { contextUndo = null; contextUndoTimer = null; }, 3000);
+      if (typeof d.toast === "function") d.toast("Replaced · ", { label: "Undo", onClick: undoNoteContext });
+    } catch (err) {
+      if (genieState !== mode) return;
+      if (err?.status === 409) {
+        mode.status = "The note changed — copy instead";
+        mode.statusSource = "action";
+        renderAll();
+      } else if (typeof d.toast === "function") d.toast("Could not replace the note.");
+    }
+  }
+
+  async function undoNoteContext(){
+    const undo = contextUndo;
+    if (!undo) return;
+    contextUndo = null;
+    if (contextUndoTimer) { clearTimeoutFn(contextUndoTimer); contextUndoTimer = null; }
+    try {
+      const expectedHash = await digestText(undo.originalBody);
+      await d.replaceNoteContext(undo.noteId, undo.sectionId, undo.undoBody, expectedHash);
+      if (typeof d.toast === "function") d.toast("Replacement undone.");
+    } catch (err) {
+      if (err?.status === 409 && typeof d.toast === "function") d.toast("The note changed — copy instead");
+      else if (typeof d.toast === "function") d.toast("Could not undo the replacement.");
+    }
+  }
+
+  async function digestText(text){
+    const subtle = globalThis.crypto?.subtle;
+    if (!subtle || typeof TextEncoder !== "function") throw new Error("SHA-256 unavailable");
+    return sha256Hex(new TextEncoder().encode(text), subtle);
+  }
+
+  async function decideGeniePermission(allow){
+    const mode = genieState;
+    const permission = mode?.pending_permission;
+    if (!permission || !mode.genie?.node_id) return;
+    const options = Array.isArray(permission.options) ? permission.options : [];
+    const wanted = allow ? ["allow", "allow_always"] : ["reject", "reject_always"];
+    const option = options.find((item) => wanted.includes(item.kind));
+    if (!option) { mode.status = "Permission choice unavailable."; renderAll(); return; }
+    try {
+      await genieAPI(`/api/nodes/${encodeURIComponent(mode.genie.node_id)}/key`, {
+        method: "POST", body: JSON.stringify({ key: option.key, request_id: permission.request_id }),
+      });
+      mode.pending_permission = null;
+      mode.status = "";
+      pollGenieAnswers(mode, geniePollSeq);
+    } catch {
+      mode.status = "Permission could not be answered.";
+      renderAll();
+    }
+  }
+
+  async function trustGenie(){
+    const mode = genieState;
+    if (!mode.trust_needed) return;
+    try {
+      await genieAPI(`/api/genies/${encodeURIComponent(mode.name)}/trust`, { method: "POST" });
+      mode.trust_needed = false;
+      mode.status = "";
+      pollGenieAnswers(mode, geniePollSeq);
+    } catch {
+      mode.status = "Trust could not be confirmed.";
+      renderAll();
+    }
+  }
+
+  function performGenieAction(action){
+    if (action === "ask") return sendGenieQuestion();
+    if (action === "copy") return copyGenieAnswer();
+    if (action === "allow") return decideGeniePermission(true);
+    if (action === "deny") return decideGeniePermission(false);
+    if (action === "trust") return trustGenie();
+    if (action === "stop-close") return stopGenieAndClose();
+    if (action === "close") return close(true);
+  }
+
+  function genieActionState(){
+    return { zone: fnav.zone, selected: fnav.selected, rows: genieRows(), busy: !!genieState?.busy,
+      question: fieldText(), composing: fnav.composing };
+  }
+
+  function genieArrowKey(e){
+    const ev = { key: e.key, isComposing: !!e.isComposing, ctrlKey: !!e.ctrlKey, metaKey: !!e.metaKey,
+      altKey: !!e.altKey, shiftKey: !!e.shiftKey };
+    const res = nav.onKey(fnav, ev);
+    fnav = res.state;
+    e.preventDefault();
+    renderAll();
+    focusZone();
+  }
+
   function searchBlank(){
     const feed = root("searchfeed");
     if (feed) feed.innerHTML = searchBlankHTML(storage, esc);
@@ -974,6 +1540,7 @@ export function createSearchFeature(deps){
     if (isOpen()){ focusInput(); return; }
     searchReturnFocus = activeEl();
     searchReturnSel = selectionOf(searchReturnFocus);
+    const capturedContext = typeof d.captureContext === "function" ? d.captureContext() : null;
     const quiet = !!(opts && opts.nopop);
     for (const name of ["searchpanel", "searchscrim"]){
       const el = root(name);
@@ -981,19 +1548,34 @@ export function createSearchFeature(deps){
     }
     const ov = root("searchoverlay");
     if (ov) ov.hidden = false;
+    fetchGenies();
     /* The focus starts in the field. A visit that was left comes back as it was (U-7);
        any other open is a new visit with its own frozen origin. */
     const visit = fnav.returnTo;
+    const freshSelection = capturedContext && (capturedContext.kind === "selection" || capturedContext.kind === "section" || capturedContext.selected === true);
     fnav = { ...fnav, zone: nav.ZONE_FIELD, chooser: null };
     syncWide();
-    if (visit) restoreVisit(visit);
+    if (visit && !freshSelection) restoreVisit(visit);
     else {
       /* a new visit: its origin is frozen now (a dismissed visit already left the field empty) */
+      if (freshSelection) { fnav = { ...fnav, returnTo: null }; chips = []; localTokens = []; }
       origin = typeof d.origin === "function" ? d.origin() : null;
       visitNow = now();
+      contextState = capturedContext ? captureGenieContext(capturedContext) : null;
+      contextSeed = plainSearchSeed(contextState);
+      const input = root("searchinput");
+      if (capturedContext) input.value = contextSeed;
+      if (contextSeed) {
+        /* Native typing and paste replace the selected seed while the context chip stays. */
+        if (typeof input.setSelectionRange === "function") input.setSelectionRange(0, contextSeed.length);
+        else { input.selectionStart = 0; input.selectionEnd = contextSeed.length; }
+      }
       const val = composed();
-      if (normalizeSearchQuery(val).length < SEARCH_MIN && !bareCategory(val)) searchBlank();
-      renderAll();
+      if (freshSelection) runFind("", false);
+      if (normalizeSearchQuery(val).length < SEARCH_MIN && !bareCategory(val)) {
+        if (!freshSelection) { searchBlank(); renderAll(); }
+      }
+      else runFind(val, !!bareCategory(val));
     }
     rAF(() => focusZone());
   }
@@ -1001,6 +1583,14 @@ export function createSearchFeature(deps){
   /* clearField empties Find for its next visit: the field, its chips and the answer on
      screen. Nothing of an ended visit is asked again (U-7). */
   function clearField(){
+    if (genieState) {
+      ++geniePollSeq;
+      if (geniePollTimer) { clearTimeoutFn(geniePollTimer); geniePollTimer = null; }
+    }
+    genieState = null;
+    contextState = null;
+    contextSeed = "";
+    geniesLoaded = false;
     pin = null;
     chips = [];
     localTokens = [];
@@ -1017,6 +1607,7 @@ export function createSearchFeature(deps){
   function restoreVisit(visit){
     origin = visit.origin;
     chips = visit.chips.slice();
+    contextState = visit.context || null;
     const input = root("searchinput");
     input.value = visit.text;
     setCaretEnd(input);
@@ -1034,7 +1625,7 @@ export function createSearchFeature(deps){
      origin, the field's text and chips, the selection and the list's scroll (px). */
   function leaveVisit(){
     fnav = { ...fnav, scroll: root("searchfeed").scrollTop || 0 };
-    return { ...nav.captureVisit(fnav, { origin }), text: fieldText(), chips: chips.slice() };
+    return addContextToVisit({ ...nav.captureVisit(fnav, { origin }), text: fieldText(), chips: chips.slice() }, contextState);
   }
 
   /* close leaves Find. Leaving for a jump or a preview keeps the visit, so ‹ Search,
@@ -1043,6 +1634,33 @@ export function createSearchFeature(deps){
      land in a later visit (E66). */
   function close(dismissal){
     if (!isOpen()) return;
+    if (genieState) {
+      const mode = genieState;
+      if (mode.closing || mode.stopping) return;
+      mode.closing = true;
+      ++geniePollSeq;
+      if (geniePollTimer) { clearTimeoutFn(geniePollTimer); geniePollTimer = null; }
+      endGenieSession(mode).then(() => {
+        mode.closing = false;
+        finishClose(dismissal);
+      }).catch(err => {
+        mode.closing = false;
+        mode.status = err?.stage === "stop" ? `Could not stop ${mode.name}. Try again.`
+          : err?.stage === "lookup" ? `Could not check ${mode.name}. Try again.`
+            : `Could not reset ${mode.name}. Try again.`;
+        mode.statusSource = "action";
+        if (err?.stage === "reset") {
+          mode.resetRequired = true;
+          genieResetRequired.add(mode.name.toLowerCase());
+        }
+        renderAll();
+      });
+      return;
+    }
+    finishClose(dismissal);
+  }
+
+  function finishClose(dismissal){
     fnav = { ...fnav, returnTo: dismissal === true ? null : leaveVisit() };
     if (dismissal === true) clearField();
     searchSeq++;
@@ -1233,6 +1851,17 @@ export function createSearchFeature(deps){
      waits the debounce. */
   function fieldEdited(caret, immediate, opts = {}){
     const input = root("searchinput");
+    if (genieState) {
+      genieState.question = fieldText();
+      genieState.status = "";
+      fnav = { ...fnav, zone: nav.ZONE_FIELD };
+      renderAll();
+      return;
+    }
+    if (geniesLoaded) {
+      const parsed = parseGenieCommand(fieldText(), genies);
+      if (parsed && enterGenie(parsed)) return;
+    }
     if (input && !opts.keepOpen){
       const cut = closeTokens(input.value, caret, !!opts.closeAll);
       if (cut.closed.length){
@@ -1322,9 +1951,16 @@ export function createSearchFeature(deps){
   function renderTokens(){
     const el = root("searchtokens");
     if (!el) return;
+    const cutNotice = contextState?.clipped ? `<span class="geniecontextcut">Cut · 8,000</span>` : "";
+    const contextChip = contextState
+      ? `<button type="button" class="geniecontextchip" data-context-remove aria-label="Remove context ${esc(contextState.label)}" title="${esc(contextState.label)}"><span class="geniecontextlabel">${esc(contextState.displayLabel)}</span>${cutNotice}<span class="geniecontextremove" aria-hidden="true"> ×</span></button>` : "";
+    if (genieState) {
+      el.innerHTML = `<button type="button" class="geniechip" data-genie-remove aria-label="Remove ${esc(genieState.name)} Genie">${esc(genieState.name)}:<span aria-hidden="true"> ×</span></button>${contextChip}`;
+      return;
+    }
     const q = composed();
     const current = model && model.q === q ? model.tokens : null;
-    el.innerHTML = findTokensHTML(mergeFindTokens(localTokens, current).slice(0, chips.length), { zone: zoneName, esc });
+    el.innerHTML = contextChip + findTokensHTML(mergeFindTokens(localTokens, current).slice(0, chips.length), { zone: zoneName, esc });
   }
 
   function renderChooser(){
@@ -1462,7 +2098,7 @@ export function createSearchFeature(deps){
     const input = root("searchinput");
     const text = fieldText();
     const comp = fnav.zone === nav.ZONE_FIELD && caretOf(input) === text.length
-      ? keyCompletion(text, { composing: fnav.composing }) : null;
+      ? (keyCompletion(text, { composing: fnav.composing }) || genieNameCompletion(text, genies)) : null;
     g.innerHTML = comp ? `<span class="findghosttyped">${esc(text)}</span><span class="findghosttail">${esc(comp.ghost)}</span>` : "";
     g.hidden = !comp;
     /* laid over the input's own text: the input's place in its field and its typography (DP-2) */
@@ -1478,7 +2114,8 @@ export function createSearchFeature(deps){
      been typed, so a bare key lists at once (U-10). */
   function acceptGhost(){
     const input = root("searchinput");
-    const comp = keyCompletion(fieldText());
+    const text = fieldText();
+    const comp = keyCompletion(text) || genieNameCompletion(text, genies);
     if (!comp) return;
     input.value = fieldText() + comp.ghost;
     setCaretEnd(input);
@@ -1492,7 +2129,7 @@ export function createSearchFeature(deps){
     if (fnav.zone !== nav.ZONE_FIELD) return false;
     const input = root("searchinput");
     const text = fieldText();
-    const comp = keyCompletion(text, { composing: fnav.composing });
+    const comp = keyCompletion(text, { composing: fnav.composing }) || genieNameCompletion(text, genies);
     const act = completionKeyAction(e.key, { ghost: comp ? comp.ghost : "", atEnd: caretOf(input) === text.length,
       chooserOpen: !!fnav.chooser });
     if (act === "chooser"){
@@ -1518,6 +2155,28 @@ export function createSearchFeature(deps){
     renderTokens();
     renderChooser();
     renderGhost();
+    const input = root("searchinput");
+    if (genieState) {
+      if (panel) panel.dataset.mode = "genie";
+      if (input) {
+        if (input.dataset && !input.dataset.defaultPlaceholder)
+          input.dataset.defaultPlaceholder = genieState.defaultPlaceholder;
+        input.disabled = false;
+        input.readOnly = !!genieState.busy;
+        if (input.setAttribute) input.setAttribute("aria-busy", String(!!genieState.busy));
+        input.placeholder = `Ask ${genieState.name}…`;
+      }
+      renderGenieFeed();
+      renderPreview();
+      return;
+    }
+    if (panel) panel.dataset.mode = "";
+    if (input) {
+      input.disabled = false;
+      input.readOnly = false;
+      if (input.setAttribute) input.setAttribute("aria-busy", "false");
+      if (input.dataset?.defaultPlaceholder) input.placeholder = input.dataset.defaultPlaceholder;
+    }
     const feed = root("searchfeed");
     if (feed && command) feed.innerHTML = newCommandHTML(command.text, esc);
     else if (feed && model){
@@ -1529,7 +2188,6 @@ export function createSearchFeature(deps){
         previewed, chooserOpen: !!fnav.chooser, localCorrections: lexFind(composed()).corrections });
       watchThumbs(feed);
     }
-    const input = root("searchinput");
     if (input && input.setAttribute && flat.length)
       input.setAttribute("aria-activedescendant", "find-row-" + fnav.selected);
     renderPreview();
@@ -1549,6 +2207,12 @@ export function createSearchFeature(deps){
   function focusZone(){
     if (fnav.zone === nav.ZONE_FIELD) return focusInput();
     if (fnav.zone === nav.ZONE_LIST){
+      if (genieState) {
+        const row = root("searchfeed")?.querySelector(`[data-genie-row="${fnav.selected}"]`);
+        if (row && typeof row.focus === "function") row.focus({ preventScroll: true });
+        else focusInput();
+        return;
+      }
       const row = doc.getElementById("find-row-" + fnav.selected);
       if (row && typeof row.focus === "function") row.focus({ preventScroll: true });
       else focusInput();
@@ -1753,7 +2417,7 @@ export function createSearchFeature(deps){
   }
 
   function onOverlayKeydown(e){
-    if (completionKey(e)) return;
+    if (!genieState && completionKey(e)) return;
     if (e.key === "Tab"){
       const first = root("searchinput"), last = root("searchclose");
       const cur = activeEl();
@@ -1762,6 +2426,21 @@ export function createSearchFeature(deps){
       return;
     }
     if (!isOpen()) return;
+    if (genieState) {
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && /^(c|C)$/.test(e.key)){
+        e.preventDefault(); e.stopPropagation(); copyGenieAnswer(true); return;
+      }
+      if (e.key === "Backspace" && fnav.zone === nav.ZONE_FIELD && fieldText() === ""){
+        e.preventDefault(); removeGenieChip(); return;
+      }
+      const ev = { key: e.key, isComposing: !!e.isComposing, ctrlKey: !!e.ctrlKey, metaKey: !!e.metaKey,
+        altKey: !!e.altKey, shiftKey: !!e.shiftKey };
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") { genieArrowKey(e); return; }
+      const action = genieBarAction(genieActionState(), ev);
+      if (action) { e.preventDefault(); if (e.key === "Escape") e.stopPropagation(); performGenieAction(action); return; }
+      if (e.key === "Escape") e.stopPropagation();
+      return;
+    }
     if (e.key === "Backspace" && fnav.zone === nav.ZONE_FIELD && chips.length && fieldText() === ""){
       e.preventDefault(); restoreChip(chips.length - 1); return;
     }
@@ -1799,6 +2478,12 @@ export function createSearchFeature(deps){
   }
 
   function onTokensClick(e){
+    if (closest(e.target, "[data-context-remove]")) {
+      contextState = null; contextSeed = "";
+      if (genieState) genieState.context = null;
+      renderAll(); return;
+    }
+    if (closest(e.target, "[data-genie-remove]")) { removeGenieChip(); return; }
     const x = closest(e.target, "[data-remove]");
     if (x){ removeChip(Number(x.dataset.remove)); return; }
     const c = closest(e.target, "[data-chip]");
@@ -1868,6 +2553,25 @@ export function createSearchFeature(deps){
   function onFeedClick(e){
     const t = e.target;
     if (!t) return;
+    if (genieState) {
+      const allow = closest(t, "[data-genie-allow]");
+      if (allow) { decideGeniePermission(true); return; }
+      const deny = closest(t, "[data-genie-deny]");
+      if (deny) { decideGeniePermission(false); return; }
+      const trust = closest(t, "[data-genie-trust]");
+      if (trust) { trustGenie(); return; }
+      const genieRow = closest(t, "[data-genie-row]");
+      if (genieRow) {
+        const index = Number(genieRow.dataset.genieRow);
+        fnav = { ...fnav, zone: nav.ZONE_LIST, selected: index };
+        const row = genieRows()[index];
+        if (row?.kind === "answer") performGenieAction("copy");
+        else if (row?.kind === "permission") performGenieAction("allow");
+        else if (row?.kind === "trust") performGenieAction("trust");
+        renderAll();
+      }
+      return;
+    }
     if (closest(t, "#recentsclear")){
       clearRecents(storage); searchBlank(); return;
     }
@@ -1938,6 +2642,9 @@ export function createSearchFeature(deps){
   }
 
   function onDocumentKeydown(e){
+    if (contextUndo && (e.metaKey || e.ctrlKey) && !e.altKey && /^(z|Z)$/.test(e.key)){
+      e.preventDefault(); e.stopPropagation(); undoNoteContext(); return;
+    }
     if ((e.metaKey || e.ctrlKey) && !e.altKey && (e.key === "k" || e.key === "K")){
       e.preventDefault(); open();
       return;
@@ -1990,6 +2697,9 @@ export function createSearchFeature(deps){
     bound = false;
     for (const c of cleanups.splice(0)) c();
     typedFrame = null;
+    ++geniesSeq;
+    ++geniePollSeq;
+    if (geniePollTimer) { clearTimeoutFn(geniePollTimer); geniePollTimer = null; }
     searchSeq++; /* invalidate a response even when an injected fetch ignores abort */
     if (searchAbort){ try { searchAbort.abort(); } catch {} searchAbort = null; }
     searchReturnFocus = null;

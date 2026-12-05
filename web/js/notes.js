@@ -790,6 +790,23 @@ export function applyNotesSwipeAction(action){
 
 /* ---------- factory ---------- */
 
+/* Read-only snapshot for Find/Genie: the section's prior body and exact editor
+   selection travel only in memory until the user presses Enter. */
+export function noteSectionContext(note, section, range = {}){
+  if (!note || !section) return null;
+  const body = String(section.body || "");
+  const start = Number.isInteger(range.start) ? range.start : 0;
+  const end = Number.isInteger(range.end) ? range.end : body.length;
+  const selected = Number.isInteger(range.start) && Number.isInteger(range.end) && start >= 0 && end > start && end <= body.length;
+  return {
+    kind: selected ? "selection" : "section",
+    text: selected ? body.slice(start, end) : body,
+    note: String(note.title || "Note"), section: String(section.title || "Section"),
+    noteId: note.id, sectionId: section.id, originalBody: body,
+    start: selected ? start : 0, end: selected ? end : body.length,
+  };
+}
+
 export function createNotesFeature(deps){
   const d = deps || {};
   const roots = d.roots || {};
@@ -2291,6 +2308,52 @@ export function createNotesFeature(deps){
 
   function invalidateInbox(){ wsInboxSig = ""; }
 
+  function captureContext(activeEl, selection){
+    const anchor = selection?.anchorNode;
+    const anchorEl = anchor?.nodeType === 1 ? anchor : anchor?.parentElement;
+    const sectionEl = activeEl?.closest?.(".wssec") || anchorEl?.closest?.(".wssec");
+    if (!sectionEl || !wsActive) return null;
+    const section = (wsActive.sections || []).find(item => item.id === sectionEl.dataset?.sec);
+    if (!section) return null;
+    const editor = sectionEl.querySelector?.(".wssecedit");
+    let range = editor && Number.isInteger(editor.selectionStart) && Number.isInteger(editor.selectionEnd)
+      ? { start: editor.selectionStart, end: editor.selectionEnd } : {};
+    const selected = selection && !selection.isCollapsed ? String(selection.toString() || "") : "";
+    /* range is either both integer offsets from the editor or the empty object. */
+    if (selected && !(range.end > range.start)){
+      const body = String(section.body || "");
+      const rendered = sectionEl.querySelector?.("[data-secrender]");
+      if (!rendered || rendered.textContent !== body || typeof selection.getRangeAt !== "function") return null;
+      let start;
+      try {
+        const selectedRange = selection.getRangeAt(0);
+        const prefix = selectedRange.cloneRange();
+        prefix.selectNodeContents(rendered);
+        prefix.setEnd(selectedRange.startContainer, selectedRange.startOffset);
+        start = prefix.toString().length;
+      } catch {
+        return null;
+      }
+      if (body.slice(start, start + selected.length) !== selected) return null;
+      range = { start, end: start + selected.length };
+    }
+    return noteSectionContext(wsActive, section, range);
+  }
+
+  async function replaceSection(noteId, sectionId, body, expectedHash, snapshotNodeId = ""){
+    const docu = await api("/api/notes/" + encodeURIComponent(noteId), {
+      method: "PATCH",
+      body: JSON.stringify({ expected_hash: expectedHash, snapshot_node_id: snapshotNodeId,
+        section: { id: sectionId, body, commit: true } }),
+    });
+    if (docu && docu.id === wsActiveId){
+      wsActive = docu;
+      syncCardMeta(docu);
+      renderNote();
+    }
+    return docu;
+  }
+
   /* P5b: re-apply persisted layout under the current isDesktop mins (breakpoint
      cross). No-op when the workspace is closed. */
   function applyLayout(){
@@ -2305,6 +2368,8 @@ export function createNotesFeature(deps){
     close,
     isOpen,
     activeTitle: () => (wsActive && wsActive.title) || "",
+    captureContext,
+    replaceSection,
     usages: () => wsUsages,
     usagesVersion: () => wsUsagesVersion,
     refreshUsages: loadUsages,

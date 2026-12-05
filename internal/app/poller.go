@@ -184,7 +184,6 @@ func (a *app) poll() {
 		claudeDlg := a.claudeVisibleDialog(n)
 		a.mu.Lock()
 		claudeSup := a.claudeSupervisionOf(n)
-		claudeArmed := a.claudeAutoApproveArmedLocked(n)
 		a.mu.Unlock()
 		claudeGated := n.Agent == "claude"
 		attn := ""
@@ -209,7 +208,7 @@ func (a *app) poll() {
 			if claudeSup == claudeSupStarting && dialoghint.LooksLikeWorkspaceTrust(pane) {
 				attn, freshAttn = "dialog", true
 			}
-			if claudeSup == claudeSupStrict && claudeDlg.Attn != "" && !claudeArmed {
+			if claudeSup == claudeSupStrict && claudeDlg.Attn != "" && !claudeDlg.Armed {
 				attn, freshAttn = claudeDlg.Attn, true
 			}
 			refreshClaudeDlg := func(tl *transcript.Tailer) {
@@ -241,10 +240,7 @@ func (a *app) poll() {
 				// structured interaction are applied later in this tick.
 				if claudeSup == claudeSupStrict {
 					claudeDlg = a.claudeVisibleDialog(n)
-					a.mu.Lock()
-					claudeArmed = a.claudeAutoApproveArmedLocked(n)
-					a.mu.Unlock()
-					if claudeDlg.Attn != "" && !claudeArmed {
+					if claudeDlg.Attn != "" && !claudeDlg.Armed {
 						attn, freshAttn = claudeDlg.Attn, true
 					} else if attn != "" && claudeDlg.Attn == "" {
 						attn, freshAttn = "", false

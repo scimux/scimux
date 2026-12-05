@@ -73,6 +73,16 @@ func characterizationAPIRoutes() []characterizationAPIRoute {
 		{http.MethodPost, "/api/remote/unenroll", "/api/remote/unenroll", "handleRemoteUnenroll", "remote_pairing.go"},                                     // F1
 		{http.MethodGet, "/api/remote/status", "/api/remote/status", "handleRemoteStatus", "remote_pairing.go"},                                            // S8
 		{http.MethodGet, "/api/remote/bootstrap", "/api/remote/bootstrap", "handleRemoteBootstrapManifest", "remote_manifest.go"},                          // S8
+		{http.MethodGet, "/api/genies", "/api/genies", "handleGenieList", "genies_api.go"},                                                                 // Genie list (GN-11)
+		{http.MethodPost, "/api/genies", "/api/genies", "handleGenieCreate", "genies_api.go"},                                                              // Genie create
+		{http.MethodPut, "/api/genies/{id}", "/api/genies/genie-1", "handleGenieUpdate", "genies_api.go"},                                                  // Genie edit
+		{http.MethodDelete, "/api/genies/{id}", "/api/genies/genie-1", "handleGenieDelete", "genies_api.go"},                                               // Genie delete
+		{http.MethodPost, "/api/genies/{name}/ask", "/api/genies/ada/ask", "handleGenieAsk", "genie_ask.go"},                                               // Genie question (G2)
+		{http.MethodPost, "/api/genies/{name}/warm", "/api/genies/ada/warm", "handleGenieWarm", "genie_runtime.go"},                                        // Genie pre-warm (GN-23)
+		{http.MethodGet, "/api/genies/{name}/answers", "/api/genies/ada/answers", "handleGenieAnswers", "genie_answers.go"},                                // Genie answer read (GN-12)
+		{http.MethodPost, "/api/genies/{name}/stop", "/api/genies/ada/stop", "handleGenieStop", "genie_control.go"},                                        // Genie stop (interrupt)
+		{http.MethodPost, "/api/genies/{name}/reset", "/api/genies/ada/reset", "handleGenieReset", "genie_control.go"},                                     // Genie reset (/clear)
+		{http.MethodPost, "/api/genies/{name}/trust", "/api/genies/ada/trust", "handleGenieTrust", "genies_api.go"},                                        // Genie workspace trust (GN-2)
 	}
 }
 
@@ -112,6 +122,7 @@ func TestCharacterizationRepresentativeBindings(t *testing.T) {
 		{"usage", http.MethodGet, "/api/usage", "", "", false, http.StatusOK},
 		{"notes", http.MethodGet, "/api/notes", "", "", false, http.StatusOK},
 		{"search too short", http.MethodGet, "/api/search?q=a", "", "", false, http.StatusOK},
+		{"Genie warm", http.MethodOptions, "/api/genies/ada/warm", "", "", false, http.StatusMethodNotAllowed},
 		{"preview missing target", http.MethodGet, "/api/preview", "", "", false, http.StatusBadRequest},
 		{"licenses", http.MethodGet, "/api/licenses", "", "", false, http.StatusOK},
 		{"new node invalid", http.MethodPost, "/api/nodes", `{}`, "application/json", true, http.StatusBadRequest},

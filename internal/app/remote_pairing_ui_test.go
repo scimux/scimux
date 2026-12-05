@@ -73,6 +73,7 @@ func TestMenuSectionOrderAndInitialStates(t *testing.T) {
 		{"m_remote", "REMOTE", false, true},
 		{"m_sharing", "SHARING", false, true},
 		{"m_harness_section", "HARNESSES", false, false},
+		{"m_genies", "GENIES", false, false},
 		{"m_attachment_settings", "PREFERENCES", false, false},
 	}
 	if got := strings.Count(menu, `class="sect menu-section"`); got != len(want) {

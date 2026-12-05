@@ -241,7 +241,7 @@ func ReadTurnWindow(path string, segment, record, before, after int) (window []t
 			anchored = true
 		}
 		if isTurn := (ev.T == "user" || ev.T == "assistant") && strings.TrimSpace(ev.Text) != ""; isTurn {
-			turn := chatTurn(ev, "", agent, 0, 0)
+			turn := chatTurn(ev, "", agent, seg, rec)
 			if collecting {
 				if len(afterTurns) < after {
 					afterTurns = append(afterTurns, turn)

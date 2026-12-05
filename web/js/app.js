@@ -119,6 +119,8 @@ import {
 import { createMenuReleaseView } from "./burger-menu.js";
 import { createAssetPreview, bindAssetPreviewLinks, resolveAsset, downloadAsset } from "./asset-preview.js";
 import { createSearchFeature, buildPendingJump, bookmarkGoneMessage, noteGoneMessage, jumpLanding, FA_USERS } from "./search.js";
+import { findJumpTarget } from "./find-nav.js";
+import { captureGenieContextFromSources } from "./genie-bar.js";
 import {
   makeReturnContext, returnAfterSelection, chatBackState, returnPillState,
   mapJumpReturnKind,
@@ -126,6 +128,7 @@ import {
   jumpEntry, pushJumpEntry, popJumpEntry, jumpKeyDecision, jumpRestorePlan, JUMP_SKIPPED_TOAST,
 } from "./returnto.js";
 import { createSheetsFeature } from "./sheets.js";
+import { createGenieSettingsFeature } from "./genie-settings.js";
 import { createPairingFeature, createDeviceList, createUnlinkControl, createPairControl, createHomeScreenControl, homeScreenInstallable } from "./pairing-ui.js";
 import { createSharingSection } from "./team-ui.js";
 import { createShareFeature, SHARE_ICON } from "./team-share.js";
@@ -844,6 +847,7 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, readText, doc
   let notesFeature;
   let searchFeature;
   let sheetsFeature;
+  let genieSettingsFeature;
   const legacyMedia = own(createLegacyMediaResolver({
     api,
     onUpdate: () => setTimeout(() => {
@@ -1203,6 +1207,11 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, readText, doc
     clearTimeout,
     requestAnimationFrame,
     fetch: fetchImpl,
+    api,
+    captureContext: captureSearchContext,
+    replaceNoteContext: (noteId, sectionId, body, expectedHash, nodeId) =>
+      notesFeature.replaceSection(noteId, sectionId, body, expectedHash, nodeId),
+    copyText,
     AbortController,
     createElement: tag => document.createElement(tag),
     esc,
@@ -1218,7 +1227,7 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, readText, doc
     openPreview: (uid, seg, rec, at) => openPreview(uid, seg, rec, at, RETURN_SEARCH),
     forkFromTurn: (text, parent) => sheetsFeature.forkFromTurn(text, parent),
     uiMutate: op => uiMutate(op),
-    toast: msg => toast(msg),
+    toast: (msg, action) => toast(msg, action),
     prompt: msg => prompt(msg),
     isDesktop: () => isDesktop(),
     /* Find (G7): the visit's origin, the layout, the zone, the chat titles, and the
@@ -1278,9 +1287,13 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, readText, doc
     if (t.people) return findJumpPeople(t);
     if (t.kind === "note") return void notesFeature.openAt({ note_id: t.noteId, section_id: t.sectionId });
     if (t.kind === "bookmark" && t.sourceUid) return void openPreview(t.sourceUid, t.segment, t.record, t.time, RETURN_SEARCH);
-    if (t.node){
-      /* the chat was removed after the answer: Find stays open with its visit (item 5) */
-      if (!nodeById(t.node)){ toast("That chat is no longer here."); return false; }
+    const jumpTarget = findJumpTarget(t, id => !!nodeById(id));
+    if (jumpTarget === "preview") return void openPreview(t.uid, t.segment, t.record, t.time, RETURN_SEARCH);
+    if (jumpTarget === "unavailable"){
+      /* the chat was removed and has no retained log address */
+      if (t.node) { toast("That chat is no longer here."); return false; }
+    }
+    if (t.node && jumpTarget === "chat"){
       if (t.kind !== "chat"){ pendingJump = buildPendingJump(t.node, t.time, { uid: t.uid, segment: t.segment, record: t.record }, Date.now()); chatFeature.invalidate(); }
       setReturnContext(RETURN_SEARCH); selectShowingChat(t.node, "jump");
       return;
@@ -1311,6 +1324,18 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, readText, doc
   /* findDownload saves a present file under its real name, from the URL the transport gives its route (DP-4). */
   function findDownload(t){
     downloadAsset(document, findResolve, t.path, t.name || "");
+  }
+  function captureSearchContext(){
+    const active = document.activeElement;
+    const selection = typeof window.getSelection === "function" ? window.getSelection() : null;
+    const noteContext = notesFeature?.captureContext(active, selection);
+    const node = nodeById(sel);
+    return captureGenieContextFromSources({
+      activeElement: active, noteContext, selection,
+      messageContext: chatFeature?.contextForGenie?.(),
+      draft: composerFeature?.promptText?.() || "",
+      chat: node?.title || node?.agent || "Chat",
+    });
   }
   function searchOpen(){ return searchFeature.isOpen(); }
   function openSearch(opts){ searchFeature.open(opts); }
@@ -1370,10 +1395,32 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, readText, doc
     renderMap: () => renderMap(),
     alert: msg => alert(msg),
     onCloseSheets: owner => {
+      genieSettingsFeature?.sheetsClosed(owner);
       clearVibeInspectChoice($("#m_vibe_inspect"));
       clearCopilotInspectChoice($("#m_copilot_inspect"));
       bubbleController.sheetClosed(owner);
     },
+  }));
+
+  /* Genie definitions stay server-owned. The feature shares the generic
+     sheet lifecycle and the New activity catalogs without storing form text. */
+  genieSettingsFeature = own(createGenieSettingsFeature({
+    roots: {
+      menu: $("#menu"), burger: $("#burger"), add: $("#m_genie_add"),
+      list: $("#m_genies_list"), list_status: $("#m_genies_status"),
+      list_retry: $("#m_genies_retry"), sheet: $("#genie_sheet"),
+      title: $("#genie_sheet_title"), name: $("#genie_name"),
+      name_error: $("#genie_name_error"), agent: $("#genie_agent"),
+      model: $("#genie_model"), effort: $("#genie_effort"),
+      auto_approve: $("#genie_auto_approve"), default: $("#genie_default"),
+      catalog_status: $("#genie_catalog_status"), catalog_retry: $("#genie_catalog_retry"),
+      status: $("#genie_status"), save: $("#genie_save"), cancel: $("#genie_cancel"),
+    },
+    document,
+    api,
+    esc,
+    openSheet: id => sheetsFeature.openSheet(id),
+    closeSheets: owner => sheetsFeature.closeSheets(owner),
   }));
 
   /* Device pairing + the list of who holds a grant — Packet S8.
@@ -1791,7 +1838,7 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, readText, doc
   /* transient one-liner, fixed above the composer; outside every polled render
      region so a rebuild cannot wipe it mid-display */
   let toastTimer = null;
-  function toast(msg){
+  function toast(msg, action){
     let el = $("#toast");
     if (!el){
       el = document.createElement("div");
@@ -1799,6 +1846,14 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, readText, doc
       document.body.appendChild(el);
     }
     el.textContent = msg;
+    if (action && typeof action.onClick === "function"){
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = action.label || "Undo";
+      button.setAttribute("aria-label", action.label || "Undo");
+      button.addEventListener("click", () => { action.onClick(); el.remove(); });
+      el.appendChild(button);
+    }
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => el.remove(), 3000);
   }
@@ -1882,6 +1937,7 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, readText, doc
   searchFeature.bind();
   /* Generic sheets + new-activity (Packet 7H). */
   sheetsFeature.bind();
+  genieSettingsFeature.bind();
   /* Pairing sheet + paired-device list (Packet S8). */
   pairingFeature.bind();
   deviceList.bind();
@@ -1952,7 +2008,7 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, readText, doc
     touch = captureTouchStart({
       x: t.clientX, y: t.clientY, clientWidth: innerWidth,
       localCard: !!e.target.closest("#cardlist .card"),
-      overlayOwned: wsOpen() || searchOpen() || previewOpen(),
+      overlayOwned: wsOpen() || searchOpen() || previewOpen() || !!e.target.closest("#menu"),
     });
   }, { passive: true });
   teardown.on(document, "touchend", e => {

@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "note": "Shared Find key table (Genie plan G1, DECISIONS GN-10). internal/findquery and web/test/find-keys-fixture.test.js (against web/js/find-query.js) must both agree with it. shortcut, recognised and people keys are read by the server parser; reserved words are literal text to the server and may not name a Genie.",
+  "keys": [
+    {"key": "files", "class": "shortcut"},
+    {"key": "chats", "class": "shortcut"},
+    {"key": "messages", "class": "shortcut"},
+    {"key": "notes", "class": "shortcut"},
+    {"key": "bookmarks", "class": "shortcut"},
+    {"key": "type", "class": "recognised"},
+    {"key": "kind", "class": "recognised"},
+    {"key": "in", "class": "recognised"},
+    {"key": "from", "class": "recognised"},
+    {"key": "until", "class": "recognised"},
+    {"key": "people", "class": "people", "scope": "people"},
+    {"key": "groups", "class": "people", "scope": "group"},
+    {"key": "group", "class": "people", "scope": "group"}
+  ],
+  "reserved": ["ask", "web", "re", "word", "or", "new"],
+  "not_reserved": ["rooms", "peoplex", "quarry", "tags"]
+}

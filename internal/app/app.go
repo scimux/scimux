@@ -84,6 +84,8 @@ func newApp(cfg Config, deps appDeps) (*app, error) {
 		storePath:       filepath.Join(cfg.DataDir, "nodes.jsonl"),
 		uiPath:          filepath.Join(cfg.DataDir, "ui.json"),
 		settingsPath:    filepath.Join(cfg.DataDir, "settings.json"),
+		geniesPath:      filepath.Join(cfg.DataDir, "genies.json"),
+		genieDir:        filepath.Join(cfg.DataDir, "genies"),
 		sessionsDir:     sessionsDir,
 		attachmentsDir:  filepath.Join(cfg.DataDir, "attachments"),
 		assetsDir:       filepath.Join(cfg.DataDir, "assets"),
@@ -116,6 +118,7 @@ func newApp(cfg Config, deps appDeps) (*app, error) {
 	a.claudeReadyTimeout = 15 * time.Second
 	a.claudeDeliveryTimeout = 15 * time.Second
 	a.claudeDeliveryGiveUp = 180 * time.Second
+	a.genieReadyWait = genieReadyWaitDefault
 	a.claudeInitialPoll = 100 * time.Millisecond
 	if deps.DeliverClaudeInitial != nil {
 		a.deliverClaudeInitial = deps.DeliverClaudeInitial
@@ -540,6 +543,9 @@ type app struct {
 	// silence. A non-positive value means no bound: a zero budget must not
 	// turn the backstop itself into an instant failure.
 	claudeDeliveryGiveUp time.Duration
+	// genieReadyWait bounds how long a Genie question waits for its warm Claude
+	// session to acknowledge its start before it is refused (GN-1).
+	genieReadyWait       time.Duration
 	claudeInitialPoll    time.Duration
 	deliverClaudeInitial func(*Node) initialDelivery
 	// claudeIDs maps the family alias the UI offers (opus/sonnet/haiku/fable) to
@@ -587,7 +593,22 @@ type app struct {
 	// distinct from the opaque per-browser blob at uiPath. Workers read this
 	// path too so external-attachment policy changes take effect without a chat
 	// restart. Empty disables settings, which reads as every default.
-	settingsPath    string
+	settingsPath string
+	// geniesPath is the server-owned Genie list (genies.json, DECISIONS GN-3).
+	// genieDir holds one private folder per Genie. genieMu serializes the
+	// read-modify-write of the list.
+	geniesPath string
+	genieDir   string
+	genieMu    sync.Mutex
+	// genieWarm orders the warm Genies (GN-5); genieWarmMu guards it.
+	genieWarm      genieWarmSet
+	genieBusy      map[string]bool
+	genieBusyAfter map[string]int
+	genieBusyNode  map[string]string
+	// genieRuntimeMu serializes a Genie config write with the full warm-node
+	// launch/bind transition; genieWarmMu only protects warm and turn state.
+	genieRuntimeMu  sync.Mutex
+	genieWarmMu     sync.Mutex
 	storageMu       sync.Mutex
 	storageSnapshot storagebudget.Status
 	storageAt       time.Time

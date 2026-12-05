@@ -2148,7 +2148,7 @@ function makeFeature(overrides = {}){
     nodes: () => nodes,
     sel: () => sel,
     selGen: () => selGen,
-    nodeById: id => nodes.find(n => n.id === id),
+    nodeById: Object.hasOwn(overrides, "nodeById") ? overrides.nodeById : id => nodes.find(n => n.id === id),
     hardAttention: () => false,
     laneColor: () => "#007AFF",
     agentLogo: () => "LOGO",
@@ -5466,6 +5466,47 @@ test("selected bubble cleanup removes its selection marker on the next tap", asy
  firstListener(ctx.roots.msgs,"click")({target:turn});
  assert.equal(turn.classList.contains("bubble-selected"),false);
  ctx.feature.destroy();
+});
+
+test("Genie context accessor returns the tapped message and chat title", async () => {
+  const ctx = makeFeature({
+    nodes: [{ id: "n1", title: "Synthetic chat", agent: "codex", model: "test", live: "quiet", lane_id: "L1" }],
+    chatPayload: { turns: [{ role: "user", text: "synthetic question" }], live: "quiet" },
+  });
+  ctx.feature.bind();
+  await ctx.feature.render();
+  tapBubbleTurn(ctx, "i:0");
+  assert.deepEqual(ctx.feature.contextForGenie(), {
+    kind: "message", text: "synthetic question", chat: "Synthetic chat",
+  });
+  ctx.feature.destroy();
+});
+
+test("Genie context accessor is empty before a message is selected", () => {
+  const ctx = makeFeature();
+  assert.equal(ctx.feature.contextForGenie(), null);
+  ctx.feature.destroy();
+});
+
+test("Genie context accessor falls back to Chat when the selected node is untitled", async () => {
+  const ctx = makeFeature({
+    nodes: [{ id: "n1", title: "", agent: "", model: "test", live: "quiet", lane_id: "L1" }],
+    chatPayload: { turns: [{ role: "user", text: "" }], live: "quiet" },
+  });
+  ctx.feature.bind(); await ctx.feature.render(); tapBubbleTurn(ctx, "i:0");
+  assert.deepEqual(ctx.feature.contextForGenie(), { kind: "message", text: "", chat: "Chat" });
+  ctx.feature.destroy();
+});
+
+test("Genie context accessor falls back to Chat when nodeById is not injected", async () => {
+  const ctx = makeFeature({
+    nodeById: null,
+    nodes: [{ id: "n1", title: "Synthetic chat", agent: "codex", model: "test", live: "quiet", lane_id: "L1" }],
+    chatPayload: { turns: [{ role: "user", text: "synthetic" }], live: "quiet" },
+  });
+  ctx.feature.bind(); await ctx.feature.render(); tapBubbleTurn(ctx, "i:0");
+  assert.equal(ctx.feature.contextForGenie().chat, "Chat");
+  ctx.feature.destroy();
 });
 
 /* A document whose selection reports what a click-drag would have left behind. */

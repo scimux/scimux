@@ -515,6 +515,13 @@
     <div id="m_hnote" hidden></div>
     <button class="cta" id="m_hcheck">Check for updates</button>
   </details>
+  <details class="sect menu-section" id="m_genies">
+    <summary>GENIES</summary>
+    <div id="m_genies_list" aria-live="polite"></div>
+    <div class="genie-list-status" id="m_genies_status" role="status"></div>
+    <button type="button" class="genie-retry" id="m_genies_retry" hidden>Try again</button>
+    <button class="cta" id="m_genie_add">+ Add Genie</button>
+  </details>
   <details class="sect menu-section" id="m_attachment_settings">
     <summary>PREFERENCES</summary>
     <label class="hswitch"><input type="checkbox" id="m_external_attachments"> Allow agent attachments outside the workspace</label>
@@ -522,6 +529,29 @@
     <label class="hswitch"><input type="checkbox" id="m_accent_harness_logos"> Use accent colors for CLI harnesses logos</label>
   </details>
 
+</div>
+
+<div class="sheet" id="genie_sheet" role="dialog" aria-modal="true" aria-labelledby="genie_sheet_title">
+  <div class="grab"></div>
+  <h3 id="genie_sheet_title">Add Genie</h3>
+  <label for="genie_name">Name</label>
+  <input id="genie_name" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="16">
+  <div id="genie_name_error" class="genie-name-error" aria-live="polite"></div>
+  <label for="genie_agent">Agent</label>
+  <select id="genie_agent"></select>
+  <label for="genie_model">Model</label>
+  <select id="genie_model"></select>
+  <label for="genie_effort">Effort</label>
+  <select id="genie_effort"></select>
+  <label class="genie-check"><input type="checkbox" id="genie_auto_approve"> Auto-approve</label>
+  <label class="genie-check"><input type="checkbox" id="genie_default"> Use as default for "ask:"</label>
+  <div class="genie-catalog-status" id="genie_catalog_status" role="status"></div>
+  <button type="button" class="genie-catalog-retry" id="genie_catalog_retry" hidden>Refresh agent catalog</button>
+  <div class="genie-form-status" id="genie_status" role="status" aria-live="polite"></div>
+  <div class="sheet-actions">
+    <button type="button" class="cta secondary" id="genie_cancel">Cancel</button>
+    <button type="button" class="cta" id="genie_save">Save Genie</button>
+  </div>
 </div>
 
 <div class="assetpreview" id="assetpreview" role="dialog" aria-modal="true" aria-labelledby="assetpreview_title" hidden>

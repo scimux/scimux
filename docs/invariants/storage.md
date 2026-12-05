@@ -44,6 +44,18 @@ Claude lifecycle changes also require `docs/invariants/claude-hooks.md`.
 
 - **Append-only store.** `~/.scimux/nodes.jsonl` is replayed at startup;
   corrections are new records, never rewrites.
+- **Genie records are server-owned configuration.** `~/.scimux/genies.json`
+  holds the named Genies (name, harness, model, effort, Auto-approve, default,
+  scratch folder, and the node id a warm session binds). Only the Genie store
+  reads and writes it, under one lock and through the owner-only atomic writer. A damaged or
+  oversized file is never overwritten. Each Genie's private folder is
+  `~/.scimux/genies/<id>/scratch`; deleting a Genie stops its session, removes
+  its record and its scratch folder (scimux-owned), and keeps its session log.
+  Every warm node a Genie has used is listed in its `nodes` (oldest first), so
+  Find can group the Genie's history; deleting the Genie moves all of them into
+  `retired_nodes`, so Activities still hides those logs while Find can index
+  them. No Genie name, answer or context text is stored in browser
+  storage, and the generic settings write refuses a `genies` key.
 - **Installation identity is a public label.** The data directory holds
   `installation.json`, written once when the muxer first owns that directory.
   The ID is not a credential and must never be accepted as proof of identity.

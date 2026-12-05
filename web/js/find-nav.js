@@ -12,12 +12,24 @@
  * request, so a late page of an older query or generation never repaints.
  */
 
+import { jumpAddressDecision } from "./jump-address.js";
+
 export const ZONE_FIELD = "field";
 export const ZONE_LIST = "list";
 export const ZONE_PREVIEW = "preview";
 
 /* Rows before the end of the loaded list at which the next page is requested. */
 export const PREFETCH = 5;
+
+/* A result can name a retained log whose node is intentionally absent from the
+   Activities list. Prefer the normal live preview for that address; it keeps
+   the deleted/unavailable decision in the existing preview endpoint. */
+export function findJumpTarget(result, nodeAvailable) {
+  const decision = jumpAddressDecision(result, nodeAvailable);
+  if (decision.kind === "live") return "chat";
+  if (decision.kind === "archived") return "preview";
+  return "unavailable";
+}
 
 const NAV_EFFECT = Object.freeze({ focus: "focus", show: "show", jump: "jump", preview: "preview",
   download: "download", close: "close", append: "append", caret: "caret", search: "search",

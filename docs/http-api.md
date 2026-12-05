@@ -1328,6 +1328,140 @@ The response is the full stored document. Invalid JSON or incompatible field
 types are `400`, an oversized body is `413`, and a save failure is `500`.
 There is no ETag/revision precondition; writes are serialized, unrelated
 fields survive concurrent updates, and the last write to a field wins.
+A `genies` key in the `PUT` body is refused with `400` before anything is
+saved: Genies have their own endpoints below.
+
+### `GET /api/genies` / `POST /api/genies` / `PUT /api/genies/{id}` / `DELETE /api/genies/{id}`
+
+Named Genies: one word, one harness, a model, an effort, Auto-approve, and at
+most one default for `ask:`. The list is server-owned in `~/.scimux/genies.json`
+(written atomically, owner-only) and never in browser storage. Every Genie has
+a private scratch folder at `~/.scimux/genies/<id>/scratch`, created when the
+record is saved. Deleting a Genie removes its record and scimux-owned scratch
+folder; the Genie session log is retained.
+
+```json
+{"genies": [
+  {"id": "genie-0f3a9c21d4b7e610", "name": "Ada", "harness": "claude",
+   "model": "haiku", "effort": "low", "auto_approve": false, "default": true,
+   "scratch_dir": "/home/ada/.scimux/genies/genie-0f3a9c21d4b7e610/scratch",
+   "node_id": "", "nodes": ["node-0c1d2e3f4a5b6c7d"], "trust_needed": false}
+]}
+```
+
+`trust_needed` is true while a Claude Genie's session waits for its scratch
+folder's workspace trust (GN-2); `nodes` lists every warm node the Genie has
+used, oldest first.
+
+`POST` takes `{"name","harness","model","effort","auto_approve","default"}`
+and answers `201` with the record. `PUT /api/genies/{id}` takes the same body
+and answers `200` with the record; its `id` and scratch folder never change.
+`DELETE` answers `204`. `node_id` is empty until the runtime binds the warm
+session.
+
+Rules, in this order, each refused with `400` and one reason in
+`{"reason": ..., "field": ...}`:
+
+| reason | rule |
+| --- | --- |
+| `reserved` | the name is a Find key or a planned key (`ask`, `web`, `re`, `word`, `or`, `new`), in any case |
+| `too_short` | fewer than 2 characters |
+| `not_one_word` | not ASCII letters and digits, or starting with a digit |
+| `too_long` | more than 16 characters; for `model` or `effort`, more than 64 bytes |
+| `duplicate` | another Genie has the same name, ignoring case (editing keeps its own name) |
+| `unknown_harness` | not one of the agent harnesses; `muse` is excluded for now |
+
+`model` and `effort` are the harness's own identifiers and may be empty, which
+means the harness default. A `default` of `true` clears the default on every
+other Genie. An unknown `id` is `404`; a body that is not a JSON object is `400`.
+A `genies.json` that cannot be read is `500` and is never overwritten.
+`DELETE` stops the Genie's warm session, removes its record and its scratch
+folder, and keeps its session log (searchable in Find, hidden from Activities).
+
+### `POST /api/genies/{name}/warm`
+
+Starts or reuses the named Genie's warm session and answers `204`. This is a
+preparation request only: it never delivers a prompt. Repeated calls reuse the
+same session, and the two-session warm cap and least-recently-used eviction
+still apply. An unknown Genie is `404`; a launch or persistence failure is
+`500`.
+
+### `POST /api/genies/{name}/ask`
+
+Sends one question to the Genie's warm session (found by name, case-insensitive).
+The body is `{"text": "...", "context": {"kind": "selection|section|message|draft", "text": "..."}}`;
+optional context metadata identifies the note/section or chat. Context is bounded
+to 8,000 Unicode code points and framed separately from the request. The question is one user turn through the chat send path
+(`POST /api/nodes/{id}/send`), so the agent's own delivery rules apply. A blank
+`text` is `400`; an unknown Genie is `404`. A question while the Genie is still
+answering the last one is `409` and reaches no agent. A Genie with no live
+session is started with no first prompt, and nothing is sent to its agent until
+this route is called. At most two Genies are warm; a third evicts the least
+recently used one, which starts again on demand. Its log stays. While a
+Claude Genie's workspace trust is unanswered the question is refused with `409`
+and `{"reason": "trust_needed"}` and reaches no agent. A question waits for a
+Claude Genie's session to start (up to about a minute); when it never starts,
+or its launch failed, the question is refused with `409` and
+`{"reason": "not_ready"}` and reaches no agent.
+
+A Genie without Auto-approve gets a read-only lease for the question: read and
+search tools run without asking, and every other request waits for the bar
+(`pending_permission`). With Auto-approve on, the full lease applies (the
+existing auto-approve rules).
+
+### `POST /api/genies/{name}/trust`
+
+Answers a Claude Genie's workspace-trust prompt with the dialog key `y`, through
+the same key path a chat's trust dialog uses (`POST /api/nodes/{id}/key` with
+the live `dialog_id`). scimux never writes Claude's trust file. With no trust
+prompt waiting it is `409` with `{"reason": "trust_not_needed"}`; an unknown
+Genie is `404`.
+
+### `GET /api/genies/{name}/answers`
+
+Reads the Genie's current turn from its ordinary session log. `after` is a
+cursor (default `0`); rows with a sequence number at or after it are returned,
+and `next` is the cursor for the following poll. `answers` holds completed
+assistant answer rows after the last question, so a Genie may return several
+alternatives. Provider progress/commentary is withheld until the turn's
+completion boundary is available; while answers are withheld, `next` stays at
+the supplied cursor so completed rows are not acknowledged away. Assistant
+records before a structured tool step are not answer rows. Worker-managed
+Claude uses its existing `reply_ready` owner projection; the legacy Claude
+path refreshes the same chat projection from its transcript. Application-owned
+`application_snapshot` tool records remain non-turn audit entries and do not
+hide a completed answer or count as a Genie step. Tool steps are a collapsed `steps` count; `steps=1` adds
+`step_list` with each step's `seq`, `title` and `kind`. `busy` is true while the
+question runs. Once the provider completion boundary and a final answer are
+available, the lock is released and `busy` is false. A bad
+`after` is `400`; an unknown Genie is `404`. The response also includes `trust_needed` while a Claude Genie waits for workspace trust.
+
+For a recognized terminal Claude API failure on the current question, the
+response may include `terminal_error` (currently `"rate_limit"`). The mirrored
+assistant text remains in the ordinary log but is not returned as a successful
+`answers` row. This status remains available on read-only polls until a new
+question is accepted or the session is reset. The browser restores the failed
+question for editing; only an explicit Enter retries it, with no automatic
+resend.
+
+`pending_permission` is present while the Genie's agent waits on a permission
+the bar must answer (a write, a command, or any tool that is not read or
+search under a Genie without Auto-approve). It carries `request_id`, `title`,
+`tool_kind`, `options` and `reason`, and is answered through the existing
+`POST /api/nodes/{id}/key` route with that `request_id` (or `dialog_id` for a
+Claude dialog). A workspace-trust prompt is never a permission; it is
+`trust_needed` in the list.
+
+### `POST /api/genies/{name}/stop` and `POST /api/genies/{name}/reset`
+
+`stop` runs the chat interrupt (`POST /api/nodes/{id}/send/interrupt`) for the
+Genie's running turn and releases the bar only after a successful interrupt;
+with no warm session it answers `204`. `reset` is the chat `/clear` page turn
+for the Genie's warm session: a new page on the same session, refused with the
+chat's `409` while a turn runs. A Genie with no warm session answers `204`.
+An unknown Genie is `404`. The browser keeps a failed stop or reset visible for
+retry. After a failed reset, the next explicit question retries `/clear` first;
+it never replays the question automatically.
 
 ## Notes
 
@@ -1416,10 +1550,27 @@ Partial update: only the fields present in the body are applied. Body fields
     finished (mid-edit debounced autosaves omit it so optional git does not
     snapshot every keystroke). Structural changes (title/order/add/delete)
     commit immediately without it. `commit` is a PATCH field, not a route.
+- `expected_hash` — optional SHA-256 of the current target section body. When
+  supplied with `section.body`, the server compares it while holding the note
+  lock and returns `409` without saving if the section changed. Genie note
+  replacement uses this guard; Undo sends the hash of the replacement body so
+  it cannot overwrite edits made after replacement. A stale Undo is refused.
+- `snapshot_node_id` — optional saved Genie node identity used only for a
+  Genie replacement. The server requires that a saved Genie still owns this
+  node and appends the full prior section body as an application-owned existing
+  `tool` snapshot through that worker before saving. Audit failure returns
+  `503` and leaves the note unchanged. Undo omits this field; it remains a
+  normal hash-guarded note save.
 
 Returns the full document with an advanced `edited_at`. Malformed note or
 section id is `400`; unknown note is `404`; unknown section id is `400`; save
 failures are `500`. Bad JSON is `400`.
+
+For Genie note replacement, the expected hash guards the complete prior
+section body even when only a selected span is replaced. The full body is
+stored in an application-owned existing `tool` event before this guarded save;
+it is not a user/assistant turn, model tool invocation, or evidence that note
+Save succeeded. The prior context sent with `/ask` is not that snapshot.
 
 ### `DELETE /api/notes/{id}`
 

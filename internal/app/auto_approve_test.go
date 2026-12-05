@@ -807,7 +807,7 @@ func TestPollNoDoubleDeliver(t *testing.T) {
 // autoApproveGateLockLine is the g.Lock call between the two Attempted checks
 // in maybeAutoApprove. A waiter blocked on that line has passed the pre-check
 // and has not yet evaluated the recheck.
-const autoApproveGateLockLine = "auto_approve.go:713 +"
+const autoApproveGateLockLine = "auto_approve.go:736 +"
 
 // TestMaybeAutoApproveSecondAttemptedCheck exercises the recheck body that
 // TestPollNoDoubleDeliver reaches only when two callers pass the pre-check

@@ -33,6 +33,7 @@ import {
   createSaveEnqueue,
   sectionBodyInner,
   sectionHTML,
+  noteSectionContext,
   referenceHTML,
   noteCardHTML,
   noteCardDragEnabled,
@@ -46,6 +47,125 @@ import {
   applyNotesSwipeAction,
   createNotesFeature,
 } from "../js/notes.js";
+
+test("Genie context snapshots a selected span or the whole note section without writing storage", () => {
+  const note = { id: "note-a", title: "Draft plan" };
+  const section = { id: "sec-a", title: "Next", body: "needle and rest" };
+  assert.deepEqual(noteSectionContext(note, section, { start: 0, end: 6 }), {
+    kind: "selection", text: "needle", note: "Draft plan", section: "Next",
+    noteId: "note-a", sectionId: "sec-a", originalBody: "needle and rest", start: 0, end: 6,
+  });
+  assert.equal(noteSectionContext(note, section).kind, "section");
+  assert.equal(noteSectionContext(null, section), null);
+});
+
+test("focused rendered note section supplies fresh context after focus leaves Find", async () => {
+  const ctx = createFeature({ notes: [{ id: "n1", title: "Draft plan", order: 0 }], docs: {
+    n1: { id: "n1", title: "Draft plan", sections: [{ id: "s1", title: "Next", body: "complete body", order: 0, references: [] }] },
+  } });
+  ctx.feature.bind(); ctx.feature.open(); await settle(); await openNote(ctx, "n1");
+  const section = el("div", { className: "wssec", dataset: { sec: "s1" } });
+  section.dataset.sec = "s1";
+  const renderedBody = el("div", { className: "wssecrender" });
+  renderedBody.nodeType = 1;
+  renderedBody.closest = selector => selector === ".wssec" ? section : null;
+  section.closest = selector => selector === ".wssec" ? section : null;
+  const activeOutsideNote = { closest: () => null };
+  const context = ctx.feature.captureContext(activeOutsideNote, { anchorNode: renderedBody, isCollapsed: true });
+  assert.deepEqual(context, noteSectionContext(
+    { id: "n1", title: "Draft plan" },
+    { id: "s1", title: "Next", body: "complete body" },
+  ));
+});
+
+test("rendered note selection resolves the exact repeated occurrence from its DOM range", async () => {
+  const body = "prefix needle middle needle suffix";
+  const ctx = createFeature({ notes: [{ id: "n1", title: "Draft plan", order: 0 }], docs: {
+    n1: { id: "n1", title: "Draft plan", sections: [{ id: "s1", title: "Next", body, order: 0, references: [] }] },
+  } });
+  ctx.feature.bind(); ctx.feature.open(); await settle(); await openNote(ctx, "n1");
+  const section = el("div", { className: "wssec", dataset: { sec: "s1" } });
+  section.dataset.sec = "s1";
+  const rendered = el("div", { className: "wssecrender" });
+  rendered.nodeType = 1; rendered.textContent = body;
+  rendered.closest = selector => selector === ".wssec" ? section : null;
+  const text = { nodeType: 3, nodeValue: body, textContent: body, parentElement: rendered };
+  rendered.childNodes = [text];
+  section.closest = selector => selector === ".wssec" ? section : null;
+  section.querySelector = selector => selector === ".wssecedit" ? null : selector === "[data-secrender]" ? rendered : null;
+  const selection = {
+    anchorNode: text, isCollapsed: false, toString: () => "needle",
+    getRangeAt: () => ({
+      startContainer: text, startOffset: 21, endContainer: text, endOffset: 27,
+      cloneRange: () => ({
+        selectNodeContents() {},
+        setEnd(_container, offset) { this.offset = offset; },
+        toString() { return body.slice(0, this.offset); },
+      }),
+    }),
+  };
+  const context = ctx.feature.captureContext({ closest: () => null }, selection);
+  assert.equal(context.start, 21, "the second visible occurrence is the selected span");
+  assert.equal(context.text, "needle");
+  rendered.textContent = "prefix needle middle needle suffix!";
+  assert.equal(ctx.feature.captureContext({ closest: () => null }, selection), null,
+    "when rendered text cannot be mapped exactly to stored Markdown, refuse a replacement range");
+  rendered.textContent = body;
+  const noRange = { ...selection, getRangeAt: undefined };
+  assert.equal(ctx.feature.captureContext({ closest: () => null }, noRange), null,
+    "a selected rendered span without a DOM range is not guessed");
+  const throwingRange = { ...selection, getRangeAt() { throw new Error("range unavailable"); } };
+  assert.equal(ctx.feature.captureContext({ closest: () => null }, throwingRange), null,
+    "a DOM range exception refuses the mapping");
+  const mismatch = { ...selection, toString: () => "other" };
+  assert.equal(ctx.feature.captureContext({ closest: () => null }, mismatch), null,
+    "a range whose selected text does not match the stored offset is refused");
+  section.querySelector = selector => selector === "[data-secrender]" ? null : null;
+  assert.equal(ctx.feature.captureContext({ closest: () => null }, selection), null,
+    "a missing rendered anchor refuses the mapping");
+});
+
+test("note capture uses editor offsets first and falls back safely for empty rendered selections", async () => {
+  const body = "prefix needle suffix";
+  const ctx = createFeature({ notes: [{ id: "n1", title: "Draft plan", order: 0 }], docs: {
+    n1: { id: "n1", title: "Draft plan", sections: [{ id: "s1", title: "Next", body, order: 0, references: [] }] },
+  } });
+  ctx.feature.bind(); ctx.feature.open(); await settle(); await openNote(ctx, "n1");
+  const section = el("div", { className: "wssec", dataset: { sec: "s1" } });
+  section.dataset.sec = "s1";
+  section.closest = selector => selector === ".wssec" ? section : null;
+  const editor = { selectionStart: 7, selectionEnd: 13 };
+  section.querySelector = selector => selector === ".wssecedit" ? editor : null;
+  const globalText = { nodeType: 3, parentElement: section };
+  const selectedElsewhere = { anchorNode: globalText, isCollapsed: false, toString: () => "unrelated" };
+  const fromEditor = ctx.feature.captureContext({ closest: () => null }, selectedElsewhere);
+  assert.equal(fromEditor.text, "needle", "valid editor offsets take priority over the global selection");
+
+  section.querySelector = () => null;
+  const imageOnly = { anchorNode: globalText, isCollapsed: false, toString: () => "" };
+  assert.equal(ctx.feature.captureContext({ closest: () => null }, imageOnly).kind, "section",
+    "a noncollapsed selection with no text falls back to section context");
+  ctx.feature.destroy();
+});
+
+test("note capture refuses selected rendered text that cannot map into an empty body", async () => {
+  const ctx = createFeature({ notes: [{ id: "n1", title: "Draft plan", order: 0 }], docs: {
+    n1: { id: "n1", title: "Draft plan", sections: [{ id: "s1", title: "Next", body: "", order: 0, references: [] }] },
+  } });
+  ctx.feature.bind(); ctx.feature.open(); await settle(); await openNote(ctx, "n1");
+  const section = el("div", { className: "wssec", dataset: { sec: "s1" } });
+  section.dataset.sec = "s1"; section.closest = selector => selector === ".wssec" ? section : null;
+  const rendered = { nodeType: 1, textContent: "", closest: selector => selector === ".wssec" ? section : null };
+  section.querySelector = selector => selector === "[data-secrender]" ? rendered : null;
+  const text = { nodeType: 3, parentElement: rendered };
+  const selection = { anchorNode: text, isCollapsed: false, toString: () => "image", getRangeAt: () => ({
+    startContainer: text, startOffset: 0,
+    cloneRange: () => ({ selectNodeContents(){}, setEnd(){}, toString: () => "" }),
+  }) };
+  assert.equal(ctx.feature.captureContext({ closest: () => null }, selection), null,
+    "image text cannot be assigned an invented offset in an empty rendered body");
+  ctx.feature.destroy();
+});
 import { bookmarkLaneId, bookmarkSortKey, bookmarkClampState } from "../js/bookmarks.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -1430,6 +1550,66 @@ test("open is idempotent when already open", () => {
   feature.open();
   ctx.flush(0);
   assert.equal(focusCalls.length, 0);
+});
+
+test("Genie context capture and replacement use the active note section", async () => {
+  const ctx = createFeature({
+    notes: [{ id: "n1", title: "Plan", order: 0 }],
+    docs: { n1: { id: "n1", title: "Plan", sections: [
+      { id: "s1", title: "Next", body: "alpha beta", order: 0, references: [] },
+    ] } },
+  });
+  ctx.feature.bind();
+  ctx.feature.open();
+  await settle();
+  await openNote(ctx, "n1");
+  assert.equal(ctx.feature.captureContext(null), null);
+  const section = el("div", { className: "wssec", dataset: { sec: "s1" } });
+  section.dataset.sec = "s1";
+  const editor = el("textarea", { className: "wssecedit" });
+  editor.selectionStart = 6;
+  editor.selectionEnd = 10;
+  section.querySelector = selector => selector === ".wssecedit" ? editor : null;
+  const active = { closest: selector => selector === ".wssec" ? section : null };
+  assert.deepEqual(ctx.feature.captureContext(active), {
+    kind: "selection", text: "beta", note: "Plan", section: "Next", noteId: "n1", sectionId: "s1",
+    originalBody: "alpha beta", start: 6, end: 10,
+  });
+  const result = await ctx.feature.replaceSection("n1", "s1", "alpha gamma", "expected-hash");
+  assert.equal(result.sections[0].body, "alpha gamma");
+  assert.ok(ctx.apiLog.some(call => call.url === "/api/notes/n1" && call.method === "PATCH"));
+  ctx.feature.destroy();
+});
+
+test("Genie note context capture handles missing section and caret fallback", async () => {
+  assert.equal(noteSectionContext({ id: "n1" }, null), null);
+  assert.deepEqual(noteSectionContext({ id: "n1", title: "" }, { id: "s1", title: "", body: "body" }, { start: 0, end: 4 }), {
+    kind: "selection", text: "body", note: "Note", section: "Section", noteId: "n1", sectionId: "s1",
+    originalBody: "body", start: 0, end: 4,
+  });
+  assert.equal(noteSectionContext({ id: "n1" }, { id: "s1", body: "" }).text, "");
+  const ctx = createFeature({
+    notes: [{ id: "n1", title: "Plan", order: 0 }],
+    docs: { n1: { id: "n1", title: "Plan", sections: [
+      { id: "s1", title: "Next", body: "alpha", order: 0, references: [] },
+    ] } },
+  });
+  ctx.feature.bind(); ctx.feature.open(); await settle(); await openNote(ctx, "n1");
+  const section = el("div", { className: "wssec", dataset: { sec: "missing" } });
+  const active = { closest: selector => selector === ".wssec" ? section : null };
+  assert.equal(ctx.feature.captureContext(active), null);
+  section.dataset.sec = "s1";
+  section.querySelector = () => null;
+  assert.equal(ctx.feature.captureContext(active).kind, "section");
+  ctx.feature.destroy();
+
+  const noSections = createFeature({
+    notes: [{ id: "n2", title: "Empty", order: 0 }],
+    docs: { n2: { id: "n2", title: "Empty" } },
+  });
+  noSections.feature.bind(); noSections.feature.open(); await settle(); await openNote(noSections, "n2");
+  assert.equal(noSections.feature.captureContext(active), null);
+  noSections.feature.destroy();
 });
 
 test("usage index stays sparse until openAt fetches the chosen note and unfolds its section", async () => {
