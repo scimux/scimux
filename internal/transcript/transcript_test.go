@@ -7,6 +7,8 @@ package transcript
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -866,6 +868,7 @@ func TestLatestTerminalAPIErrorIsExactAndTerminalOnly(t *testing.T) {
 		`{"type":"assistant","timestamp":"2026-12-05T00:40:00Z","isApiErrorMessage":true,"error":"rate_limit","message":"not an object"}`,
 		`{"type":"assistant","isApiErrorMessage":true,"error":"rate_limit","message":{"role":"assistant","stop_reason":"end_turn"}}`,
 		`{"type":"assistant","isApiErrorMessage":true,"error":"other","message":{"role":"assistant","stop_reason":"stop_sequence"}}`,
+		`{"type":"assistant","timestamp":"2026-12-05T00:40:00Z","message":{"role":"assistant","stop_reason":"stop_sequence","isApiErrorMessage":true,"error":"other"}}`,
 		`{"type":"assistant","message":{"role":"assistant","stop_reason":"tool_use"}}`,
 		`{"type":"user","message":{"role":"user","content":"permission pending"}}`,
 	} {
@@ -930,6 +933,56 @@ func TestLatestTerminalAPIErrorIsExactAndTerminalOnly(t *testing.T) {
 	if got, stamp, ok := LatestTerminalAPIError(path); ok {
 		t.Fatalf("an incomplete final record was accepted as terminal error (%q, %q)", got, stamp)
 	}
+}
+
+type terminalAPIErrorReadFile struct {
+	info    os.FileInfo
+	statErr error
+	readErr error
+	short   bool
+	read    bool
+}
+
+func (f *terminalAPIErrorReadFile) Stat() (os.FileInfo, error) { return f.info, f.statErr }
+
+func (f *terminalAPIErrorReadFile) ReadAt(buf []byte, _ int64) (int, error) {
+	f.read = true
+	if f.readErr != nil {
+		return 0, f.readErr
+	}
+	if f.short {
+		return copy(buf[:len(buf)-1], []byte("short")), io.EOF
+	}
+	return 0, nil
+}
+
+func TestLatestTerminalAPIErrorReadBoundaryOutcomes(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "terminal.jsonl")
+	if err := os.WriteFile(path, []byte("{\"type\":\"assistant\"}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Run("stat error returns without reading", func(t *testing.T) {
+		f := &terminalAPIErrorReadFile{statErr: errors.New("synthetic stat failure")}
+		if _, _, ok := latestTerminalAPIErrorFrom(f); ok || f.read {
+			t.Fatalf("stat error result: ok=%v read=%v", ok, f.read)
+		}
+	})
+	t.Run("short tail EOF is tolerated then rejected as incomplete", func(t *testing.T) {
+		f := &terminalAPIErrorReadFile{info: info, short: true}
+		if _, _, ok := latestTerminalAPIErrorFrom(f); ok || !f.read {
+			t.Fatalf("short EOF result: ok=%v read=%v", ok, f.read)
+		}
+	})
+	t.Run("non-EOF read error returns immediately", func(t *testing.T) {
+		f := &terminalAPIErrorReadFile{info: info, readErr: errors.New("synthetic read failure")}
+		if _, _, ok := latestTerminalAPIErrorFrom(f); ok || !f.read {
+			t.Fatalf("read error result: ok=%v read=%v", ok, f.read)
+		}
+	})
 }
 
 func TestClaudeInterruptTextFallbackIsExact(t *testing.T) {

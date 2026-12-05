@@ -1416,6 +1416,14 @@ question runs. Once the provider completion boundary and a final answer are
 available, the lock is released and `busy` is false. A bad
 `after` is `400`; an unknown Genie is `404`. The response also includes `trust_needed` while a Claude Genie waits for workspace trust.
 
+For a recognized terminal Claude API failure on the current question, the
+response may include `terminal_error` (currently `"rate_limit"`). The mirrored
+assistant text remains in the ordinary log but is not returned as a successful
+`answers` row. This status remains available on read-only polls until a new
+question is accepted or the session is reset. The browser restores the failed
+question for editing; only an explicit Enter retries it, with no automatic
+resend.
+
 `pending_permission` is present while the Genie's agent waits on a permission
 the bar must answer (a write, a command, or any tool that is not read or
 search under a Genie without Auto-approve). It carries `request_id`, `title`,

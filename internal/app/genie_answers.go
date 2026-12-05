@@ -24,11 +24,14 @@ type genieStep struct {
 	Kind  string `json:"kind,omitempty"`
 }
 
-// genieTurnStart is the index of the last question, or -1 when there is none.
-// Everything after it belongs to the current turn.
+// genieTurnStart is the last question in the current page. A /clear seam is
+// the page start when no new question has been asked.
 func genieTurnStart(events []sessionlog.Event) int {
 	for i := len(events) - 1; i >= 0; i-- {
 		if events[i].T == "user" {
+			return i
+		}
+		if events[i].T == "source" && events[i].Source != nil && events[i].Source.Reason == "clear" {
 			return i
 		}
 	}
@@ -184,7 +187,7 @@ func (a *app) handleGenieAnswers(w http.ResponseWriter, r *http.Request) {
 	terminalTimestamp := ""
 	terminalEvent := -1
 	terminalForTurn := false
-	turnStart := a.genieTurnStartCursor(g.ID)
+	busy, turnStart := a.genieTurnState(g.ID)
 	if n != nil && n.Agent == "claude" {
 		// Ask Claude's existing owner projection. Worker-managed sessions
 		// publish ReplyReady from the same chat projection; legacy sessions
@@ -192,6 +195,12 @@ func (a *app) handleGenieAnswers(w http.ResponseWriter, r *http.Request) {
 		providerComplete = a.genieClaudeReplyReady(n)
 		terminalError, terminalTimestamp = a.genieClaudeTerminalError(n)
 		terminalEvent = genieTerminalErrorEvent(events, terminalTimestamp)
+		// Keep the completed failure current after releasing its lock. Its
+		// question remains in the ordinary log. While a new question is busy
+		// but not dispatched, never infer ownership from that older question.
+		if !busy && turnStart < 0 {
+			turnStart = genieTurnStart(events)
+		}
 		terminalForTurn = genieTerminalErrorBelongsToTurn(events, turnStart, terminalEvent)
 		if terminalEvent >= 0 {
 			rows = nil
@@ -205,7 +214,6 @@ func (a *app) handleGenieAnswers(w http.ResponseWriter, r *http.Request) {
 		// turn so the next poll can receive every completed row.
 		next = after
 	}
-	busy := a.genieIsBusy(g.ID)
 	if busy && (genieTurnDoneAfter(events, providerComplete, turnStart, agent) || (providerComplete && terminalForTurn)) {
 		a.genieEndTurn(g.ID)
 		busy = false
@@ -291,4 +299,16 @@ func (a *app) genieIsBusy(id string) bool {
 	a.genieWarmMu.Lock()
 	defer a.genieWarmMu.Unlock()
 	return a.genieBusy[id]
+}
+
+// genieTurnState snapshots the existing lock and dispatch cursor together so
+// an answer read cannot pair a new question's lock with the prior cursor.
+func (a *app) genieTurnState(id string) (bool, int) {
+	a.genieWarmMu.Lock()
+	defer a.genieWarmMu.Unlock()
+	after, ok := a.genieBusyAfter[id]
+	if !ok {
+		after = -1
+	}
+	return a.genieBusy[id], after
 }

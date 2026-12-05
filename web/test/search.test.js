@@ -6733,15 +6733,19 @@ test("GW43 an Allow-triggered poll owns same-question status over an older pendi
 });
 
 test("GW44 terminal API failure keeps the accepted question for one explicit retry", async () => {
-  let asks = 0;
-  const h = createFeature({ extraDeps: { api: async path => {
+  let asks = 0, answerReads = 0;
+  const askTexts = [];
+  const h = createFeature({ extraDeps: { api: async (path, opts = {}) => {
     if (path === "/api/genies") return { genies: [{ id: "ada-id", name: "Ada", default: true, node_id: "node-ada" }] };
-    if (path.endsWith("/ask")) { asks++; return {}; }
-    if (path.includes("/answers?")) return asks === 1
-      ? { answers: [{ seq: 1, text: "Synthetic provider limit" }], busy: false, next: 2, terminal_error: "rate_limit" }
-      : asks === 2
-        ? { answers: [{ seq: 3, text: "Genuine retry final" }], busy: false, next: 4 }
-        : { answers: [], busy: false, next: 0 };
+    if (path.endsWith("/ask")) { asks++; askTexts.push(JSON.parse(opts.body).text); return {}; }
+    if (path.includes("/answers?")) {
+      answerReads++;
+      return asks === 1
+        ? { answers: [{ seq: 1, text: "Synthetic provider limit" }], busy: false, next: 2, terminal_error: "rate_limit" }
+        : asks === 2
+          ? { answers: [{ seq: 3, text: "Genuine retry final" }], busy: false, next: 4 }
+          : { answers: [], busy: false, next: 0 };
+    }
     return {};
   } } });
   h.feature.bind(); h.feature.open(); await settle(); await inputSearch(h, "Ada: inspect quota");
@@ -6750,11 +6754,15 @@ test("GW44 terminal API failure keeps the accepted question for one explicit ret
   assert.equal(h.roots.searchinput.value, "inspect quota", "the exact accepted question remains available");
   assert.match(h.roots.searchfeed.innerHTML, /provider limit|quota|Try again/i, "the failure is short and actionable");
   assert.doesNotMatch(h.roots.searchfeed.innerHTML, /Synthetic provider limit/, "the mirrored API-error event is never rendered as an answer row");
+  await inputSearch(h, "edited retry wording");
   h.flush(1000); await settle();
+  assert.ok(answerReads >= 2, "the failed status is re-read while the bar is idle");
   assert.equal(asks, 1, "repeated idle polling does not resend a terminally failed question");
+  assert.equal(h.roots.searchinput.value, "edited retry wording", "a repeated failure poll preserves the user's retry edit");
   assert.doesNotMatch(h.roots.searchfeed.innerHTML, /Synthetic provider limit/, "repeated error polls never restore the failed row as an answer");
   h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
   assert.equal(asks, 2, "only a second explicit Enter retries");
+  assert.deepEqual(askTexts, ["inspect quota", "edited retry wording"], "the explicit retry sends the edited text");
   assert.match(h.roots.searchfeed.innerHTML, /Genuine retry final/, "a genuine final answer from an explicit retry remains available");
   h.feature.destroy();
 });

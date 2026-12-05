@@ -231,6 +231,17 @@ func LatestTerminalAPIError(path string) (string, string, bool) {
 		return "", "", false
 	}
 	defer f.Close()
+	return latestTerminalAPIErrorFrom(f)
+}
+
+type terminalAPIErrorFile interface {
+	Stat() (os.FileInfo, error)
+	ReadAt([]byte, int64) (int, error)
+}
+
+// latestTerminalAPIErrorFrom keeps the existing bounded file read behind its
+// narrow I/O boundary so stat and short-read outcomes stay directly testable.
+func latestTerminalAPIErrorFrom(f terminalAPIErrorFile) (string, string, bool) {
 	info, err := f.Stat()
 	if err != nil || info.Size() == 0 {
 		return "", "", false

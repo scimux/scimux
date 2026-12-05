@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/scimux/scimux/internal/sessionlog"
@@ -31,6 +32,27 @@ func TestGenieAnswerRowsKeepTheFinalAnswersAfterTheLastQuestion(t *testing.T) {
 	rows, _, _ = genieAnswerRows(events, 4)
 	if !reflect.DeepEqual(rows, []genieAnswer{{Seq: 4, Text: "Twelve, in docs/."}}) {
 		t.Fatalf("rows after cursor 4 = %v, want only the last row", rows)
+	}
+}
+
+func TestGenieTurnStartRespectsOnlyTheClearSourceSeam(t *testing.T) {
+	cases := []struct {
+		name   string
+		events []sessionlog.Event
+		want   int
+	}{
+		{name: "ordinary current question", events: []sessionlog.Event{{T: "user"}, {T: "assistant"}}, want: 0},
+		{name: "source without metadata is not a clear seam", events: []sessionlog.Event{{T: "user"}, {T: "source"}}, want: 0},
+		{name: "mechanical source is not a clear seam", events: []sessionlog.Event{{T: "user"}, {T: "source", Source: &sessionlog.SourceEvent{Reason: "rebind"}}}, want: 0},
+		{name: "clear seam starts an empty page", events: []sessionlog.Event{{T: "user"}, {T: "assistant"}, {T: "source", Source: &sessionlog.SourceEvent{Reason: "clear"}}}, want: 2},
+		{name: "question after clear owns the page", events: []sessionlog.Event{{T: "user"}, {T: "source", Source: &sessionlog.SourceEvent{Reason: "clear"}}, {T: "user"}}, want: 2},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := genieTurnStart(tc.events); got != tc.want {
+				t.Fatalf("genieTurnStart = %d, want %d", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -134,6 +156,33 @@ func TestGenieAnswersTerminalFailureBelongsOnlyToItsAcceptedQuestion(t *testing.
 	}
 	if repeatedBody.Busy || repeatedBody.TerminalError != "rate_limit" || len(repeatedBody.Answers) != 0 {
 		t.Errorf("repeated poll = %+v, want persistent failure status and no successful answer", repeatedBody)
+	}
+	var readers sync.WaitGroup
+	concurrent := make([]string, 2)
+	for i := range concurrent {
+		readers.Add(1)
+		go func(i int) {
+			defer readers.Done()
+			rec := routeRequest(h, http.MethodGet, "/api/genies/ada/answers?after=0", "", false)
+			var body struct {
+				Busy          bool          `json:"busy"`
+				Answers       []genieAnswer `json:"answers"`
+				TerminalError string        `json:"terminal_error"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+				concurrent[i] = "invalid response: " + err.Error()
+				return
+			}
+			if body.Busy || body.TerminalError != "rate_limit" || len(body.Answers) != 0 {
+				concurrent[i] = "nonpersistent status"
+			}
+		}(i)
+	}
+	readers.Wait()
+	for i, got := range concurrent {
+		if got != "" {
+			t.Errorf("concurrent read %d = %s, want persistent current failure without answer", i, got)
+		}
 	}
 	appendTestLog(t, a.sessionLogPath(n.ID), sessionlog.Event{T: "source", Source: &sessionlog.SourceEvent{Reason: "clear"}})
 	reset := routeRequest(h, http.MethodGet, "/api/genies/ada/answers?after=0", "", false)
