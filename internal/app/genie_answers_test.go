@@ -132,8 +132,21 @@ func TestGenieAnswersTerminalFailureBelongsOnlyToItsAcceptedQuestion(t *testing.
 	if err := json.Unmarshal(repeated.Body.Bytes(), &repeatedBody); err != nil {
 		t.Fatal(err)
 	}
-	if len(repeatedBody.Answers) != 0 {
-		t.Errorf("repeated poll returned the mirrored error as a successful answer: %+v", repeatedBody)
+	if repeatedBody.Busy || repeatedBody.TerminalError != "rate_limit" || len(repeatedBody.Answers) != 0 {
+		t.Errorf("repeated poll = %+v, want persistent failure status and no successful answer", repeatedBody)
+	}
+	appendTestLog(t, a.sessionLogPath(n.ID), sessionlog.Event{T: "source", Source: &sessionlog.SourceEvent{Reason: "clear"}})
+	reset := routeRequest(h, http.MethodGet, "/api/genies/ada/answers?after=0", "", false)
+	var resetBody struct {
+		Busy          bool          `json:"busy"`
+		Answers       []genieAnswer `json:"answers"`
+		TerminalError string        `json:"terminal_error"`
+	}
+	if err := json.Unmarshal(reset.Body.Bytes(), &resetBody); err != nil {
+		t.Fatal(err)
+	}
+	if resetBody.TerminalError != "" || len(resetBody.Answers) != 0 {
+		t.Errorf("clear page still exposed prior terminal failure: %+v", resetBody)
 	}
 
 	if !a.genieBeginTurn(g.ID) {
