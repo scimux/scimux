@@ -123,6 +123,18 @@ func TestGenieAnswersTerminalFailureBelongsOnlyToItsAcceptedQuestion(t *testing.
 	if firstBody.Busy || firstBody.TerminalError != "rate_limit" || len(firstBody.Answers) != 0 {
 		t.Errorf("first failed question = %+v, want explicit failure, released lock, and no answer row", firstBody)
 	}
+	repeated := routeRequest(h, http.MethodGet, "/api/genies/ada/answers?after=0", "", false)
+	var repeatedBody struct {
+		Busy          bool          `json:"busy"`
+		Answers       []genieAnswer `json:"answers"`
+		TerminalError string        `json:"terminal_error"`
+	}
+	if err := json.Unmarshal(repeated.Body.Bytes(), &repeatedBody); err != nil {
+		t.Fatal(err)
+	}
+	if len(repeatedBody.Answers) != 0 {
+		t.Errorf("repeated poll returned the mirrored error as a successful answer: %+v", repeatedBody)
+	}
 
 	if !a.genieBeginTurn(g.ID) {
 		t.Fatal("begin explicit retry")
@@ -139,6 +151,38 @@ func TestGenieAnswersTerminalFailureBelongsOnlyToItsAcceptedQuestion(t *testing.
 	}
 	if !secondBody.Busy || secondBody.TerminalError != "" || len(secondBody.Answers) != 0 {
 		t.Fatalf("unconsumed retry question = %+v, want owned busy turn with no stale error or answer", secondBody)
+	}
+}
+
+func TestGenieTerminalErrorOwnershipRequiresCurrentQuestionAndMirroredError(t *testing.T) {
+	const stamp = "2026-12-05T00:40:00Z"
+	cases := []struct {
+		name        string
+		events      []sessionlog.Event
+		after       int
+		timestamp   string
+		wantEvent   int
+		wantCurrent bool
+	}{
+		{name: "current question", events: []sessionlog.Event{{T: "user"}, {T: "assistant", Time: stamp}}, after: 0, timestamp: stamp, wantEvent: 1, wantCurrent: true},
+		{name: "older error remains history", events: []sessionlog.Event{{T: "user"}, {T: "assistant", Time: stamp}}, after: 2, timestamp: stamp, wantEvent: 1},
+		{name: "no current user", events: []sessionlog.Event{{T: "assistant", Time: stamp}}, after: 0, timestamp: stamp, wantEvent: 0},
+		{name: "timestamp does not match", events: []sessionlog.Event{{T: "user"}, {T: "assistant", Time: "other"}}, after: 0, timestamp: stamp, wantEvent: -1},
+		{name: "empty timestamp", events: []sessionlog.Event{{T: "user"}, {T: "assistant", Time: stamp}}, after: 0, wantEvent: -1},
+		{name: "non-assistant event", events: []sessionlog.Event{{T: "user"}, {T: "tool", Time: stamp}}, after: 0, timestamp: stamp, wantEvent: -1},
+		{name: "no cursor", events: []sessionlog.Event{{T: "user"}, {T: "assistant", Time: stamp}}, after: -1, timestamp: stamp, wantEvent: 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			event := genieTerminalErrorEvent(tc.events, tc.timestamp)
+			if event != tc.wantEvent {
+				t.Fatalf("error event = %d, want %d", event, tc.wantEvent)
+			}
+			current := genieTerminalErrorBelongsToTurn(tc.events, tc.after, event)
+			if current != tc.wantCurrent {
+				t.Fatalf("belongs to current turn = %v, want %v", current, tc.wantCurrent)
+			}
+		})
 	}
 }
 

@@ -1095,15 +1095,23 @@ export function createSearchFeature(deps){
     const handled = poll.then((data) => {
       if (!data) return;
       if (genieState !== mode || seq !== geniePollSeq) return;
-      const existing = new Set(mode.answers.map((answer) => `${answer.turnEpoch}:${answer.seq}`));
-      for (const answer of Array.isArray(data?.answers) ? data.answers : []) {
-        const answerKey = `${mode.askEpoch}:${answer.seq}`;
-        if (mode.accepted && !existing.has(answerKey)) mode.answers.push({
-          ...answer,
-          ownerNodeID: mode.ownerNodeID,
-          turnEpoch: mode.askEpoch,
-          question: answer.question || mode.pendingQuestion,
-        });
+      const terminalError = mode.accepted && data?.terminal_error === "rate_limit" ? data.terminal_error : "";
+      if (terminalError) {
+        // A terminal API error may be mirrored as an assistant record for
+        // history. It is never a successful answer action, even if a stale
+        // or repeated poll also includes its text in `answers`.
+        mode.answers = mode.answers.filter((answer) => answer.turnEpoch !== mode.askEpoch);
+      } else {
+        const existing = new Set(mode.answers.map((answer) => `${answer.turnEpoch}:${answer.seq}`));
+        for (const answer of Array.isArray(data?.answers) ? data.answers : []) {
+          const answerKey = `${mode.askEpoch}:${answer.seq}`;
+          if (mode.accepted && !existing.has(answerKey)) mode.answers.push({
+            ...answer,
+            ownerNodeID: mode.ownerNodeID,
+            turnEpoch: mode.askEpoch,
+            question: answer.question || mode.pendingQuestion,
+          });
+        }
       }
       // Older same-question replies may add a late final answer, but they no
       // longer own cursor, permissions, progress, or the input lock once a
@@ -1120,7 +1128,6 @@ export function createSearchFeature(deps){
         .sort((a, b) => a.seq - b.seq);
       mode.pending_permission = data?.pending_permission || null;
       mode.trust_needed = data?.trust_needed === true;
-      const terminalError = mode.accepted && data?.terminal_error === "rate_limit" ? data.terminal_error : "";
       if (terminalError) {
         mode.terminalError = terminalError;
         mode.status = `${mode.name}: Claude hit a provider limit. Try again.`;

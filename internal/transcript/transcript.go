@@ -193,15 +193,16 @@ func ParseLine(line []byte) (Turn, bool) {
 // TerminalAPIErrorLine recognizes the one bounded terminal Claude API error
 // currently needed by Genie. It intentionally does not infer completion from
 // quiet output, tool boundaries, permission waits, or stop_sequence alone.
-func TerminalAPIErrorLine(line []byte) (string, bool) {
+func TerminalAPIErrorLine(line []byte) (string, string, bool) {
 	var row struct {
 		Type              string          `json:"type"`
+		Timestamp         string          `json:"timestamp"`
 		IsAPIErrorMessage bool            `json:"isApiErrorMessage"`
 		Error             string          `json:"error"`
 		Message           json.RawMessage `json:"message"`
 	}
-	if json.Unmarshal(line, &row) != nil || row.Type != "assistant" {
-		return "", false
+	if json.Unmarshal(line, &row) != nil || row.Type != "assistant" || row.Timestamp == "" {
+		return "", "", false
 	}
 	var msg struct {
 		Role              string `json:"role"`
@@ -210,29 +211,29 @@ func TerminalAPIErrorLine(line []byte) (string, bool) {
 		Error             string `json:"error"`
 	}
 	if json.Unmarshal(row.Message, &msg) != nil || msg.Role != "assistant" || msg.StopReason != "stop_sequence" || !(row.IsAPIErrorMessage || msg.IsAPIErrorMessage) {
-		return "", false
+		return "", "", false
 	}
 	code := row.Error
 	if code == "" {
 		code = msg.Error
 	}
 	if code != "rate_limit" {
-		return "", false
+		return "", "", false
 	}
-	return code, true
+	return code, row.Timestamp, true
 }
 
 // LatestTerminalAPIError reads only the final complete JSONL record. Transcript
 // files may be large, so answer polling never scans a full conversation.
-func LatestTerminalAPIError(path string) (string, bool) {
+func LatestTerminalAPIError(path string) (string, string, bool) {
 	f, err := os.Open(path)
 	if err != nil {
-		return "", false
+		return "", "", false
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil || info.Size() == 0 {
-		return "", false
+		return "", "", false
 	}
 	const tailLimit = 64 * 1024
 	start := info.Size() - tailLimit
@@ -241,23 +242,27 @@ func LatestTerminalAPIError(path string) (string, bool) {
 	}
 	buf := make([]byte, info.Size()-start)
 	if _, err := f.ReadAt(buf, start); err != nil && err != io.EOF {
-		return "", false
+		return "", "", false
 	}
 	if start > 0 {
 		if cut := bytes.IndexByte(buf, '\n'); cut >= 0 {
 			buf = buf[cut+1:]
 		} else {
-			return "", false
+			return "", "", false
 		}
 	}
 	if len(buf) == 0 || buf[len(buf)-1] != '\n' {
-		return "", false
+		return "", "", false
 	}
-	lines := bytes.Split(bytes.TrimSpace(buf), []byte{'\n'})
-	if len(lines) == 0 {
-		return "", false
+	line := buf[:len(buf)-1]
+	if end := bytes.LastIndexByte(line, '\n'); end >= 0 {
+		line = line[end+1:]
 	}
-	return TerminalAPIErrorLine(lines[len(lines)-1])
+	code, timestamp, ok := TerminalAPIErrorLine(line)
+	if !ok {
+		return "", "", false
+	}
+	return code, timestamp, true
 }
 
 const claudePastedContentPrefix = `<pasted_content id="`

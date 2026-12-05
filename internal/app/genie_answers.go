@@ -87,6 +87,31 @@ func genieClaudeProgressBeforeTool(events []sessionlog.Event, assistant int) boo
 	return false
 }
 
+// genieTerminalErrorEvent resolves the canonical transcript timestamp to its
+// mirrored assistant row. This remains useful after the turn lock is released:
+// the row is always history, never a successful answer action.
+func genieTerminalErrorEvent(events []sessionlog.Event, timestamp string) int {
+	if timestamp == "" {
+		return -1
+	}
+	for i := len(events) - 1; i >= 0; i-- {
+		if events[i].T == "assistant" && events[i].Time == timestamp {
+			return i
+		}
+	}
+	return -1
+}
+
+// genieTerminalErrorBelongsToTurn requires both the captured pre-send cursor
+// and the matching assistant event to follow the current user question.
+func genieTerminalErrorBelongsToTurn(events []sessionlog.Event, after, errorEvent int) bool {
+	if after < 0 || errorEvent < 0 {
+		return false
+	}
+	question := genieTurnStart(events)
+	return question >= after && errorEvent > question
+}
+
 // genieSteps lists the tool steps of the current turn with seq >= after. It is
 // returned only when the caller opts in; the collapsed count is the default.
 func genieSteps(events []sessionlog.Event, after int) []genieStep {
@@ -156,13 +181,22 @@ func (a *app) handleGenieAnswers(w http.ResponseWriter, r *http.Request) {
 	rows, steps, next := genieAnswerRowsForAgent(events, after, agent)
 	providerComplete := live != "active"
 	terminalError := ""
+	terminalTimestamp := ""
+	terminalEvent := -1
+	terminalForTurn := false
+	turnStart := a.genieTurnStartCursor(g.ID)
 	if n != nil && n.Agent == "claude" {
 		// Ask Claude's existing owner projection. Worker-managed sessions
 		// publish ReplyReady from the same chat projection; legacy sessions
 		// refresh that projection from their transcript tailer.
 		providerComplete = a.genieClaudeReplyReady(n)
-		terminalError = a.genieClaudeTerminalError(n)
-		providerComplete = providerComplete || terminalError != ""
+		terminalError, terminalTimestamp = a.genieClaudeTerminalError(n)
+		terminalEvent = genieTerminalErrorEvent(events, terminalTimestamp)
+		terminalForTurn = genieTerminalErrorBelongsToTurn(events, turnStart, terminalEvent)
+		if terminalEvent >= 0 {
+			rows = nil
+		}
+		providerComplete = providerComplete || terminalForTurn
 	}
 	if !providerComplete {
 		rows = nil
@@ -172,8 +206,6 @@ func (a *app) handleGenieAnswers(w http.ResponseWriter, r *http.Request) {
 		next = after
 	}
 	busy := a.genieIsBusy(g.ID)
-	turnStart := a.genieTurnStartCursor(g.ID)
-	terminalForTurn := terminalError != "" && turnStart >= 0
 	if busy && (genieTurnDoneAfter(events, providerComplete, turnStart, agent) || (providerComplete && terminalForTurn)) {
 		a.genieEndTurn(g.ID)
 		busy = false
@@ -197,10 +229,7 @@ func (a *app) handleGenieAnswers(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, resp)
 }
 
-func (a *app) genieClaudeTerminalError(n *Node) string {
-	if n == nil || n.Agent != "claude" {
-		return ""
-	}
+func (a *app) genieClaudeTerminalError(n *Node) (string, string) {
 	path := n.Transcript
 	if !n.Adopted && a.workers != nil && a.workers.manages(n.ID) {
 		if workerPath := a.workers.State(n.ID).Transcript; workerPath != "" {
@@ -208,13 +237,13 @@ func (a *app) genieClaudeTerminalError(n *Node) string {
 		}
 	}
 	if path == "" {
-		return ""
+		return "", ""
 	}
-	code, ok := transcript.LatestTerminalAPIError(path)
+	code, timestamp, ok := transcript.LatestTerminalAPIError(path)
 	if !ok {
-		return ""
+		return "", ""
 	}
-	return code
+	return code, timestamp
 }
 
 func (a *app) genieClaudeReplyReady(n *Node) bool {

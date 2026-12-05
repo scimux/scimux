@@ -854,38 +854,73 @@ func TestClaudeInterruptIsCompletedBoundary(t *testing.T) {
 func TestLatestTerminalAPIErrorIsExactAndTerminalOnly(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "synthetic-terminal.jsonl")
-	terminal := `{"type":"assistant","isApiErrorMessage":true,"error":"rate_limit","message":{"role":"assistant","stop_reason":"stop_sequence","content":"Synthetic provider limit"}}`
-	if got, ok := TerminalAPIErrorLine([]byte(terminal)); !ok || got != "rate_limit" {
-		t.Fatalf("TerminalAPIErrorLine = (%q, %v), want rate_limit", got, ok)
+	terminal := `{"type":"assistant","timestamp":"2026-12-05T00:40:00Z","isApiErrorMessage":true,"error":"rate_limit","message":{"role":"assistant","stop_reason":"stop_sequence","content":"Synthetic provider limit"}}`
+	if got, stamp, ok := TerminalAPIErrorLine([]byte(terminal)); !ok || got != "rate_limit" || stamp != "2026-12-05T00:40:00Z" {
+		t.Fatalf("TerminalAPIErrorLine = (%q, %q, %v), want rate_limit with canonical timestamp", got, stamp, ok)
 	}
 	for _, line := range []string{
+		`not json`,
 		`{"type":"assistant","error":"rate_limit","message":{"role":"assistant","stop_reason":"stop_sequence"}}`,
+		`{"type":"assistant","timestamp":"","isApiErrorMessage":true,"error":"rate_limit","message":{"role":"assistant","stop_reason":"stop_sequence"}}`,
+		`{"type":"assistant","timestamp":"2026-12-05T00:40:00Z"}`,
+		`{"type":"assistant","timestamp":"2026-12-05T00:40:00Z","isApiErrorMessage":true,"error":"rate_limit","message":"not an object"}`,
 		`{"type":"assistant","isApiErrorMessage":true,"error":"rate_limit","message":{"role":"assistant","stop_reason":"end_turn"}}`,
 		`{"type":"assistant","isApiErrorMessage":true,"error":"other","message":{"role":"assistant","stop_reason":"stop_sequence"}}`,
 		`{"type":"assistant","message":{"role":"assistant","stop_reason":"tool_use"}}`,
 		`{"type":"user","message":{"role":"user","content":"permission pending"}}`,
 	} {
-		if got, ok := TerminalAPIErrorLine([]byte(line)); ok {
-			t.Errorf("TerminalAPIErrorLine(%s) = %q, want no terminal API failure", line, got)
+		if got, stamp, ok := TerminalAPIErrorLine([]byte(line)); ok {
+			t.Errorf("TerminalAPIErrorLine(%s) = (%q, %q), want no terminal API failure", line, got, stamp)
 		}
+	}
+	if got, stamp, ok := TerminalAPIErrorLine([]byte(`{"type":"assistant","timestamp":"2026-12-05T00:40:00Z","message":{"role":"assistant","stop_reason":"stop_sequence","isApiErrorMessage":true,"error":"rate_limit"}}`)); !ok || got != "rate_limit" || stamp != "2026-12-05T00:40:00Z" {
+		t.Fatalf("nested canonical error metadata = (%q, %q, %v), want rate_limit", got, stamp, ok)
 	}
 	if err := os.WriteFile(path, []byte(terminal+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got, ok := LatestTerminalAPIError(path); !ok || got != "rate_limit" {
-		t.Fatalf("LatestTerminalAPIError = (%q, %v), want rate_limit", got, ok)
+	if got, stamp, ok := LatestTerminalAPIError(path); !ok || got != "rate_limit" || stamp != "2026-12-05T00:40:00Z" {
+		t.Fatalf("LatestTerminalAPIError = (%q, %q, %v), want rate_limit with canonical timestamp", got, stamp, ok)
+	}
+	missing := filepath.Join(dir, "missing.jsonl")
+	if got, stamp, ok := LatestTerminalAPIError(missing); ok {
+		t.Fatalf("missing transcript returned terminal error (%q, %q)", got, stamp)
+	}
+	empty := filepath.Join(dir, "empty.jsonl")
+	if err := os.WriteFile(empty, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, stamp, ok := LatestTerminalAPIError(empty); ok {
+		t.Fatalf("empty transcript returned terminal error (%q, %q)", got, stamp)
+	}
+	if got, stamp, ok := LatestTerminalAPIError(dir); ok {
+		t.Fatalf("directory read returned terminal error (%q, %q)", got, stamp)
+	}
+	large := append([]byte(`{"type":"progress","payload":"`), bytes.Repeat([]byte{'x'}, 70*1024)...)
+	large = append(large, []byte(`"}`+"\n"+terminal+"\n")...)
+	if err := os.WriteFile(path, large, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, stamp, ok := LatestTerminalAPIError(path); !ok || got != "rate_limit" || stamp != "2026-12-05T00:40:00Z" {
+		t.Fatalf("large transcript tail = (%q, %q, %v), want the terminal row after a partial first record", got, stamp, ok)
+	}
+	if err := os.WriteFile(path, bytes.Repeat([]byte{'x'}, 70*1024), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, stamp, ok := LatestTerminalAPIError(path); ok {
+		t.Fatalf("tail without a newline returned terminal error (%q, %q)", got, stamp)
 	}
 	if err := os.WriteFile(path, []byte(terminal+"\n"+`{"type":"user","message":{"role":"user","content":"next question"}}`+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got, ok := LatestTerminalAPIError(path); ok {
-		t.Fatalf("a new user turn retained prior terminal error %q", got)
+	if got, stamp, ok := LatestTerminalAPIError(path); ok {
+		t.Fatalf("a new user turn retained prior terminal error (%q, %q)", got, stamp)
 	}
 	if err := os.WriteFile(path, []byte(terminal), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got, ok := LatestTerminalAPIError(path); ok {
-		t.Fatalf("an incomplete final record was accepted as terminal error %q", got)
+	if got, stamp, ok := LatestTerminalAPIError(path); ok {
+		t.Fatalf("an incomplete final record was accepted as terminal error (%q, %q)", got, stamp)
 	}
 }
 
