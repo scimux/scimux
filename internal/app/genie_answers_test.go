@@ -303,6 +303,55 @@ func TestGenieAnswersSuppressesLeaseForOwnerRemovedByNodeLifecycle(t *testing.T)
 	}
 }
 
+func TestGenieAnswersDiscardsIdleProjectionAfterCompletedTurnChangesLease(t *testing.T) {
+	a := newTestApp(t, &fakeTmux{})
+	base := &genieCountingProc{stubProc: &stubProc{}}
+	a.testProc = base
+	g, err := a.createGenie(genieInput{Name: "Ada", Harness: "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := a.genieWarmStart(g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proc := &blockingGenieAnswersProc{genieCountingProc: base, entered: make(chan struct{}), release: make(chan struct{})}
+	a.testProc = proc
+	h := newTestHandler(t, a)
+	result := make(chan *httptest.ResponseRecorder, 1)
+	go func() { result <- routeRequest(h, http.MethodGet, "/api/genies/ada/answers?after=0", "", false) }()
+	select {
+	case <-proc.entered:
+	case <-time.After(testEnterWait):
+		t.Fatal("idle answer projection did not reach the live-state seam")
+	}
+	if !a.genieBeginTurn(g.ID) {
+		t.Fatal("begin question while idle projection is in flight")
+	}
+	a.genieSetTurnStart(g.ID, n.ID, 0)
+	appendTestLog(t, a.sessionLogPath(n.ID), sessionlog.Event{T: "user", Text: "new question"}, sessionlog.Event{T: "assistant", Text: "new answer"})
+	if !a.genieEndTurnIfCurrent(g.ID, n.ID, 0) {
+		t.Fatal("complete current question through its owner/cursor lease")
+	}
+	close(proc.release)
+	var rec *httptest.ResponseRecorder
+	select {
+	case rec = <-result:
+	case <-time.After(testEnterWait):
+		t.Fatal("idle answer projection did not finish")
+	}
+	var body struct {
+		Answers []genieAnswer `json:"answers"`
+		Busy    bool          `json:"busy"`
+	}
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &body) != nil {
+		t.Fatalf("answers after lease change = %d %s", rec.Code, rec.Body)
+	}
+	if body.Busy || len(body.Answers) != 0 {
+		t.Fatalf("idle projection published a page read before the accepted turn: %s", rec.Body)
+	}
+}
+
 func TestGenieAnswersReleaseOnlyCanonicalTerminalRateLimitError(t *testing.T) {
 	f := &fakeTmux{list: []string{"cl1"}, alive: map[string]bool{"cl1": true}}
 	a := newTestApp(t, f)
