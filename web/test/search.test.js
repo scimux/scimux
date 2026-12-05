@@ -6579,8 +6579,9 @@ test("G4 GW-15 a stale replacement response after close is ignored", async () =>
 test("search focus uses the animation-frame timeout fallback when the shell omits it", () => {
   const h = createFeature({ extraDeps: { requestAnimationFrame: null } });
   h.feature.bind(); h.feature.open();
-  assert.ok(h.timers.some(timer => !timer.cleared && timer.at === 0), "focus work is queued on the existing timeout seam");
+  assert.notEqual(h.document.activeElement, h.roots.searchinput, "focus waits for the scheduled animation-frame fallback");
   h.flush(0);
+  assert.equal(h.document.activeElement, h.roots.searchinput, "opening Find leaves keyboard focus in its search field");
   h.feature.destroy();
 });
 

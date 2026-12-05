@@ -113,7 +113,7 @@ type blockingGenieAnswersProc struct {
 }
 
 func (p *blockingGenieAnswersProc) Live(string) string {
-	close(p.entered)
+	p.entered <- struct{}{}
 	<-p.release
 	return "quiet"
 }
@@ -184,6 +184,50 @@ func TestGenieAnswersDoesNotPairOldOwnerProjectionWithNewTurnLease(t *testing.T)
 	}
 	if !body.Busy || len(body.Answers) != 0 || !a.genieIsBusy(g.ID) {
 		t.Fatalf("stale owner projection released or leaked into rebound turn: body=%s lock=%v", rec.Body, a.genieIsBusy(g.ID))
+	}
+}
+
+func TestGenieAnswersConcurrentReadersKeepTheCompletedLeaseCurrent(t *testing.T) {
+	a := newTestApp(t, &fakeTmux{})
+	base := &genieCountingProc{stubProc: &stubProc{}}
+	a.testProc = base
+	g, err := a.createGenie(genieInput{Name: "Ada", Harness: "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := a.genieWarmStart(g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	appendTestLog(t, a.sessionLogPath(n.ID), sessionlog.Event{T: "user", Text: "same question"}, sessionlog.Event{T: "assistant", Text: "same answer"})
+	if !a.genieBeginTurn(g.ID) {
+		t.Fatal("begin question")
+	}
+	a.genieSetTurnStart(g.ID, n.ID, 0)
+	proc := &blockingGenieAnswersProc{genieCountingProc: base, entered: make(chan struct{}, 2), release: make(chan struct{})}
+	a.testProc = proc
+	h := newTestHandler(t, a)
+	results := make(chan *httptest.ResponseRecorder, 2)
+	for i := 0; i < 2; i++ {
+		go func() { results <- routeRequest(h, http.MethodGet, "/api/genies/ada/answers?after=0", "", false) }()
+	}
+	for i := 0; i < 2; i++ {
+		select {
+		case <-proc.entered:
+		case <-time.After(testEnterWait):
+			t.Fatal("both concurrent readers did not reach the shared projection")
+		}
+	}
+	close(proc.release)
+	for i := 0; i < 2; i++ {
+		rec := <-results
+		var body struct {
+			Answers []genieAnswer `json:"answers"`
+			Busy    bool          `json:"busy"`
+		}
+		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &body) != nil || body.Busy || len(body.Answers) != 1 || body.Answers[0].Text != "same answer" {
+			t.Fatalf("concurrent answer projection = %d %s", rec.Code, rec.Body)
+		}
 	}
 }
 
@@ -315,6 +359,9 @@ func TestGenieAnswersTerminalFailureBelongsOnlyToItsAcceptedQuestion(t *testing.
 	if firstBody.Busy || firstBody.TerminalError != "rate_limit" || len(firstBody.Answers) != 0 {
 		t.Errorf("first failed question = %+v, want explicit failure, released lock, and no answer row", firstBody)
 	}
+	// Clearing only volatile turn state models a process restart: the current
+	// failure remains recoverable from the ordinary log and bounded transcript.
+	a.genieEndTurn(g.ID)
 	repeated := routeRequest(h, http.MethodGet, "/api/genies/ada/answers?after=0", "", false)
 	var repeatedBody struct {
 		Busy          bool          `json:"busy"`

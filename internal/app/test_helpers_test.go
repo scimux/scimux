@@ -121,14 +121,14 @@ func webSourcePath(path string) string {
 // per subcommand, so the HTTP handlers can be driven with no real tmux server.
 // The runner receives the full argv the Server builds ("-L <sock> <subcmd> …").
 type fakeTmux struct {
-	mu         sync.Mutex
-	calls      [][]string
-	list       []string        // list-sessions output (session names)
-	listErr    bool            // list-sessions returns an error (poll snapshot-failure tests)
-	alive      map[string]bool // has-session result per exact name
-	capture    string          // capture-pane output
-	captureErr bool
-	killErr    bool // kill-session returns an error (delete-durability tests)
+	mu             sync.Mutex
+	calls          [][]string
+	list           []string        // list-sessions output (session names)
+	listErr        bool            // list-sessions returns an error (poll snapshot-failure tests)
+	alive          map[string]bool // has-session result per exact name
+	capture        string          // capture-pane output
+	captureErr     bool
+	killErr        bool // kill-session returns an error (delete-durability tests)
 	// sendKeysErr makes send-keys fail after the call is recorded, so tests
 	// can assert pre-delivery failure paths without a real tmux server.
 	sendKeysErr bool

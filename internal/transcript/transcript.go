@@ -273,9 +273,6 @@ func latestTerminalAPIErrorFrom(f terminalAPIErrorFile) (string, string, bool) {
 			return "", "", false
 		}
 	}
-	if len(buf) == 0 {
-		return "", "", false
-	}
 	lines := bytes.Split(buf[:len(buf)-1], []byte{'\n'})
 	for i := len(lines) - 1; i >= 0; i-- {
 		line := lines[i]

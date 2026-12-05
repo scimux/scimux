@@ -270,9 +270,6 @@ func (a *app) handleGenieAnswers(w http.ResponseWriter, r *http.Request) {
 		latestQuestion := genieTurnStart(latestEvents)
 		latestError := genieTerminalErrorEvent(latestEvents, terminalTimestamp)
 		terminalForTurn = genieTerminalErrorBelongsToTurn(latestEvents, latestQuestion, latestError)
-		if !terminalForTurn {
-			rows = nil
-		}
 	}
 	resp := map[string]any{"answers": rows, "steps": steps, "busy": busy, "next": next, "trust_needed": a.genieTrustNeeded(n)}
 	if terminalForTurn {
