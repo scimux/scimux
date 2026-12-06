@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -341,5 +342,53 @@ func TestPrivateClaudeInteractionSubmissionKeepsAnswerAndRecordedBodyInWorkerRAM
 	}
 	if _, found := privateClaudePayloadReadLocal(bundle, "interaction-answer", id); !found {
 		t.Fatal("answer body missing from worker RAM")
+	}
+}
+
+func TestPrivateClaudeInteractionSubmissionFailsClosedAtRAMCapacityBoundaries(t *testing.T) {
+	for _, target := range []struct {
+		name string
+		fill int
+	}{
+		{name: "recorded", fill: claudeHookPayloadMaxItems},
+		{name: "answer", fill: claudeHookPayloadMaxItems - 1},
+	} {
+		t.Run(target.name, func(t *testing.T) {
+			bundle := interactionBundle(t)
+			enablePrivateHookMemoryFixture(t, bundle)
+			now := time.Now().UTC()
+			model := mustClassify(t, "AskUserQuestion", letterQuestionRaw())
+			id := "capacity-" + target.name
+			if err := publishInteractionRequest(bundle, claudePermissionEvent{SessionID: hookSIDOwn, ToolName: "AskUserQuestion"}, id, model, now, time.Minute); err != nil {
+				t.Fatal(err)
+			}
+			ram := claudeHookPayloadRAMFor(bundle, false)
+			ram.mu.Lock()
+			for i := 0; len(ram.values) < target.fill; i++ {
+				ram.values[claudeHookPayloadKey("notification", fmt.Sprintf("fill-%s-%d", target.name, i))] = []byte(`{}`)
+			}
+			ram.bytes = 0
+			ram.mu.Unlock()
+			var audits []sessionlog.Event
+			_, err := submitClaudeInteraction(bundle, sampleCaller(bundle), id, letterReply(), now, func(ev sessionlog.Event) error {
+				audits = append(audits, ev)
+				return nil
+			})
+			if !errors.Is(err, errInteractionIO) || len(audits) != 2 {
+				t.Fatalf("capacity %s submit err=%v audits=%d", target.name, err, len(audits))
+			}
+			answerPath := filepath.Join(bundle, "perm", "interact", "ans", id+".json")
+			if _, statErr := os.Stat(answerPath); !os.IsNotExist(statErr) {
+				t.Fatalf("failed private %s write left an answer on disk: %v", target.name, statErr)
+			}
+			recordedPath := filepath.Join(bundle, "perm", "interact", "recorded", id)
+			if target.name == "recorded" {
+				if _, statErr := os.Stat(recordedPath); !os.IsNotExist(statErr) {
+					t.Fatalf("failed recorded relay wrote an envelope: %v", statErr)
+				}
+			} else if b := mustRead(t, recordedPath); !bytes.Equal(b, []byte(`{"recorded":true}`)) {
+				t.Fatalf("private recorded disk envelope = %s", b)
+			}
+		})
 	}
 }
