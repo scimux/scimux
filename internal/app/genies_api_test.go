@@ -285,3 +285,27 @@ func TestGenieAskAfterConfigurationEditWarmsTheSavedConfig(t *testing.T) {
 		t.Fatalf("launches/prompts = %d/%q, want two launches and only the explicit ask", launches, prompts)
 	}
 }
+
+func TestGenieSaveHistoryPreferenceIsReturnedAndPersisted(t *testing.T) {
+	h, a := genieHandler(t)
+	rec := routeRequest(h, http.MethodPost, "/api/genies",
+		`{"name":"Private","harness":"codex","save_history":false}`, true)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST = %d %s, want 201", rec.Code, rec.Body)
+	}
+	var created map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := created["save_history"].(bool); !ok || got {
+		t.Fatalf("created save_history = %#v, want explicit false", created["save_history"])
+	}
+	var disk struct { Genies []map[string]any `json:"genies"` }
+	b, err := os.ReadFile(a.geniesPath)
+	if err != nil || json.Unmarshal(b, &disk) != nil || len(disk.Genies) != 1 {
+		t.Fatalf("stored Genie = %s, read error %v", b, err)
+	}
+	if got, ok := disk.Genies[0]["save_history"].(bool); !ok || got {
+		t.Fatalf("stored save_history = %#v, want explicit false", disk.Genies[0]["save_history"])
+	}
+}
