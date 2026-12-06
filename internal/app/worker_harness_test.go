@@ -287,6 +287,18 @@ func TestOneSessionHarnessRefusesPrivateHistoryWithoutMemoryManager(t *testing.T
 	}
 }
 
+func TestOneSessionPrivatePermissionEvidenceStaysInWorker(t *testing.T) {
+	h := &oneSessionHarness{
+		nodeID: "private-evidence",
+		manager: &stubProc{pending: allowPending("req-1"), hasPending: true, prepareTok: "allow-once"},
+		memoryLog: sessionlog.NewMemory(),
+	}
+	prepared, err := h.PreparePermission(context.Background(), sessionworker.PermissionDecision{RequestID: "req-1", Key: "1"})
+	if err != nil { t.Fatal(err) }
+	if prepared.Token != "allow-once" { t.Fatalf("prepared control token = %q", prepared.Token) }
+	if prepared.Evidence != "" { t.Fatalf("private permission evidence escaped worker: %q", prepared.Evidence) }
+}
+
 type privateMemoryProc struct {
 	*contractProc
 	memory *sessionlog.Memory
