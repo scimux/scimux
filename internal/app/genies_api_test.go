@@ -300,7 +300,9 @@ func TestGenieSaveHistoryPreferenceIsReturnedAndPersisted(t *testing.T) {
 	if got, ok := created["save_history"].(bool); !ok || got {
 		t.Fatalf("created save_history = %#v, want explicit false", created["save_history"])
 	}
-	var disk struct { Genies []map[string]any `json:"genies"` }
+	var disk struct {
+		Genies []map[string]any `json:"genies"`
+	}
 	b, err := os.ReadFile(a.geniesPath)
 	if err != nil || json.Unmarshal(b, &disk) != nil || len(disk.Genies) != 1 {
 		t.Fatalf("stored Genie = %s, read error %v", b, err)

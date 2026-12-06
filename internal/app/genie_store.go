@@ -40,7 +40,8 @@ func (a *app) createGenie(in genieInput) (genie, error) {
 	if err != nil {
 		return genie{}, err
 	}
-	g := genie{ID: "genie-" + mustToken()[:16]}
+	saveHistory := true
+	g := genie{ID: "genie-" + mustToken()[:16], SaveHistory: &saveHistory}
 	if err := applyGenieInput(&g, in, list); err != nil {
 		return genie{}, err
 	}
@@ -72,6 +73,9 @@ func (a *app) updateGenie(id string, in genieInput) (genie, error) {
 		return genie{}, errGenieNotFound
 	}
 	g := list[at]
+	if in.SaveHistory != nil && *in.SaveHistory != g.savesHistory() {
+		return genie{}, genieRefusal{Reason: genieReasonImmutable, Field: "save_history"}
+	}
 	if err := applyGenieInput(&g, in, list); err != nil {
 		return genie{}, err
 	}
@@ -177,6 +181,10 @@ func applyGenieInput(g *genie, in genieInput, list []genie) error {
 	g.Model = in.Model
 	g.Effort = in.Effort
 	g.AutoApprove = in.AutoApprove
+	if in.SaveHistory != nil {
+		value := *in.SaveHistory
+		g.SaveHistory = &value
+	}
 	g.Default = in.Default
 	return nil
 }

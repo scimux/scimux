@@ -22,6 +22,7 @@ type genie struct {
 	Model       string `json:"model"`
 	Effort      string `json:"effort"`
 	AutoApprove bool   `json:"auto_approve"`
+	SaveHistory *bool  `json:"save_history,omitempty"`
 	Default     bool   `json:"default"`
 	ScratchDir  string `json:"scratch_dir"`
 	NodeID      string `json:"node_id"`
@@ -29,6 +30,8 @@ type genie struct {
 	// (GN-18). Find groups them under the Genie; Activities hides them all.
 	Nodes []string `json:"nodes,omitempty"`
 }
+
+func (g genie) savesHistory() bool { return g.SaveHistory == nil || *g.SaveHistory }
 
 // Reason codes a rejected Genie returns. Each names one rule, in the same
 // words the browser uses for its live hint.
@@ -39,6 +42,7 @@ const (
 	genieReasonTooLong        = "too_long"
 	genieReasonDuplicate      = "duplicate"
 	genieReasonUnknownHarness = "unknown_harness"
+	genieReasonImmutable      = "immutable"
 )
 
 const (
@@ -121,6 +125,7 @@ type genieInput struct {
 	Model       string `json:"model"`
 	Effort      string `json:"effort"`
 	AutoApprove bool   `json:"auto_approve"`
+	SaveHistory *bool  `json:"save_history"`
 	Default     bool   `json:"default"`
 }
 

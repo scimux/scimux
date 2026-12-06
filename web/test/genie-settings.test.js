@@ -69,7 +69,7 @@ class FakeElement {
       contains: name => this.classes.has(name),
     };
     this.options = []; this.children = []; this.style = {}; this.hidden = false;
-    this.checked = false; this.value = ""; this.textContent = ""; this._html = "";
+    this.checked = false; this.disabled = false; this.value = ""; this.textContent = ""; this._html = "";
   }
   set innerHTML(value){
     this._html = String(value);
@@ -102,7 +102,7 @@ class FakeElement {
 
 function makeSettingsHarness(api){
   const ids = ["menu", "burger", "add", "list", "list_status", "list_retry", "sheet", "title",
-    "name", "name_error", "agent", "model", "effort", "auto_approve", "default", "catalog_status",
+    "name", "name_error", "agent", "model", "effort", "auto_approve", "save_history", "save_history_hint", "default", "catalog_status",
     "catalog_retry", "status", "save", "cancel"];
   const roots = Object.fromEntries(ids.map(id => [id, new FakeElement(id, ["agent", "model", "effort"].includes(id) ? "select" : "div")]));
   const listeners = new Map();
@@ -158,6 +158,9 @@ test("Genie settings create and edit persist server records, warm without asking
   h.feature.openAdd(); await flush();
   assert.deepEqual(h.opened, ["#genie_sheet"]);
   assert.equal(h.roots.agent.options.some(option => option.value === "muse"), false);
+  assert.equal(h.roots.save_history.checked, true, "new Genies save history by default");
+  assert.equal(h.roots.save_history.disabled, false);
+  assert.equal(h.roots.save_history_hint.hidden, true);
   h.roots.name.value = "Ada"; h.roots.name.dispatch("input");
   h.roots.agent.value = "codex"; h.roots.agent.dispatch("change");
   h.roots.model.value = "gpt-5.4-mini"; h.roots.model.dispatch("change");
@@ -165,7 +168,7 @@ test("Genie settings create and edit persist server records, warm without asking
   h.roots.auto_approve.checked = true; h.roots.default.checked = true;
   await h.feature.save();
   assert.equal(calls.find(([path, opts]) => path === "/api/genies" && opts.method === "POST")[1].body,
-    JSON.stringify({ name: "Ada", harness: "codex", model: "gpt-5.4-mini", effort: "high", auto_approve: true, default: true }));
+    JSON.stringify({ name: "Ada", harness: "codex", model: "gpt-5.4-mini", effort: "high", auto_approve: true, save_history: true, default: true }));
   assert.ok(calls.some(([path, opts]) => path === "/api/genies/Ada/warm" && opts.method === "POST"));
   assert.equal(calls.some(([path]) => path.endsWith("/ask")), false, "save and warm never submit a question");
   assert.deepEqual(h.closed, ["genie-settings"]);
@@ -174,6 +177,9 @@ test("Genie settings create and edit persist server records, warm without asking
 
   h.feature.openEdit("genie-1");
   assert.equal(h.roots.name.value, "Ada");
+  assert.equal(h.roots.save_history.checked, true);
+  assert.equal(h.roots.save_history.disabled, true, "the creation-time choice is disabled while editing");
+  assert.equal(h.roots.save_history_hint.hidden, false);
   h.roots.name.dispatch("input");
   assert.equal(h.roots.name.attributes.has("aria-invalid"), false, "editing itself is not a duplicate");
   h.roots.agent.value = "claude"; h.roots.agent.dispatch("change");

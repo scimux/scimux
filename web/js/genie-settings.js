@@ -244,6 +244,11 @@ export function createGenieSettingsFeature(deps = {}){
     fillModels(g?.model || "");
     fillEfforts(g?.effort || "");
     if (root("auto_approve")) root("auto_approve").checked = g?.auto_approve === true;
+    if (root("save_history")) {
+      root("save_history").checked = g ? g.save_history !== false : true;
+      root("save_history").disabled = !!editID;
+    }
+    if (root("save_history_hint")) root("save_history_hint").hidden = !editID;
     if (root("default")) root("default").checked = g?.default === true;
     setStatus("", "");
     clearNameError();
@@ -268,6 +273,7 @@ export function createGenieSettingsFeature(deps = {}){
       model: root("model")?.value || "",
       effort: root("effort")?.value || "",
       auto_approve: root("auto_approve")?.checked === true,
+      save_history: root("save_history")?.checked === true,
       default: root("default")?.checked === true,
     };
     setBusy(true);
