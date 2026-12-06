@@ -267,8 +267,8 @@ func TestClaudeSessionHarnessActionsFailClosed(t *testing.T) {
 	if _, err := private.Clear(context.Background()); !errors.Is(err, errClaudeWorkerConflict) {
 		t.Fatalf("clear without node = %v", err)
 	}
-	if len(private.memoryLog.Events()) != 0 {
-		t.Fatal("private Clear did not drop its current page")
+	if got := private.memoryLog.Events(); len(got) != 1 || got[0].Text != "synthetic prior page" {
+		t.Fatalf("refused Clear without a node discarded private history: %+v", got)
 	}
 	empty := testClaudeSessionHarness(newTestApp(t, &fakeTmux{}), "missing")
 	if _, err := empty.Send(context.Background(), "x"); err == nil {
