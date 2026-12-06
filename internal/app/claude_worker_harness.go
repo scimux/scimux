@@ -1073,7 +1073,7 @@ func claudeHookPayloadRAMFor(bundle string, create bool) *claudeHookPayloadRAM {
 }
 
 func privateClaudePayloadPutLocal(bundle, kind, id string, payload []byte) error {
-	if !validClaudeHookPayloadKind(kind) || !safePathComponent(id) || len(payload) == 0 || len(payload) > 1<<20 || !json.Valid(payload) {
+	if bundle == "" || !validClaudeHookPayloadKind(kind) || !safePathComponent(id) || len(payload) == 0 || len(payload) > 1<<20 || !json.Valid(payload) {
 		return fmt.Errorf("invalid private Claude hook payload (kind=%q safe_id=%t bytes=%d valid_json=%t)", kind, safePathComponent(id), len(payload), json.Valid(payload))
 	}
 	ram := claudeHookPayloadRAMFor(bundle, true)
