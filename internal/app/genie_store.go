@@ -144,14 +144,17 @@ func (a *app) setGenieNodeID(id, nodeID string) error {
 	return a.writeGenieFile(f)
 }
 
-func (a *app) privateHistoryNode(nodeID string) bool {
+func (a *app) privateHistoryNode(nodeID string) (bool, error) {
 	if nodeID == "" {
-		return false
+		return false, nil
 	}
 	a.genieMu.Lock()
 	f, err := a.readGenieFile()
 	a.genieMu.Unlock()
-	return err == nil && containsString(f.PrivateNodes, nodeID)
+	if err != nil {
+		return false, err
+	}
+	return containsString(f.PrivateNodes, nodeID), nil
 }
 
 // deleteGenie removes the record and the Genie's scratch folder, which scimux

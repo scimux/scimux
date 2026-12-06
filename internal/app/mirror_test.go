@@ -161,16 +161,51 @@ func TestDeletedPrivateGenieNeverReplaysTranscriptToDisk(t *testing.T) {
 	a.genieDir = filepath.Join(t.TempDir(), "genies")
 	private := false
 	g, err := a.createGenie(genieInput{Name: "Quiet", Harness: "claude", SaveHistory: &private})
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	const nodeID = "retired-private-node"
-	if err := a.setGenieNodeID(g.ID, nodeID); err != nil { t.Fatal(err) }
-	if err := a.deleteGenie(g.ID); err != nil { t.Fatal(err) }
+	if err := a.setGenieNodeID(g.ID, nodeID); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.deleteGenie(g.ID); err != nil {
+		t.Fatal(err)
+	}
 	transcriptPath := filepath.Join(t.TempDir(), "synthetic-private-transcript.jsonl")
 	appendFile(t, transcriptPath, claudeTurn("assistant", "synthetic private answer canary", "2026-12-06T00:00:00Z"))
 	n := &Node{ID: nodeID, Agent: "claude", Transcript: transcriptPath, Dir: "/synthetic"}
 	a.syncMirror(n)
 	if got := logEvents(t, a, nodeID); len(got) != 0 {
 		t.Fatalf("deleted private owner replayed into durable log: %+v", got)
+	}
+}
+
+func TestRecoveredPrivateWorkerSkipsOldProviderTranscriptButCapturesNewTurns(t *testing.T) {
+	a := mirrorTestApp(t)
+	path := filepath.Join(t.TempDir(), "synthetic-recovered-private.jsonl")
+	appendFile(t, path,
+		claudeTurn("user", "synthetic old private question", "2026-12-06T00:00:00Z")+
+			claudeTurn("assistant", "synthetic old private answer", "2026-12-06T00:00:01Z"))
+	mem := sessionlog.NewMemory()
+	const id = "recovered-private"
+	a.mirrors[id] = &mirror{private: true, privateBaseline: true, logw: &sessionlog.Writer{Memory: mem}}
+	n := &Node{ID: id, Agent: "claude", Transcript: path, Dir: "/synthetic"}
+	a.syncMirror(n)
+	for _, ev := range mem.Events() {
+		if ev.Text == "synthetic old private question" || ev.Text == "synthetic old private answer" {
+			t.Fatalf("worker recovery replayed old provider content: %+v", ev)
+		}
+	}
+	appendFile(t, path, claudeTurn("assistant", "synthetic new private answer", "2026-12-06T00:00:02Z"))
+	a.syncMirror(n)
+	var found bool
+	for _, ev := range mem.Events() {
+		if ev.Text == "synthetic new private answer" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("recovered private worker did not capture new turn content")
 	}
 }
 

@@ -32,8 +32,9 @@ import (
 // retireTranscript and removeNodeLocked deliberately delete map entries;
 // nothing here needs a lock beyond the app-level map access.
 type mirror struct {
-	logw    *sessionlog.Writer
-	private bool
+	logw            *sessionlog.Writer
+	private         bool
+	privateBaseline bool // skip provider transcript content after a private worker restart
 	// path is the transcript file the current source segment mirrors from;
 	// mirrored counts the turns of that segment already in the log. Both are
 	// recovered from the log itself on the first sync after a restart, so a
@@ -66,6 +67,16 @@ func (a *app) syncMirror(n *Node) {
 	if a.sessionsDir == "" {
 		return // no session store configured (bare test apps)
 	}
+	privatePolicy, policyErr := a.privateHistoryNode(n.ID)
+	if policyErr != nil {
+		return // uncertain ownership must never select durable transcript replay
+	}
+	if !privatePolicy && a.workers != nil && a.workers.manages(n.ID) {
+		state := a.workers.State(n.ID)
+		if state.Launch != nil && state.Launch.SaveHistory != nil && !*state.Launch.SaveHistory {
+			privatePolicy = true
+		}
+	}
 	a.mu.Lock()
 	if a.mirrors == nil {
 		a.mirrors = map[string]*mirror{}
@@ -75,14 +86,19 @@ func (a *app) syncMirror(n *Node) {
 		m = &mirror{}
 		a.mirrors[n.ID] = m
 	}
-	ownedPrivate := m.private && m.logw != nil && m.logw.Memory != nil
-	if !ownedPrivate && a.privateHistoryNode(n.ID) {
-		m.private = true
-		m.logw = nil
-		a.mu.Unlock()
-		return
-	}
 	logPath := a.sessionLogPath(n.ID)
+	ownedPrivate := m.private && m.logw != nil && m.logw.Memory != nil
+	if !ownedPrivate && privatePolicy {
+		if memory := sessionlog.BoundMemoryWriter(logPath); memory != nil {
+			m.private = true
+			m.logw = &sessionlog.Writer{Memory: memory}
+		} else {
+			m.private = true
+			m.logw = nil
+			a.mu.Unlock()
+			return
+		}
+	}
 	tpath := n.Transcript
 	a.mu.Unlock()
 
@@ -104,6 +120,24 @@ func (a *app) syncMirror(n *Node) {
 			// This fixed-schema metadata event is always serializable into a
 			// live Memory buffer, unlike disk writes which can fail for capacity.
 			_ = m.logw.Append(sessionlog.NewMeta(n.ID, n.Agent, n.Model, n.Effort, n.Dir))
+		}
+		if m.privateBaseline {
+			tl := a.tailerFor(n)
+			if tl == nil {
+				return
+			}
+			turns := tl.Poll()
+			tools := tl.ToolStamps()
+			used, win := tl.Usage()
+			info, err := os.Stat(tpath)
+			if err != nil {
+				return
+			}
+			m.path, m.tsize = tpath, info.Size()
+			m.mirrored, m.mirroredTools = len(turns), len(tools)
+			m.lastUsed, m.lastWin = used, win
+			m.privateBaseline = false
+			return
 		}
 	} else if m.logw == nil || m.logw.Path != logPath {
 		recovered = true

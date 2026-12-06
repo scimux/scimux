@@ -141,15 +141,24 @@ func (h *claudeSessionHarness) Launch(_ context.Context, req sessionworker.Launc
 		return "", errors.New("claude session worker: invalid launch request")
 	}
 	defer h.refreshState()
-	if req.SaveHistory == nil && h.app.privateHistoryNode(h.nodeID) {
-		private := false
-		req.SaveHistory = &private
+	if req.SaveHistory == nil {
+		private, policyErr := h.app.privateHistoryNode(h.nodeID)
+		if policyErr != nil {
+			return "", fmt.Errorf("claude session worker: history policy unavailable: %w", policyErr)
+		}
+		if private {
+			choice := false
+			req.SaveHistory = &choice
+		}
 	}
 	h.app.mu.Lock()
 	if existing := h.app.byID[h.nodeID]; existing != nil {
 		sid := existing.SessionID
 		h.app.mu.Unlock()
 		if req.SaveHistory != nil && !*req.SaveHistory && h.memoryLog == nil {
+			if err := ensurePrivateSessionLogIdentity(h.app.sessionLogPath(h.nodeID), existing); err != nil {
+				return "", err
+			}
 			h.memoryLog = sessionlog.NewMemory()
 			unbind, err := sessionlog.BindMemoryWriter(filepath.Join(h.app.sessionsDir, h.nodeID+".jsonl"), h.memoryLog)
 			if err != nil {
@@ -161,7 +170,7 @@ func (h *claudeSessionHarness) Launch(_ context.Context, req sessionworker.Launc
 			if h.app.mirrors == nil {
 				h.app.mirrors = map[string]*mirror{}
 			}
-			h.app.mirrors[h.nodeID] = &mirror{private: true, logw: &sessionlog.Writer{Memory: h.memoryLog}}
+			h.app.mirrors[h.nodeID] = &mirror{private: true, privateBaseline: true, logw: &sessionlog.Writer{Memory: h.memoryLog}}
 			h.app.mu.Unlock()
 		}
 		h.startLanes()
@@ -169,6 +178,11 @@ func (h *claudeSessionHarness) Launch(_ context.Context, req sessionworker.Launc
 	}
 	h.app.mu.Unlock()
 	if req.SaveHistory != nil && !*req.SaveHistory {
+		if err := ensurePrivateSessionLogIdentity(h.app.sessionLogPath(h.nodeID), &Node{
+			ID: h.nodeID, Agent: "claude", Model: req.Model, Effort: req.Effort, Dir: req.Dir,
+		}); err != nil {
+			return "", err
+		}
 		h.memoryLog = sessionlog.NewMemory()
 		unbind, err := sessionlog.BindMemoryWriter(filepath.Join(h.app.sessionsDir, h.nodeID+".jsonl"), h.memoryLog)
 		if err != nil {
@@ -275,6 +289,34 @@ func (h *claudeSessionHarness) Launch(_ context.Context, req sessionworker.Launc
 	}
 	launchOK = true
 	return sid, nil
+}
+
+func ensurePrivateSessionLogIdentity(path string, n *Node) error {
+	if path == "" || n == nil {
+		return errors.New("private history: canonical log identity unavailable")
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	if info, err := os.Stat(path); err == nil {
+		if !info.Mode().IsRegular() {
+			return errors.New("private history: canonical log is not a regular file")
+		}
+		events := sessionlog.ReadEvents(path)
+		for _, event := range events {
+			meta := event.Meta
+			if event.T != "meta" || event.Time == "" || event.Text != "" || event.Tool != nil || event.Usage != nil || meta == nil || meta.Node != n.ID || meta.Agent != n.Agent || meta.Model != n.Model || meta.Effort != n.Effort || meta.Dir != n.Dir || meta.UID == "" || meta.Created == "" || event.Source != nil || event.Mark != nil || event.Asset != nil || event.AssetImport != nil || event.Station != nil || event.Attention != nil || event.Decision != nil || event.StopReason != "" || event.Error != "" || len(event.Prov) != 0 {
+				return errors.New("private history: refusing to bind a log containing noncanonical content")
+			}
+		}
+		if len(events) == 0 {
+			return (&sessionlog.Writer{Path: path}).Append(sessionlog.NewMeta(n.ID, n.Agent, n.Model, n.Effort, n.Dir))
+		}
+		return nil
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	return (&sessionlog.Writer{Path: path}).Append(sessionlog.NewMeta(n.ID, n.Agent, n.Model, n.Effort, n.Dir))
 }
 
 func (h *claudeSessionHarness) releasePrivateBufferBinding() {

@@ -456,8 +456,14 @@ func TestClaudeSessionHarnessPrivateHistoryKeepsWriterEventsInWorkerMemory(t *te
 	if err := h.AppendSessionEvent(context.Background(), sessionlog.Event{T: "assistant", Text: "synthetic private second canary"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(a.sessionLogPath(h.nodeID)); !os.IsNotExist(err) {
-		t.Fatalf("private Claude event reached session log: %v", err)
+	durable := sessionlog.ReadEvents(a.sessionLogPath(h.nodeID))
+	if len(durable) == 0 {
+		t.Fatal("private Claude log identity header was not created")
+	}
+	for _, event := range durable {
+		if event.T != "meta" || event.Text == canary.Text {
+			t.Fatalf("private conversation reached durable session log: %+v", event)
+		}
 	}
 	var found bool
 	for cursor := 0; ; {
@@ -504,8 +510,12 @@ func TestClaudeSessionHarnessPrivateHistoryKeepsWriterEventsInWorkerMemory(t *te
 	if err := (&sessionlog.Writer{Path: a.sessionLogPath(h.nodeID)}).Append(sessionlog.Event{T: "assistant", Text: "worker stopped"}); err != nil {
 		t.Fatal(err)
 	}
-	if len(sessionlog.ReadEvents(a.sessionLogPath(h.nodeID))) != 1 {
+	if sessionlog.BoundMemoryWriter(a.sessionLogPath(h.nodeID)) != nil {
 		t.Fatal("stopped worker retained the private path binding")
+	}
+	stoppedEvents := sessionlog.ReadEvents(a.sessionLogPath(h.nodeID))
+	if len(stoppedEvents) != 2 || stoppedEvents[0].T != "meta" || stoppedEvents[1].Text != "worker stopped" {
+		t.Fatalf("worker exit persisted private content: %+v", stoppedEvents)
 	}
 }
 

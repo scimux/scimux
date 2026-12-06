@@ -57,6 +57,11 @@ func memoryWriterFor(path string) *Memory {
 	return memory
 }
 
+// BoundMemoryWriter returns the worker-lifetime sink currently owning path.
+// It lets an application rebuild a derived mirror handle after its poller
+// state is retired without falling back to the durable writer.
+func BoundMemoryWriter(path string) *Memory { return memoryWriterFor(path) }
+
 // NewMemory creates an empty worker-lifetime session-event buffer.
 func NewMemory() *Memory { return &Memory{} }
 
