@@ -278,6 +278,12 @@ func TestProtocolRoundTripCoversCurrentHarnessContract(t *testing.T) {
 	if overflow.StatusCode != http.StatusRequestEntityTooLarge {
 		t.Fatalf("single event larger than the existing frame status = %d, want 413", overflow.StatusCode)
 	}
+	h.private = []sessionlog.Event{{T: "assistant", Prov: json.RawMessage(`invalid-json`)}}
+	badEncoding := authenticatedRequest(t, client, http.MethodGet, "/v1/private-events?after=0&epoch=0&end=0", "")
+	_ = badEncoding.Body.Close()
+	if badEncoding.StatusCode != http.StatusInternalServerError {
+		t.Fatalf("unencodable owner page status = %d, want 500", badEncoding.StatusCode)
+	}
 	if err := client.Stop(ctx, true); err != nil {
 		t.Fatal(err)
 	}

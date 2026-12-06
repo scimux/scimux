@@ -68,6 +68,12 @@ func TestMemoryHandlesZeroAndWrappedEpochsAndNilCleanupHook(t *testing.T) {
 		t.Fatal("nil memory accepted an event")
 	}
 	m := &Memory{}
+	if _, _, epoch, _, _, err := m.EventsPage(0, 1, 0, 0); err != nil || epoch != 1 {
+		t.Fatalf("initial page from zero-value memory epoch=%d err=%v", epoch, err)
+	}
+	if _, _, _, _, _, err := m.EventsPage(1, 1, 0, 0); err == nil {
+		t.Fatal("nonzero cursor accepted for initial zero-value epoch")
+	}
 	if err := m.Append(Event{T: "assistant", Text: "synthetic zero-epoch recovery"}); err != nil {
 		t.Fatal(err)
 	}
@@ -78,6 +84,13 @@ func TestMemoryHandlesZeroAndWrappedEpochsAndNilCleanupHook(t *testing.T) {
 	m.Reset()
 	if m.epoch != 1 || len(m.events) != 0 {
 		t.Fatalf("reset wrapped epoch to %d with %d events, want clean epoch 1", m.epoch, len(m.events))
+	}
+	m.epoch = math.MaxUint64
+	if err := m.Append(Event{T: "source", Source: &SourceEvent{Reason: "clear"}}); err != nil {
+		t.Fatal(err)
+	}
+	if m.epoch != 1 {
+		t.Fatalf("clear wrapped epoch to %d, want 1", m.epoch)
 	}
 }
 
