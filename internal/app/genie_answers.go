@@ -176,7 +176,12 @@ func (a *app) handleGenieAnswers(w http.ResponseWriter, r *http.Request) {
 	n := a.byID[g.NodeID]
 	a.mu.Unlock()
 	if n != nil {
-		events = sessionlog.ReadEvents(a.sessionLogPath(n.ID))
+		var historyErr error
+		events, historyErr = a.genieSessionEvents(g, n.ID)
+		if historyErr != nil {
+			http.Error(w, "private history owner is unavailable", http.StatusServiceUnavailable)
+			return
+		}
 		if pm := a.proc(n); pm != nil {
 			live = pm.Live(n.ID)
 		}
@@ -270,7 +275,11 @@ func (a *app) handleGenieAnswers(w http.ResponseWriter, r *http.Request) {
 		if logNodeID == "" {
 			logNodeID = g.NodeID
 		}
-		latestEvents := sessionlog.ReadEvents(a.sessionLogPath(logNodeID))
+		latestEvents, historyErr := a.genieSessionEvents(g, logNodeID)
+		if historyErr != nil {
+			http.Error(w, "private history owner is unavailable", http.StatusServiceUnavailable)
+			return
+		}
 		latestQuestion := genieTurnStart(latestEvents)
 		latestError := genieTerminalErrorEvent(latestEvents, terminalTimestamp)
 		terminalForTurn = genieTerminalErrorBelongsToTurn(latestEvents, latestQuestion, latestError)

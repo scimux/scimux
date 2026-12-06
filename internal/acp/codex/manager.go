@@ -62,6 +62,7 @@ type Manager struct {
 	logDir    string
 	closing   bool
 	assetHook asset.IngestFunc
+	memoryLog *sessionlog.Memory
 	// wg tracks in-flight runTurn goroutines so Shutdown can wait for them
 	// before returning, preventing writes to a deleted log directory.
 	// Add(1) is always called while holding mu (before Shutdown can set
@@ -122,6 +123,25 @@ func defaultSpawn(nodeID, dir string) (Transport, error) {
 	return Spawn("codex")
 }
 
+func (m *Manager) SetMemoryLog(memory *sessionlog.Memory) {
+	m.mu.Lock()
+	m.memoryLog = memory
+	if memory != nil {
+		m.assetHook = nil
+	}
+	m.mu.Unlock()
+}
+
+func (m *Manager) newLogWriter(nodeID string) *logWriter {
+	m.mu.Lock()
+	memory := m.memoryLog
+	m.mu.Unlock()
+	if memory != nil {
+		return &logWriter{Memory: memory}
+	}
+	return &logWriter{Path: m.logPath(nodeID)}
+}
+
 func (m *Manager) logPath(nodeID string) string {
 	return filepath.Join(m.logDir, nodeID+".jsonl")
 }
@@ -149,7 +169,7 @@ func (m *Manager) Launch(nodeID, agent, dir, model, effort string) (string, erro
 	s := &Session{
 		nodeID:    nodeID,
 		tr:        tr,
-		logw:      &logWriter{Path: m.logPath(nodeID)},
+		logw:      m.newLogWriter(nodeID),
 		dir:       dir,
 		model:     model,
 		effort:    effort,
@@ -345,10 +365,15 @@ func (m *Manager) RecordStartFailure(nodeID string, cause error) error {
 	// while the first prompt was in flight. Recreating the file here would
 	// resurrect a dead slug as an orphan that burns the name forever (R20.2);
 	// with the node gone there is nothing left to record the failure for.
-	if _, err := os.Stat(m.logPath(nodeID)); err != nil {
-		return nil
+	m.mu.Lock()
+	memory := m.memoryLog
+	m.mu.Unlock()
+	if memory == nil {
+		if _, err := os.Stat(m.logPath(nodeID)); err != nil {
+			return nil
+		}
 	}
-	logErr := (&logWriter{Path: m.logPath(nodeID)}).Append(Event{T: "error", Error: msg})
+	logErr := (m.newLogWriter(nodeID)).Append(Event{T: "error", Error: msg})
 	if s := m.session(nodeID); s != nil {
 		s.mu.Lock()
 		if s.lastError == "" {
@@ -377,15 +402,39 @@ func (m *Manager) SessionID(nodeID string) string {
 
 // Turns yields the chat history from the node's log (with or without a live
 // subprocess).
-func (m *Manager) Turns(nodeID string) []transcript.Turn { return readTurns(m.logPath(nodeID)) }
+func (m *Manager) Turns(nodeID string) []transcript.Turn {
+	m.mu.Lock()
+	memory := m.memoryLog
+	m.mu.Unlock()
+	if memory != nil {
+		return sessionlog.ReadTurnsFromEvents(memory.Events())
+	}
+	return readTurns(m.logPath(nodeID))
+}
 
 // Peek renders the tail of the raw event log — the app-server analogue of a
 // pane photo.
-func (m *Manager) Peek(nodeID string) string { return peekLog(m.logPath(nodeID), 200) }
+func (m *Manager) Peek(nodeID string) string {
+	m.mu.Lock()
+	memory := m.memoryLog
+	m.mu.Unlock()
+	if memory != nil {
+		return sessionlog.PeekEvents(memory.Events(), 200)
+	}
+	return peekLog(m.logPath(nodeID), 200)
+}
 
 // Usage reports context occupancy for the gauge (used, window), read from the
 // log so it survives restarts.
-func (m *Manager) Usage(nodeID string) (used, window int64) { return latestUsage(m.logPath(nodeID)) }
+func (m *Manager) Usage(nodeID string) (used, window int64) {
+	m.mu.Lock()
+	memory := m.memoryLog
+	m.mu.Unlock()
+	if memory != nil {
+		return sessionlog.LatestUsageFromEvents(memory.Events())
+	}
+	return latestUsage(m.logPath(nodeID))
+}
 
 // Live reports liveness: "exited" without a subprocess, else "active" during a
 // turn or "quiet" when idle.

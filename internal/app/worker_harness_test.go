@@ -3,8 +3,10 @@ package app
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/scimux/scimux/internal/sessionlog"
@@ -242,6 +244,42 @@ func TestOneSessionHarnessIsSoleTypedSessionEventWriter(t *testing.T) {
 		t.Fatalf("events = %#v", events)
 	}
 }
+
+func TestOneSessionHarnessPrivateHistoryStaysInWorkerMemory(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "session.jsonl")
+	h := newOneSessionHarness("node", &privateMemoryProc{contractProc: &contractProc{}})
+	h.logw = &sessionlog.Writer{Path: path}
+	private := false
+	if _, err := h.Launch(context.Background(), sessionworker.LaunchRequest{NodeID: "node", Agent: "opencode", Dir: "/synthetic", SaveHistory: &private}); err != nil {
+		t.Fatal(err)
+	}
+	want := sessionlog.Event{T: "assistant", Text: "synthetic private canary"}
+	if err := h.AppendSessionEvent(context.Background(), want); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("private event reached durable history: stat err = %v", err)
+	}
+	got, next, done, err := h.ReadPrivateEvents(context.Background(), 0, 1)
+	if err != nil || len(got) != 1 || got[0].Text != want.Text || next != 1 || !done {
+		t.Fatalf("private read = %#v next=%d done=%v err=%v", got, next, done, err)
+	}
+}
+
+func TestOneSessionHarnessRefusesPrivateHistoryWithoutMemoryManager(t *testing.T) {
+	h := newOneSessionHarness("node", &contractProc{})
+	private := false
+	if _, err := h.Launch(context.Background(), sessionworker.LaunchRequest{NodeID: "node", Agent: "muse", Dir: "/synthetic", SaveHistory: &private}); err == nil || !strings.Contains(err.Error(), "refusing disk logging") {
+		t.Fatalf("unsupported private launch error = %v", err)
+	}
+}
+
+type privateMemoryProc struct {
+	*contractProc
+	memory *sessionlog.Memory
+}
+
+func (p *privateMemoryProc) SetMemoryLog(memory *sessionlog.Memory) { p.memory = memory }
 
 func TestOneSessionHarnessRejectsWrongLaunchIdentity(t *testing.T) {
 	p := &contractProc{}

@@ -92,15 +92,15 @@ func (m *workerManager) Launch(nodeID, agent, dir, model, effort string) (string
 }
 
 func (m *workerManager) LaunchNode(n *Node, model string) (string, error) {
-	return m.launchNodeRequest(n, model, false)
+	return m.launchNodeRequest(n, model, false, nil)
 }
 
 // LaunchNodeWarm starts a Genie warm session with no first prompt (GN-1).
 func (m *workerManager) LaunchNodeWarm(n *Node, model string) (string, error) {
-	return m.launchNodeRequest(n, model, true)
+	return m.launchNodeRequest(n, model, true, nil)
 }
 
-func (m *workerManager) launchNodeRequest(n *Node, model string, warm bool) (string, error) {
+func (m *workerManager) launchNodeRequest(n *Node, model string, warm bool, saveHistory *bool) (string, error) {
 	if n == nil {
 		return "", errors.New("session worker: nil node launch")
 	}
@@ -109,7 +109,7 @@ func (m *workerManager) launchNodeRequest(n *Node, model string, warm bool) (str
 		Description: n.Description, Rationale: n.Rationale, LaneID: n.LaneID, ForkKind: n.ForkKind,
 		Dir: n.Dir, Model: model, Effort: n.Effort, Transport: n.Transport, SessionID: n.SessionID,
 		Transcript: n.Transcript, Adopted: n.Adopted, AXScreenReader: n.AXScreenReader, CreatedAt: n.CreatedAt,
-		Warm: warm,
+		Warm: warm, SaveHistory: saveHistory,
 	})
 }
 
@@ -143,6 +143,14 @@ func (m *workerManager) launch(request sessionworker.LaunchRequest) (string, err
 	process, err := startSessionWorker(ctx, m.executable, config, m.startOptions)
 	if err != nil {
 		return "", err
+	}
+	if request.SaveHistory != nil && !*request.SaveHistory && !process.capabilities[sessionworker.CapabilityPrivateHistoryV1] {
+		_ = process.client.Close()
+		if p, findErr := os.FindProcess(process.pid); findErr == nil {
+			_ = p.Kill()
+		}
+		_ = process.waitForExit(5 * time.Second)
+		return "", errors.New("private history unsupported by session worker; refusing disk logging")
 	}
 	sid, err := process.client.Launch(ctx, request)
 	if err != nil {
@@ -450,6 +458,37 @@ func (m *workerManager) RecordStartFailure(nodeID string, cause error) error {
 	return m.withClient(nodeID, func(ctx context.Context, client *sessionworker.Client) error {
 		return client.RecordStartFailure(ctx, message)
 	})
+}
+
+func (m *workerManager) PrivateEvents(nodeID string) ([]sessionlog.Event, error) {
+	if !m.supports(nodeID, sessionworker.CapabilityPrivateHistoryV1) {
+		return nil, errors.New("private history unsupported by session worker")
+	}
+	var events []sessionlog.Event
+	after := 0
+	for pages := 0; pages < 1<<20; pages++ {
+		var page sessionworker.PrivateEventsPage
+		err := m.withClient(nodeID, func(ctx context.Context, client *sessionworker.Client) error {
+			var err error
+			page, err = client.PrivateEvents(ctx, after)
+			return err
+		})
+		if err != nil {
+			return nil, err
+		}
+		if page.Next < after || len(page.Events) > 1 {
+			return nil, errors.New("invalid private history page")
+		}
+		events = append(events, page.Events...)
+		if page.Done {
+			return events, nil
+		}
+		if page.Next == after {
+			return nil, errors.New("private history cursor did not advance")
+		}
+		after = page.Next
+	}
+	return nil, errors.New("private history page limit exceeded")
 }
 
 func (m *workerManager) AppendSessionEvent(nodeID string, event sessionlog.Event) error {

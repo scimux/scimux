@@ -324,7 +324,8 @@ func NewMeta(node, agent, model, effort, dir string) Event {
 // small and infrequent (turn boundaries, tool state, usage), so a fresh
 // O_APPEND handle per write keeps the file crash-safe without a long-lived fd.
 type Writer struct {
-	Path string
+	Path   string
+	Memory *Memory
 }
 
 // fileLocks serializes appends *per path*, across every Writer instance that
@@ -389,6 +390,15 @@ func SyncParentDir(path string) error {
 }
 
 func (w *Writer) Append(ev Event) error {
+	if w != nil && w.Memory != nil {
+		return w.Memory.Append(ev)
+	}
+	if w == nil || w.Path == "" {
+		return fmt.Errorf("sessionlog: writer has no destination")
+	}
+	if memory := memoryWriterFor(w.Path); memory != nil {
+		return memory.Append(ev)
+	}
 	if ev.Time == "" {
 		ev.Time = nowStamp()
 	}

@@ -32,7 +32,8 @@ import (
 // retireTranscript and removeNodeLocked deliberately delete map entries;
 // nothing here needs a lock beyond the app-level map access.
 type mirror struct {
-	logw *sessionlog.Writer
+	logw    *sessionlog.Writer
+	private bool
 	// path is the transcript file the current source segment mirrors from;
 	// mirrored counts the turns of that segment already in the log. Both are
 	// recovered from the log itself on the first sync after a restart, so a
@@ -88,7 +89,11 @@ func (a *app) syncMirror(n *Node) {
 	// transcript skip the far more expensive tailer parse on restart. Re-run
 	// when the log path changes (a retitled node's slug moves the file).
 	recovered := false
-	if m.logw == nil || m.logw.Path != logPath {
+	if m.private {
+		if m.logw == nil || m.logw.Memory == nil {
+			return
+		}
+	} else if m.logw == nil || m.logw.Path != logPath {
 		recovered = true
 		m.logw = &sessionlog.Writer{Path: logPath}
 		st := replayMirrorState(logPath)

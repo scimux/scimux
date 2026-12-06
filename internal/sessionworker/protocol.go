@@ -33,7 +33,8 @@ const (
 	// CapabilityAssetBackingV1 means AppendSessionEvent preserves AssetEvent's
 	// backingId field. Muxers must send self-contained asset records to workers
 	// that do not advertise it, because older JSON decoders discard the field.
-	CapabilityAssetBackingV1 = "asset-backing-v1"
+	CapabilityAssetBackingV1   = "asset-backing-v1"
+	CapabilityPrivateHistoryV1 = "private-history-v1"
 
 	headerToken = "X-Scimux-Worker-Token"
 	headerMajor = "X-Scimux-Worker-Major"
@@ -57,7 +58,7 @@ var versionOneCapabilities = []string{
 	"append-session-event-v1", "resolve-delivery-v1", "auto-approve-v1",
 }
 
-var capabilities = append(append([]string(nil), versionOneCapabilities...), CapabilityAssetBackingV1, CapabilityClaudeInteractionV1)
+var capabilities = append(append([]string(nil), versionOneCapabilities...), CapabilityAssetBackingV1, CapabilityClaudeInteractionV1, CapabilityPrivateHistoryV1)
 
 // CurrentCapabilities returns a copy so callers cannot alter the protocol's
 // compatibility declaration.
@@ -129,6 +130,9 @@ type LaunchRequest struct {
 	CreatedAt      string `json:"created_at,omitempty"`
 	HookID         string `json:"hook_id,omitempty"`
 	HookGeneration int    `json:"hook_generation,omitempty"`
+	// SaveHistory is explicit for launches that opt out of durable scimux
+	// history. Nil preserves legacy callers' existing durable behavior.
+	SaveHistory *bool `json:"save_history,omitempty"`
 	// Warm marks a Genie warm launch: no first prompt is pasted, latched or
 	// delivered, and the session waits for a later Send (DECISIONS GN-1).
 	Warm bool `json:"warm,omitempty"`
@@ -286,6 +290,20 @@ type Elicitation struct {
 	URL     string `json:"url,omitempty"`
 }
 
+// PrivateEventOwner exposes a worker's opt-out history buffer to its owning
+// muxer. Each read is authenticated on the worker socket and returns a bounded
+// page; the buffer itself is never written to disk.
+type PrivateEventOwner interface {
+	ReadPrivateEvents(context.Context, int, int) ([]sessionlog.Event, int, bool, error)
+}
+
+// PrivateEventsPage is one authenticated poll response.
+type PrivateEventsPage struct {
+	Events []sessionlog.Event `json:"events"`
+	Next   int                `json:"next"`
+	Done   bool               `json:"done"`
+}
+
 // Harness is the complete per-session behaviour currently called by scimux.
 // Conflict classifies an operation failure for the existing HTTP 409/500
 // distinction; it is local policy, not a remotely callable action.
@@ -378,6 +396,12 @@ func Listen(parent string, identity Identity, harness Harness) (*Server, error) 
 		var req LaunchRequest
 		if !readJSON(w, r, &req) {
 			return
+		}
+		if req.SaveHistory != nil && !*req.SaveHistory {
+			if _, ok := harness.(PrivateEventOwner); !ok {
+				writeJSON(w, http.StatusNotFound, wireError{Error: "private history is unsupported; refusing disk logging", Class: "unsupported"})
+				return
+			}
 		}
 		sid, err := harness.Launch(r.Context(), req)
 		if writeHarnessError(w, harness, err) {
@@ -494,6 +518,24 @@ func Listen(parent string, identity Identity, harness Harness) (*Server, error) 
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("GET /v1/private-events", func(w http.ResponseWriter, r *http.Request) {
+		owner, ok := harness.(PrivateEventOwner)
+		if !ok {
+			writeJSON(w, http.StatusNotFound, wireError{Error: "private history is unsupported", Class: "unsupported"})
+			return
+		}
+		after, err := strconv.Atoi(r.URL.Query().Get("after"))
+		if err != nil || after < 0 {
+			writeJSON(w, http.StatusBadRequest, wireError{Error: "invalid private event cursor"})
+			return
+		}
+		events, next, done, err := owner.ReadPrivateEvents(r.Context(), after, 1)
+		if err != nil {
+			writeJSON(w, http.StatusConflict, wireError{Error: "private history unavailable", Class: "conflict"})
+			return
+		}
+		writeJSON(w, http.StatusOK, PrivateEventsPage{Events: events, Next: next, Done: done})
 	})
 	mux.HandleFunc("POST /v1/session-event", func(w http.ResponseWriter, r *http.Request) {
 		var event sessionlog.Event
@@ -800,6 +842,13 @@ func (c *Client) RecordStartFailure(ctx context.Context, message string) error {
 	return c.do(ctx, http.MethodPost, "/v1/start-failure", struct {
 		Message string `json:"message"`
 	}{message}, nil)
+}
+
+func (c *Client) PrivateEvents(ctx context.Context, after int) (PrivateEventsPage, error) {
+	var out PrivateEventsPage
+	path := "/v1/private-events?after=" + strconv.Itoa(after)
+	err := c.do(ctx, http.MethodGet, path, nil, &out)
+	return out, err
 }
 
 func (c *Client) AppendSessionEvent(ctx context.Context, event sessionlog.Event) error {

@@ -550,13 +550,13 @@ const (
 // failures 500, collision 409. taken carries tmux session names that must
 // not be reused as node IDs.
 func (a *app) createNode(n *Node, taken map[string]bool) (int, initialDelivery, error) {
-	return a.createNodeFor(n, taken, false)
+	return a.createNodeFor(n, taken, false, nil)
 }
 
 // createNodeFor is createNode. warm marks a Genie warm launch (DECISIONS GN-1):
 // the node starts with no first prompt, so nothing is sent, pasted, latched or
 // delivered; the session waits for a later Genie send.
-func (a *app) createNodeFor(n *Node, taken map[string]bool, warm bool) (int, initialDelivery, error) {
+func (a *app) createNodeFor(n *Node, taken map[string]bool, warm bool, saveHistory *bool) (int, initialDelivery, error) {
 	a.mu.Lock()
 	if status, err := a.resolveNode(n); err != nil {
 		a.mu.Unlock()
@@ -593,7 +593,7 @@ func (a *app) createNodeFor(n *Node, taken map[string]bool, warm bool) (int, ini
 	}
 	a.mu.Unlock()
 
-	status, err := a.launchNodeFor(n, pm, warm)
+	status, err := a.launchNodeFor(n, pm, warm, saveHistory)
 
 	// Publish (or abandon) under the lock; either way the reservation ends.
 	// Re-check the id for a collision at publish time: the launch ran with
@@ -889,12 +889,12 @@ func (a *app) deliverClaudeInitialPrompt(n *Node) initialDelivery {
 // run supervised-in-memory but vanish from the registry on restart. The
 // caller publishes the node in memory only after this succeeds.
 func (a *app) launchNode(n *Node, pm procManager) (int, error) {
-	return a.launchNodeFor(n, pm, false)
+	return a.launchNodeFor(n, pm, false, nil)
 }
 
 // launchNodeFor is launchNode; warm asks the worker for a Genie warm launch
 // with no first prompt (DECISIONS GN-1).
-func (a *app) launchNodeFor(n *Node, pm procManager, warm bool) (int, error) {
+func (a *app) launchNodeFor(n *Node, pm procManager, warm bool, saveHistory *bool) (int, error) {
 	launch := n
 	// Resolve into a launch-only copy: the durable node keeps what the user
 	// chose while every launch path receives the concrete id. Claude's choice
@@ -926,8 +926,11 @@ func (a *app) launchNodeFor(n *Node, pm procManager, warm bool) (int, error) {
 		var sid string
 		var err error
 		if workers, ok := pm.(*workerManager); ok {
-			sid, err = workers.launchNodeRequest(launch, launch.Model, warm)
+			sid, err = workers.launchNodeRequest(launch, launch.Model, warm, saveHistory)
 		} else {
+			if saveHistory != nil && !*saveHistory {
+				return 503, errors.New("private history unsupported by session worker; refusing disk logging")
+			}
 			// launch.Model, not n.Model: this is the branch the comment above
 			// calls the legacy path, and it must not be the one place that
 			// launches an unresolved id -- for muse that would skip the tier

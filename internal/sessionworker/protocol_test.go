@@ -33,6 +33,18 @@ type protocolHarness struct {
 	calls     []string
 	state     State
 	fail      map[string]error
+	private   []sessionlog.Event
+}
+
+func (h *protocolHarness) ReadPrivateEvents(_ context.Context, after, limit int) ([]sessionlog.Event, int, bool, error) {
+	if after < 0 || after > len(h.private) {
+		return nil, after, true, errors.New("bad cursor")
+	}
+	end := len(h.private)
+	if limit > 0 && end-after > limit {
+		end = after + limit
+	}
+	return append([]sessionlog.Event(nil), h.private[after:end]...), end, end == len(h.private), nil
 }
 
 func (h *protocolHarness) call(name string) error {
@@ -146,12 +158,13 @@ func TestProtocolRoundTripCoversCurrentHarnessContract(t *testing.T) {
 		t.Fatalf("capabilities = %v, want %v", hello.Capabilities, CurrentCapabilities())
 	}
 
+	privateChoice := false
 	launch := LaunchRequest{
 		NodeID: "node-1", Agent: "codex", Parent: "parent", Title: "Existing", Prompt: "first",
 		Description: "description", Rationale: "fork reason", LaneID: "lane", ForkKind: "y-stay",
 		Dir: "/work", Model: "cheap", Effort: "low", Transport: "codex",
 		SessionID: "existing-session", Existing: true, Transcript: "/old.jsonl", Adopted: true, AXScreenReader: true,
-		CreatedAt: "2026-09-11T00:00:00Z", HookID: "hook-1", HookGeneration: 3,
+		CreatedAt: "2026-09-11T00:00:00Z", HookID: "hook-1", HookGeneration: 3, SaveHistory: &privateChoice,
 	}
 	if sid, err := client.Launch(ctx, launch); err != nil || sid != "session-1" {
 		t.Fatalf("Launch = %q, %v", sid, err)
@@ -201,6 +214,11 @@ func TestProtocolRoundTripCoversCurrentHarnessContract(t *testing.T) {
 	if err := client.AppendSessionEvent(ctx, event); err != nil {
 		t.Fatal(err)
 	}
+	h.private = []sessionlog.Event{{T: "assistant", Text: "synthetic private answer"}}
+	page, err := client.PrivateEvents(ctx, 0)
+	if err != nil || len(page.Events) != 1 || page.Events[0].Text != h.private[0].Text || page.Next != 1 || !page.Done {
+		t.Fatalf("PrivateEvents = %#v, %v", page, err)
+	}
 	if err := client.Stop(ctx, true); err != nil {
 		t.Fatal(err)
 	}
@@ -214,8 +232,34 @@ func TestProtocolRoundTripCoversCurrentHarnessContract(t *testing.T) {
 	if !reflect.DeepEqual(h.calls, wantCalls) {
 		t.Fatalf("calls = %v, want %v", h.calls, wantCalls)
 	}
-	if h.launch != launch || h.sent != "hello" || h.decision != (PermissionDecision{RequestID: "incarnation:7", Key: "1"}) || h.delivered != "prepared-1" || h.recorded != "first prompt failed" || !reflect.DeepEqual(h.appended, event) || h.peekMode != "visible" || !h.auto || !h.terminate {
+	if !reflect.DeepEqual(h.launch, launch) || h.sent != "hello" || h.decision != (PermissionDecision{RequestID: "incarnation:7", Key: "1"}) || h.delivered != "prepared-1" || h.recorded != "first prompt failed" || !reflect.DeepEqual(h.appended, event) || h.peekMode != "visible" || !h.auto || !h.terminate {
 		t.Fatalf("forwarded values = launch %#v send %q decision %#v deliver %q record %q", h.launch, h.sent, h.decision, h.delivered, h.recorded)
+	}
+}
+
+type protocolHarnessWithoutPrivateHistory struct{ Harness }
+
+func TestProtocolPrivateHistoryLaunchFailsClosedWithoutOwner(t *testing.T) {
+	h := &protocolHarnessWithoutPrivateHistory{Harness: &protocolHarness{}}
+	parent, err := os.MkdirTemp("/tmp", "sw-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(parent) })
+	server, err := Listen(parent, Identity{WorkerID: "worker-legacy", Agent: "codex"}, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = server.Close() })
+	client, err := NewClient(server.Link())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	private := false
+	_, err = client.Launch(context.Background(), LaunchRequest{NodeID: "node", Agent: "codex", Dir: "/synthetic", SaveHistory: &private})
+	if err == nil || !strings.Contains(err.Error(), "private history is unsupported") {
+		t.Fatalf("private launch error = %v; want fail-closed unsupported result", err)
 	}
 }
 

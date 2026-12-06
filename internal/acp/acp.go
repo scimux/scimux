@@ -75,6 +75,7 @@ type Manager struct {
 	runner    Runner
 	logDir    string
 	assetHook asset.IngestFunc
+	memoryLog *sessionlog.Memory
 }
 
 // NewManager builds a Manager launching real agent subprocesses.
@@ -103,6 +104,25 @@ func (m *Manager) SetAssetHook(f asset.IngestFunc) {
 func killAndReap(p Process) {
 	_ = p.Kill()
 	go func() { _ = p.Wait() }()
+}
+
+func (m *Manager) SetMemoryLog(memory *sessionlog.Memory) {
+	m.mu.Lock()
+	m.memoryLog = memory
+	if memory != nil {
+		m.assetHook = nil
+	}
+	m.mu.Unlock()
+}
+
+func (m *Manager) newLogWriter(nodeID string) *logWriter {
+	m.mu.Lock()
+	memory := m.memoryLog
+	m.mu.Unlock()
+	if memory != nil {
+		return &logWriter{Memory: memory}
+	}
+	return &logWriter{Path: m.logPath(nodeID)}
 }
 
 func (m *Manager) logPath(nodeID string) string {
@@ -143,7 +163,7 @@ func (m *Manager) Launch(nodeID, agent, dir, model, effort string) (string, erro
 		nodeID:    nodeID,
 		agent:     agent,
 		proc:      proc,
-		logw:      &logWriter{Path: m.logPath(nodeID)},
+		logw:      m.newLogWriter(nodeID),
 		dir:       dir,
 		model:     model,
 		effort:    effort,
@@ -409,10 +429,15 @@ func (m *Manager) RecordStartFailure(nodeID string, cause error) error {
 	// while the first prompt was in flight. Recreating the file here would
 	// resurrect a dead slug as an orphan that burns the name forever (R20.2);
 	// with the node gone there is nothing left to record the failure for.
-	if _, err := os.Stat(m.logPath(nodeID)); err != nil {
-		return nil
+	m.mu.Lock()
+	memory := m.memoryLog
+	m.mu.Unlock()
+	if memory == nil {
+		if _, err := os.Stat(m.logPath(nodeID)); err != nil {
+			return nil
+		}
 	}
-	logErr := (&logWriter{Path: m.logPath(nodeID)}).Append(Event{T: "error", Error: msg})
+	logErr := (m.newLogWriter(nodeID)).Append(Event{T: "error", Error: msg})
 	if s := m.session(nodeID); s != nil {
 		s.mu.Lock()
 		if s.lastError == "" {
@@ -447,15 +472,39 @@ func (m *Manager) HasSession(nodeID string) bool { return m.session(nodeID) != n
 
 // Turns yields the chat history from the node's log (works with or without a
 // live subprocess).
-func (m *Manager) Turns(nodeID string) []transcript.Turn { return readTurns(m.logPath(nodeID)) }
+func (m *Manager) Turns(nodeID string) []transcript.Turn {
+	m.mu.Lock()
+	memory := m.memoryLog
+	m.mu.Unlock()
+	if memory != nil {
+		return sessionlog.ReadTurnsFromEvents(memory.Events())
+	}
+	return readTurns(m.logPath(nodeID))
+}
 
 // Peek renders the tail of the raw event log — the ACP analogue of a pane
 // photo.
-func (m *Manager) Peek(nodeID string) string { return peekLog(m.logPath(nodeID), 200) }
+func (m *Manager) Peek(nodeID string) string {
+	m.mu.Lock()
+	memory := m.memoryLog
+	m.mu.Unlock()
+	if memory != nil {
+		return sessionlog.PeekEvents(memory.Events(), 200)
+	}
+	return peekLog(m.logPath(nodeID), 200)
+}
 
 // Usage reports context occupancy for the gauge (used, window). Read from the
 // log so it survives restarts; 0 when the agent never reported it (pi).
-func (m *Manager) Usage(nodeID string) (used, window int64) { return latestUsage(m.logPath(nodeID)) }
+func (m *Manager) Usage(nodeID string) (used, window int64) {
+	m.mu.Lock()
+	memory := m.memoryLog
+	m.mu.Unlock()
+	if memory != nil {
+		return sessionlog.LatestUsageFromEvents(memory.Events())
+	}
+	return latestUsage(m.logPath(nodeID))
+}
 
 // Live reports liveness: "exited" without a subprocess, else "active" during a
 // turn or "quiet" when idle.

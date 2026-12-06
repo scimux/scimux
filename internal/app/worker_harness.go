@@ -27,6 +27,7 @@ type oneSessionHarness struct {
 	afterLaunch func(sessionworker.LaunchRequest, string)
 	beforeState func()
 	logw        *sessionlog.Writer
+	memoryLog   *sessionlog.Memory
 	launch      *sessionworker.LaunchRequest
 	lastLive    string
 	lastChg     time.Time
@@ -89,6 +90,19 @@ func newProductionSessionHarness(config sessionWorkerConfig) (sessionworker.Harn
 func (h *oneSessionHarness) Launch(_ context.Context, req sessionworker.LaunchRequest) (string, error) {
 	if req.NodeID != h.nodeID {
 		return "", errors.New("session worker launch is for another node")
+	}
+	h.memoryLog = nil
+	if req.SaveHistory != nil && !*req.SaveHistory {
+		h.memoryLog = sessionlog.NewMemory()
+	}
+	if owner, ok := h.manager.(interface{ SetMemoryLog(*sessionlog.Memory) }); ok {
+		owner.SetMemoryLog(h.memoryLog)
+	} else if h.memoryLog != nil {
+		h.memoryLog = nil
+		return "", errors.New("private history unsupported by session manager; refusing disk logging")
+	}
+	if h.memoryLog != nil {
+		h.logw = &sessionlog.Writer{Memory: h.memoryLog}
 	}
 	sid, err := h.manager.Launch(h.nodeID, req.Agent, req.Dir, req.Model, req.Effort)
 	if err == nil {
@@ -202,6 +216,21 @@ func (h *oneSessionHarness) SetAutoApprove(context.Context, bool) (sessionworker
 
 func (h *oneSessionHarness) RecordStartFailure(_ context.Context, message string) error {
 	return h.manager.RecordStartFailure(h.nodeID, errors.New(message))
+}
+
+func (h *oneSessionHarness) ReadPrivateEvents(_ context.Context, cursor, _ int) ([]sessionlog.Event, int, bool, error) {
+	if h.memoryLog == nil {
+		return nil, 0, true, errors.New("private history is not enabled")
+	}
+	events, next, err := h.memoryLog.EventsAfter(cursor)
+	if err != nil {
+		return nil, next, true, err
+	}
+	if len(events) > 1 {
+		events = events[:1]
+		next = cursor + 1
+	}
+	return events, next, next == len(h.memoryLog.Events()), nil
 }
 
 func (h *oneSessionHarness) AppendSessionEvent(_ context.Context, event sessionlog.Event) error {

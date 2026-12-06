@@ -29,9 +29,11 @@ type preparedClaudeAnswer struct {
 // journal is private to this worker; the shared session log remains the sole
 // conversation read path used by the muxer.
 type claudeSessionHarness struct {
-	nodeID   string
-	app      *app
-	stateDir string
+	nodeID       string
+	app          *app
+	stateDir     string
+	memoryLog    *sessionlog.Memory
+	memoryUnbind func()
 
 	pollMu   sync.Mutex
 	snapshot sessionworker.State
@@ -139,11 +141,37 @@ func (h *claudeSessionHarness) Launch(_ context.Context, req sessionworker.Launc
 		return "", errors.New("claude session worker: invalid launch request")
 	}
 	defer h.refreshState()
+	if req.SaveHistory != nil && !*req.SaveHistory {
+		h.memoryLog = sessionlog.NewMemory()
+		unbind, err := sessionlog.BindMemoryWriter(filepath.Join(h.app.sessionsDir, h.nodeID+".jsonl"), h.memoryLog)
+		if err != nil {
+			return "", err
+		}
+		h.memoryUnbind = unbind
+		h.app.assetHook = nil
+		h.app.mu.Lock()
+		if h.app.mirrors == nil {
+			h.app.mirrors = map[string]*mirror{}
+		}
+		h.app.mirrors[h.nodeID] = &mirror{private: true, logw: &sessionlog.Writer{Memory: h.memoryLog}}
+		h.app.mu.Unlock()
+	} else {
+		h.releasePrivateBufferBinding()
+		h.memoryLog = nil
+	}
+	launchOK := false
+	defer func() {
+		if !launchOK {
+			h.releasePrivateBufferBinding()
+			h.memoryLog = nil
+		}
+	}()
 	h.app.mu.Lock()
 	if existing := h.app.byID[h.nodeID]; existing != nil {
 		sid := existing.SessionID
 		h.app.mu.Unlock()
 		h.startLanes()
+		launchOK = true
 		return sid, nil
 	}
 	h.app.mu.Unlock()
@@ -227,7 +255,15 @@ func (h *claudeSessionHarness) Launch(_ context.Context, req sessionworker.Launc
 	if claudeLaunchDeliversFirstPrompt(req) {
 		go h.app.runClaudeInitialDelivery(n)
 	}
+	launchOK = true
 	return sid, nil
+}
+
+func (h *claudeSessionHarness) releasePrivateBufferBinding() {
+	if h.memoryUnbind != nil {
+		h.memoryUnbind()
+		h.memoryUnbind = nil
+	}
 }
 
 func (h *claudeSessionHarness) Send(_ context.Context, text string) (sessionworker.Delivery, error) {
@@ -248,6 +284,9 @@ func (h *claudeSessionHarness) Send(_ context.Context, text string) (sessionwork
 
 func (h *claudeSessionHarness) Clear(context.Context) (sessionworker.Delivery, error) {
 	defer h.refreshState()
+	if h.memoryLog != nil {
+		h.memoryLog.Reset()
+	}
 	n := h.node()
 	if n == nil {
 		return sessionworker.Delivery{}, errClaudeWorkerConflict
@@ -673,13 +712,32 @@ func (h *claudeSessionHarness) RecordStartFailure(_ context.Context, message str
 }
 
 func (h *claudeSessionHarness) AppendSessionEvent(_ context.Context, event sessionlog.Event) error {
+	if h.memoryLog != nil {
+		return (&sessionlog.Writer{Memory: h.memoryLog}).Append(event)
+	}
 	return (&sessionlog.Writer{Path: filepath.Join(h.app.sessionsDir, h.nodeID+".jsonl")}).Append(event)
+}
+
+func (h *claudeSessionHarness) ReadPrivateEvents(_ context.Context, after, limit int) ([]sessionlog.Event, int, bool, error) {
+	if h.memoryLog == nil {
+		return nil, after, true, errors.New("private history unavailable")
+	}
+	events, next, err := h.memoryLog.EventsAfter(after)
+	if err != nil {
+		return nil, after, true, err
+	}
+	if limit > 0 && len(events) > limit {
+		events = events[:limit]
+		next = after + len(events)
+	}
+	return events, next, next == len(h.memoryLog.Events()), nil
 }
 
 func (h *claudeSessionHarness) Stop(_ context.Context, terminateSession bool) error {
 	n := h.node()
 	var stopErr error
 	h.stop.Do(func() {
+		defer h.releasePrivateBufferBinding()
 		close(h.stopCh)
 		<-h.done
 		if n == nil {
