@@ -187,6 +187,9 @@ func TestBoundPathWriterUsesOnlyTheCurrentWorkerMemory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if got := BoundMemoryWriter(path); got != first {
+		t.Fatalf("bound memory lookup = %p, want current worker buffer %p", got, first)
+	}
 	if _, err := BindMemoryWriter(path, second); err == nil {
 		t.Fatal("conflicting live worker binding succeeded")
 	}
@@ -215,6 +218,9 @@ func TestBoundPathWriterUsesOnlyTheCurrentWorkerMemory(t *testing.T) {
 		t.Fatalf("stale release removed the replacement binding: %+v", second.Events())
 	}
 	releaseSecond()
+	if got := BoundMemoryWriter(path); got != nil {
+		t.Fatalf("released path retained memory owner %p", got)
+	}
 	if err := (&Writer{Path: path}).Append(Event{T: "user", Text: "durable after release"}); err != nil {
 		t.Fatal(err)
 	}
