@@ -2,12 +2,22 @@ package app
 
 import (
 	"bytes"
+	cryptorand "crypto/rand"
 	"encoding/json"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
+
+type failingClaudeRandom struct{}
+
+func (failingClaudeRandom) Read([]byte) (int, error) {
+	return 0, errors.New("synthetic random source failure")
+}
 
 func TestRunClaudeNotifyHookWritesPermissionPrompt(t *testing.T) {
 	dir := t.TempDir()
@@ -60,5 +70,37 @@ func TestRunClaudeNotifyHookRejectsIdlePrompt(t *testing.T) {
 		if strings.HasSuffix(e.Name(), ".json") {
 			t.Fatalf("idle_prompt wrote %s", e.Name())
 		}
+	}
+}
+
+func TestRunClaudeNotifyHookRejectsRequestIDGenerationFailure(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "notify"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	payload, _ := json.Marshal(claudeNotifyEvent{HookEventName: "Notification", NotificationType: "permission_prompt", SessionID: hookSIDOwn})
+	previous := cryptorand.Reader
+	cryptorand.Reader = failingClaudeRandom{}
+	t.Cleanup(func() { cryptorand.Reader = previous })
+	if err := RunClaudeNotifyHook(dir, bytes.NewReader(payload), io.Discard, io.Discard); err == nil {
+		t.Fatal("notification hook accepted a request ID after the random source failed")
+	}
+	entries, err := os.ReadDir(filepath.Join(dir, "notify"))
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("failed notification ID left files: %v, %v", entries, err)
+	}
+}
+
+func TestPublishClaudeElicitationRejectsNonceGenerationFailure(t *testing.T) {
+	bundle := elicitationHookBundle(t)
+	previous := cryptorand.Reader
+	cryptorand.Reader = failingClaudeRandom{}
+	t.Cleanup(func() { cryptorand.Reader = previous })
+	err := publishClaudeElicitation(bundle, claudeElicitationEvent{SessionID: hookSIDOwn, Server: "synthetic-server", Message: "synthetic message", Mode: "form"})
+	if err == nil {
+		t.Fatal("elicitation was published after the random source failed")
+	}
+	if files := readClaudeElicitationFiles(bundle, time.Now()); len(files) != 0 {
+		t.Fatalf("failed nonce generation published records: %+v", files)
 	}
 }
