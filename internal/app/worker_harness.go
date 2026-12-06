@@ -31,7 +31,6 @@ type oneSessionHarness struct {
 	logw               *sessionlog.Writer
 	memoryLog          *sessionlog.Memory
 	memoryUnbind       func()
-	privateEvidence    string // raw action evidence stays inside the owning worker
 	historyPolicyKnown bool
 	saveHistory        bool
 	launch             *sessionworker.LaunchRequest
@@ -183,9 +182,6 @@ func (h *oneSessionHarness) Interrupt(context.Context) (sessionworker.ActionEvid
 func (h *oneSessionHarness) PreparePermission(_ context.Context, decision sessionworker.PermissionDecision) (sessionworker.PreparedPermission, error) {
 	token, evidence, err := h.manager.PrepareResolve(h.nodeID, decision.RequestID, decision.Key)
 	if err == nil && h.memoryLog != nil {
-		h.stateMu.Lock()
-		h.privateEvidence = evidence
-		h.stateMu.Unlock()
 		evidence = ""
 	}
 	return sessionworker.PreparedPermission{Token: token, Evidence: evidence}, err

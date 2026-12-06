@@ -402,9 +402,6 @@ func TestOneSessionPrivatePermissionEvidenceStaysInWorker(t *testing.T) {
 	if prepared.Evidence != "" {
 		t.Fatalf("private permission evidence escaped worker: %q", prepared.Evidence)
 	}
-	if h.privateEvidence != "" {
-		t.Fatal("worker retained private permission evidence after the response was scrubbed")
-	}
 }
 
 type privateMemoryProc struct {

@@ -36,18 +36,17 @@ type claudeSessionHarness struct {
 	memoryLog    *sessionlog.Memory
 	memoryUnbind func()
 
-	pollMu          sync.Mutex
-	snapshot        sessionworker.State
-	ready           bool
-	answerMu        sync.Mutex
-	answers         map[string]preparedClaudeAnswer
-	privateEvidence string
-	start           sync.Once
-	stop            sync.Once
-	laneStarted     bool // guarded by pollMu
-	stopping        bool // guarded by pollMu
-	stopCh          chan struct{}
-	done            chan struct{}
+	pollMu      sync.Mutex
+	snapshot    sessionworker.State
+	ready       bool
+	answerMu    sync.Mutex
+	answers     map[string]preparedClaudeAnswer
+	start       sync.Once
+	stop        sync.Once
+	laneStarted bool // guarded by pollMu
+	stopping    bool // guarded by pollMu
+	stopCh      chan struct{}
+	done        chan struct{}
 }
 
 func newClaudeSessionHarness(config sessionWorkerConfig) (*claudeSessionHarness, error) {
@@ -427,9 +426,6 @@ func (h *claudeSessionHarness) Interrupt(context.Context) (sessionworker.ActionE
 	h.app.endClaudePermissionTurn(n)
 	evidence := "interrupt: " + lastLines(cap, 12)
 	if h.memoryLog != nil {
-		h.answerMu.Lock()
-		h.privateEvidence = evidence
-		h.answerMu.Unlock()
 		evidence = ""
 	}
 	return sessionworker.ActionEvidence{Evidence: evidence, Keys: []string{"Escape"}}, nil
@@ -509,9 +505,6 @@ func (h *claudeSessionHarness) PreparePermission(_ context.Context, decision ses
 	token := newWorkerInstanceID()
 	evidence := lastLines(cap, 12)
 	if h.memoryLog != nil {
-		h.answerMu.Lock()
-		h.privateEvidence = evidence
-		h.answerMu.Unlock()
 		evidence = ""
 	}
 	h.answerMu.Lock()

@@ -127,33 +127,7 @@ func (m *Memory) Events() []Event {
 	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	out := make([]Event, len(m.events))
-	for i, ev := range m.events {
-		raw, _ := json.Marshal(ev)
-		_ = json.Unmarshal(raw, &out[i])
-		out[i].Prov = copyRaw(out[i].Prov)
-	}
-	return out
-}
-
-// EventsAfter returns records from the zero-based event cursor and the next
-// cursor. A cursor beyond the current end fails closed with no records.
-func (m *Memory) EventsAfter(cursor int) ([]Event, int, error) {
-	if m == nil {
-		return nil, 0, fmt.Errorf("sessionlog: nil memory buffer")
-	}
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	if cursor < 0 || cursor > len(m.events) {
-		return nil, len(m.events), fmt.Errorf("sessionlog: invalid memory cursor")
-	}
-	out := make([]Event, len(m.events)-cursor)
-	for i, ev := range m.events[cursor:] {
-		raw, _ := json.Marshal(ev)
-		_ = json.Unmarshal(raw, &out[i])
-		out[i].Prov = copyRaw(out[i].Prov)
-	}
-	return out, len(m.events), nil
+	return cloneEvents(m.events)
 }
 
 // EventsPage returns a detached bounded page from one append-stable snapshot.

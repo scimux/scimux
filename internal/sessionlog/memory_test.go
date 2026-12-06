@@ -43,17 +43,18 @@ func TestMemoryWriterKeepsEventsOnlyInRAMAndClearDropsPriorPage(t *testing.T) {
 	if len(events) != len(want) || events[1].Text != want[1].Text || events[0].Source == nil || events[0].Source.Reason != "clear" {
 		t.Fatalf("events after clear = %+v, want current page only: %+v", events, want)
 	}
-	after, next, err := memory.EventsAfter(1)
-	if err != nil || next != 2 || !reflect.DeepEqual(after, events[1:]) {
-		t.Fatalf("EventsAfter = %+v, %d, %v", after, next, err)
+	after, cursor, epoch, end, done, err := memory.EventsPage(0, 1, 0, 0)
+	after, cursor, epoch, end, done, err = memory.EventsPage(cursor, 1, epoch, end)
+	if err != nil || cursor != 2 || !done || !reflect.DeepEqual(after, events[1:]) {
+		t.Fatalf("second memory page = %+v, %d, %d, %d, %v, %v", after, cursor, epoch, end, done, err)
 	}
-	if _, _, err := memory.EventsAfter(3); err == nil {
+	if _, _, _, _, _, err := memory.EventsPage(3, 1, epoch, end); err == nil {
 		t.Fatal("cursor beyond end accepted")
 	}
-	if events, next, err := memory.EventsAfter(next); err != nil || len(events) != 0 || next != 2 {
-		t.Fatalf("cursor at end = %+v, %d, %v", events, next, err)
+	if events, next, _, _, done, err := memory.EventsPage(cursor, 1, epoch, end); err != nil || len(events) != 0 || next != 2 || !done {
+		t.Fatalf("cursor at end = %+v, %d, %v, %v", events, next, err, done)
 	}
-	if _, _, err := memory.EventsAfter(-1); err == nil {
+	if _, _, _, _, _, err := memory.EventsPage(-1, 1, epoch, end); err == nil {
 		t.Fatal("negative cursor accepted")
 	}
 }
@@ -133,8 +134,8 @@ func TestMemoryResetDropsEventsAndMemoryWriterWithoutBufferFails(t *testing.T) {
 		t.Fatal("nil writer succeeded")
 	}
 	var nilMemory *Memory
-	if _, _, err := nilMemory.EventsAfter(0); err == nil {
-		t.Fatal("nil memory accepted a cursor")
+	if _, _, _, _, _, err := nilMemory.EventsPage(0, 1, 0, 0); err == nil {
+		t.Fatal("nil memory accepted a page cursor")
 	}
 }
 
