@@ -43,6 +43,8 @@ type claudeSessionHarness struct {
 	privateEvidence string
 	start           sync.Once
 	stop            sync.Once
+	laneStarted     bool // guarded by pollMu
+	stopping        bool // guarded by pollMu
 	stopCh          chan struct{}
 	done            chan struct{}
 }
@@ -78,6 +80,13 @@ func newClaudeSessionHarness(config sessionWorkerConfig) (*claudeSessionHarness,
 
 func (h *claudeSessionHarness) startLanes() {
 	h.start.Do(func() {
+		h.pollMu.Lock()
+		if h.stopping {
+			h.pollMu.Unlock()
+			return
+		}
+		h.laneStarted = true
+		h.pollMu.Unlock()
 		h.recoverInteractions(time.Now())
 		go func() {
 			defer close(h.done)
@@ -809,8 +818,14 @@ func (h *claudeSessionHarness) Stop(_ context.Context, terminateSession bool) er
 	var stopErr error
 	h.stop.Do(func() {
 		defer h.releasePrivateBufferBinding()
+		h.pollMu.Lock()
+		h.stopping = true
+		laneStarted := h.laneStarted
+		h.pollMu.Unlock()
 		close(h.stopCh)
-		<-h.done
+		if laneStarted {
+			<-h.done
+		}
 		if n == nil {
 			return
 		}
