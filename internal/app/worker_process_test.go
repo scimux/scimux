@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -215,7 +216,7 @@ func TestPrivateStandingQuestionHydratesFromAuthenticatedWorker(t *testing.T) {
 	if err := os.Chmod(data, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	config := sessionWorkerConfig{DataDir: data, Home: data, Socket: "scimux-private-standing-test", NodeID: "private-standing", Identity: sessionworker.Identity{WorkerID: "private-standing", Agent: "claude", Build: "test"}}
+	config := sessionWorkerConfig{DataDir: data, Home: data, Socket: filepath.Join(data, "worker.sock"), NodeID: "private-standing", Identity: sessionworker.Identity{WorkerID: "private-standing", Agent: "claude", Build: "test"}}
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -234,6 +235,21 @@ func TestPrivateStandingQuestionHydratesFromAuthenticatedWorker(t *testing.T) {
 	standing, ok := readStandingQuestion(bundle, "standing-1")
 	if !ok || len(standing.Questions) != 1 || standing.Questions[0].Text != "synthetic cross-process question" {
 		t.Fatalf("standing question projection = %#v, %v", standing, ok)
+	}
+	const canary = "SYNTHETIC_CROSS_PROCESS_HOOK_PAYLOAD"
+	if private, err := privateClaudeHookPut(bundle, "notification", "round-trip", []byte(`{"content":"`+canary+`"}`)); err != nil || !private {
+		t.Fatalf("worker-memory put private=%v err=%v", private, err)
+	}
+	private, payload, found, err := privateClaudeHookRead(bundle, "notification", "round-trip")
+	if err != nil || !private || !found || !bytes.Contains(payload, []byte(canary)) {
+		t.Fatalf("worker-memory read private=%v found=%v err=%v payload=%s", private, found, err, payload)
+	}
+	assertTreeOmitsCanary(t, bundle, canary)
+	if private, err := privateClaudeHookDelete(bundle, "notification", "round-trip"); err != nil || !private {
+		t.Fatalf("worker-memory delete private=%v err=%v", private, err)
+	}
+	if _, _, found, err := privateClaudeHookRead(bundle, "notification", "round-trip"); err != nil || found {
+		t.Fatalf("deleted worker-memory payload found=%v err=%v", found, err)
 	}
 }
 
