@@ -118,7 +118,7 @@ func TestPrivateClaudePermissionRequestAndAnswerUseWorkerRAM(t *testing.T) {
 		t.Fatalf("worker RAM did not retain the synthetic request: id=%q found=%v payload=%s keys=%v", id, found, requestRaw, keys)
 	}
 	req, ok := readClaudePermRequestFile(requestPath)
-	if !ok || req.Event.ToolName != canary {
+	if !ok || req.Event.ToolName != "Bash" || !bytes.Contains(req.Event.ToolInput, []byte(canary)) {
 		t.Fatalf("typed permission reader = %#v, %v", req, ok)
 	}
 	if err := writeClaudePermFile(filepath.Join(bundle, "perm", "ans", id+".json"), claudePermAnswer{Lease: lease, ID: id, Decision: "allow"}); err != nil {
