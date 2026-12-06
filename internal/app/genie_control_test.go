@@ -7,6 +7,7 @@ import (
 	"os"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/scimux/scimux/internal/sessionlog"
 )
@@ -63,6 +64,57 @@ func TestGenieResetClearsOnlyWhenNoTurnRuns(t *testing.T) {
 	}
 	if rec := routeRequest(h, http.MethodPost, "/api/genies/ada/ask", `{"text":"fresh"}`, true); rec.Code/100 != 2 {
 		t.Fatalf("ask after reset = %d %s, want accepted", rec.Code, rec.Body)
+	}
+}
+
+type delayedSettlementGenieProc struct {
+	*genieCountingProc
+	settled chan struct{}
+}
+
+func (p *delayedSettlementGenieProc) Interrupt(nodeID string) error {
+	p.setLive("active")
+	go func() {
+		time.Sleep(120 * time.Millisecond) // synthetic provider ACK precedes turn/completed
+		p.setLive("quiet")
+		close(p.settled)
+	}()
+	return nil
+}
+
+func (p *delayedSettlementGenieProc) Clear(nodeID string) error {
+	if p.Live(nodeID) == "active" {
+		return errStubStale
+	}
+	return p.genieCountingProc.Clear(nodeID)
+}
+
+func TestGenieStopWaitsForTurnSettlementBeforeReset(t *testing.T) {
+	a := newTestApp(t, &fakeTmux{})
+	base := &genieCountingProc{stubProc: &stubProc{}}
+	base.stubProc.conflictErrors = []error{errStubStale}
+	proc := &delayedSettlementGenieProc{genieCountingProc: base, settled: make(chan struct{})}
+	a.testProc = proc
+	h := newTestHandler(t, a)
+	if _, err := a.createGenie(genieInput{Name: "Ada", Harness: "codex"}); err != nil {
+		t.Fatal(err)
+	}
+	if rec := routeRequest(h, http.MethodPost, "/api/genies/ada/ask", `{"text":"synthetic pending turn"}`, true); rec.Code/100 != 2 {
+		t.Fatalf("ask = %d %s", rec.Code, rec.Body)
+	}
+	if rec := routeRequest(h, http.MethodPost, "/api/genies/ada/stop", "", true); rec.Code/100 != 2 {
+		t.Fatalf("stop = %d %s", rec.Code, rec.Body)
+	}
+	if rec := routeRequest(h, http.MethodPost, "/api/genies/ada/reset", "", true); rec.Code/100 != 2 {
+		t.Fatalf("reset after interrupt acknowledgement = %d %s, want stop to wait for turn settlement", rec.Code, rec.Body)
+	}
+	select {
+	case <-proc.settled:
+	default:
+		t.Fatal("stop returned before the synthetic turn settled")
+	}
+	if clears, _ := proc.actions(); clears != 1 {
+		t.Fatalf("clear calls = %d, want one after settlement", clears)
 	}
 }
 
