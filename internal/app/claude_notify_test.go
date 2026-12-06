@@ -5,6 +5,7 @@ import (
 	cryptorand "crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -17,6 +18,15 @@ type failingClaudeRandom struct{}
 
 func (failingClaudeRandom) Read([]byte) (int, error) {
 	return 0, errors.New("synthetic random source failure")
+}
+
+type fixedClaudeRandom struct{}
+
+func (fixedClaudeRandom) Read(p []byte) (int, error) {
+	for i := range p {
+		p[i] = 0x42
+	}
+	return len(p), nil
 }
 
 func TestRunClaudeNotifyHookWritesPermissionPrompt(t *testing.T) {
@@ -103,6 +113,62 @@ func TestPublishClaudeElicitationRejectsNonceGenerationFailure(t *testing.T) {
 	if files := readClaudeElicitationFiles(bundle, time.Now()); len(files) != 0 {
 		t.Fatalf("failed nonce generation published records: %+v", files)
 	}
+}
+
+func TestPublishPrivateClaudeElicitationFailsClosedOnRelayAndEnvelopeErrors(t *testing.T) {
+	newBundle := func(t *testing.T) string {
+		t.Helper()
+		bundle := elicitationHookBundle(t)
+		exec, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := json.Marshal(claudeHookCapabilities{Exec: exec})
+		if err := os.WriteFile(filepath.Join(bundle, "capabilities.json"), raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(bundle, "private-history"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		claudeHookPayloadRAMs.Delete(bundle)
+		claudeHookPayloadRAMFor(bundle, true)
+		t.Cleanup(func() { claudeHookPayloadRAMs.Delete(bundle) })
+		return bundle
+	}
+	t.Run("relay capacity", func(t *testing.T) {
+		bundle := newBundle(t)
+		ram := claudeHookPayloadRAMFor(bundle, false)
+		ram.mu.Lock()
+		ram.values = make(map[string][]byte, claudeHookPayloadMaxItems)
+		for i := 0; i < claudeHookPayloadMaxItems; i++ {
+			ram.values[claudeHookPayloadKey("notification", fmt.Sprintf("fill-%d", i))] = []byte(`{}`)
+		}
+		ram.bytes = 0
+		ram.mu.Unlock()
+		if err := publishClaudeElicitation(bundle, claudeElicitationEvent{SessionID: hookSIDOwn, Server: "synthetic", Message: "synthetic private message", Mode: "form"}); err == nil {
+			t.Fatal("private elicitation succeeded after its worker memory capacity was reached")
+		}
+		if files := readClaudeElicitationFiles(bundle, time.Now()); len(files) != 0 {
+			t.Fatalf("failed private relay created disk fallback: %+v", files)
+		}
+	})
+	t.Run("envelope collision", func(t *testing.T) {
+		bundle := newBundle(t)
+		active := filepath.Join(bundle, "elicitation", "active")
+		id := strings.Repeat("42", 16)
+		if err := os.WriteFile(filepath.Join(active, id+".json.tmp"), []byte("owned temp"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		previous := cryptorand.Reader
+		cryptorand.Reader = fixedClaudeRandom{}
+		t.Cleanup(func() { cryptorand.Reader = previous })
+		if err := publishClaudeElicitation(bundle, claudeElicitationEvent{SessionID: hookSIDOwn, Server: "synthetic", Message: "synthetic private message", Mode: "form"}); err == nil {
+			t.Fatal("private elicitation overwrote an owned temporary envelope")
+		}
+		if _, err := os.Stat(filepath.Join(active, id+".json")); !os.IsNotExist(err) {
+			t.Fatalf("envelope collision published a final file: %v", err)
+		}
+	})
 }
 
 func TestClaudeContentFreeEnvelopeWriterRejectsCollisionsAndRenameFailures(t *testing.T) {
