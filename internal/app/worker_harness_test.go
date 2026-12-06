@@ -276,6 +276,19 @@ func TestOneSessionHarnessPrivateHistoryStaysInWorkerMemory(t *testing.T) {
 	}
 }
 
+func TestOneSessionOmittedRetryKeepsPrivatePolicyAndBuffer(t *testing.T) {
+	p := &privateMemoryProc{contractProc: &contractProc{}}
+	h := newOneSessionHarness("node", p)
+	private := false
+	request := sessionworker.LaunchRequest{NodeID: "node", Agent: "opencode", Dir: "/synthetic", SaveHistory: &private}
+	if _, err := h.Launch(context.Background(), request); err != nil { t.Fatal(err) }
+	if err := h.AppendSessionEvent(context.Background(), sessionlog.Event{T: "assistant", Text: "synthetic private retry canary"}); err != nil { t.Fatal(err) }
+	request.SaveHistory = nil // an older reconnecting caller omits the immutable field
+	if _, err := h.Launch(context.Background(), request); err != nil { t.Fatal(err) }
+	if h.memoryLog == nil || p.memory != h.memoryLog { t.Fatal("omitted retry dropped the selected worker memory owner") }
+	if _, _, _, err := h.ReadPrivateEvents(context.Background(), 0, 1); err != nil { t.Fatalf("private memory after retry: %v", err) }
+}
+
 func TestOneSessionHarnessRefusesPrivateHistoryWithoutMemoryManager(t *testing.T) {
 	h := newOneSessionHarness("node", &contractProc{})
 	if _, _, _, err := h.ReadPrivateEvents(context.Background(), 0, 1); err == nil {
@@ -297,6 +310,7 @@ func TestOneSessionPrivatePermissionEvidenceStaysInWorker(t *testing.T) {
 	if err != nil { t.Fatal(err) }
 	if prepared.Token != "allow-once" { t.Fatalf("prepared control token = %q", prepared.Token) }
 	if prepared.Evidence != "" { t.Fatalf("private permission evidence escaped worker: %q", prepared.Evidence) }
+	if h.privateEvidence == "" { t.Fatal("worker did not retain the permission evidence in RAM") }
 }
 
 type privateMemoryProc struct {
