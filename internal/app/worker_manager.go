@@ -17,6 +17,8 @@ import (
 
 var errNoSessionWorker = errors.New("no live session worker for node")
 
+var startSessionWorkerForManager = startSessionWorker
+
 type workerEntry struct {
 	client       *sessionworker.Client
 	process      *sessionWorkerProcess
@@ -140,16 +142,16 @@ func (m *workerManager) launch(request sessionworker.LaunchRequest) (string, err
 	config := sessionWorkerConfig{DataDir: m.dataDir, Home: m.home, Socket: m.socket, NodeID: nodeID, Identity: identity}
 	ctx, cancel := context.WithTimeout(context.Background(), workerReadinessTimeout)
 	defer cancel()
-	process, err := startSessionWorker(ctx, m.executable, config, m.startOptions)
+	process, err := startSessionWorkerForManager(ctx, m.executable, config, m.startOptions)
 	if err != nil {
 		return "", err
 	}
-	if request.SaveHistory != nil && !*request.SaveHistory && !process.capabilities[sessionworker.CapabilityPrivateHistoryV1] {
-		_ = process.client.Close()
-		if p, findErr := os.FindProcess(process.pid); findErr == nil {
-			_ = p.Kill()
-		}
+	if requiresPrivateHistory(request.SaveHistory) && !process.capabilities[sessionworker.CapabilityPrivateHistoryV1] {
+		// Stop is part of every compatible worker's required protocol and
+		// closes an unsupported worker without relying on process lookup.
+		_ = process.client.Stop(context.Background(), false)
 		_ = process.waitForExit(5 * time.Second)
+		_ = process.client.Close()
 		return "", errors.New("private history unsupported by session worker; refusing disk logging")
 	}
 	sid, err := process.client.Launch(ctx, request)
@@ -175,6 +177,8 @@ func (m *workerManager) launch(request sessionworker.LaunchRequest) (string, err
 	m.mu.Unlock()
 	return sid, nil
 }
+
+func requiresPrivateHistory(choice *bool) bool { return choice != nil && !*choice }
 
 // resolveLaunchModel rewrites a cursor launch into the one field cursor reads.
 // Cursor has no effort flag: the level is part of the model id, so the pair the

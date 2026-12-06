@@ -16,9 +16,14 @@ type privateHistoryHarness struct {
 	sessionworker.Harness
 	events []sessionlog.Event
 	mode   string
+	reads  int
 }
 
 func (h *privateHistoryHarness) ReadPrivateEvents(_ context.Context, after, limit int) ([]sessionlog.Event, int, bool, error) {
+	h.reads++
+	if h.mode == "error-second" && h.reads > 1 {
+		return nil, after, false, errors.New("synthetic late private owner failure")
+	}
 	switch h.mode {
 	case "error":
 		return nil, after, false, errors.New("synthetic private owner failure")

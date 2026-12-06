@@ -1452,3 +1452,47 @@ func TestStaleWorkerLockGraceStaysWithinItsBudget(t *testing.T) {
 		t.Fatalf("grace %s would stall every path that reaps an unreachable worker", staleWorkerLockGrace)
 	}
 }
+
+func TestRequiresPrivateHistoryChoice(t *testing.T) {
+	if requiresPrivateHistory(nil) {
+		t.Fatal("legacy omission opted out")
+	}
+	saved := true
+	if requiresPrivateHistory(&saved) {
+		t.Fatal("saved history choice opted out")
+	}
+	private := false
+	if !requiresPrivateHistory(&private) {
+		t.Fatal("private choice did not require a capable worker")
+	}
+}
+
+func TestWorkerManagerStopsUnsupportedPrivateHistoryWorker(t *testing.T) {
+	old := startSessionWorkerForManager
+	t.Cleanup(func() { startSessionWorkerForManager = old })
+	startSessionWorkerForManager = func(_ context.Context, _ string, config sessionWorkerConfig, _ sessionWorkerStartOptions) (*sessionWorkerProcess, error) {
+		h := &syntheticSessionHarness{}
+		server, err := sessionworker.Listen("/tmp", config.Identity, h)
+		if err != nil {
+			return nil, err
+		}
+		client, err := sessionworker.NewClient(server.Link())
+		if err != nil {
+			_ = server.Close()
+			return nil, err
+		}
+		wait := make(chan struct{})
+		go func() { <-server.Stopped(); _ = server.Close(); close(wait) }()
+		return &sessionWorkerProcess{pid: 123, client: client, wait: wait, capabilities: map[string]bool{}}, nil
+	}
+	m := newWorkerManager("synthetic", t.TempDir(), "test")
+	m.catalog = func() map[string]agentInfo { return map[string]agentInfo{"codex": {Models: []string{"cheap"}}} }
+	private := false
+	n := &Node{ID: "unsupported-private", Agent: "codex", Title: "synthetic", Prompt: "synthetic", Dir: t.TempDir(), Model: "cheap", Effort: "low"}
+	if _, err := m.launchNodeRequest(n, "cheap", false, &private); err == nil || !strings.Contains(err.Error(), "refusing disk logging") {
+		t.Fatalf("private launch error = %v; want fail-closed unsupported result", err)
+	}
+	if m.entry(n.ID) != nil {
+		t.Fatal("unsupported worker was retained")
+	}
+}

@@ -257,17 +257,30 @@ func TestOneSessionHarnessPrivateHistoryStaysInWorkerMemory(t *testing.T) {
 	if err := h.AppendSessionEvent(context.Background(), want); err != nil {
 		t.Fatal(err)
 	}
+	if err := h.AppendSessionEvent(context.Background(), sessionlog.Event{T: "assistant", Text: "second private canary"}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("private event reached durable history: stat err = %v", err)
 	}
 	got, next, done, err := h.ReadPrivateEvents(context.Background(), 0, 1)
-	if err != nil || len(got) != 1 || got[0].Text != want.Text || next != 1 || !done {
+	if err != nil || len(got) != 1 || got[0].Text != want.Text || next != 1 || done {
 		t.Fatalf("private read = %#v next=%d done=%v err=%v", got, next, done, err)
+	}
+	got, next, done, err = h.ReadPrivateEvents(context.Background(), next, 1)
+	if err != nil || len(got) != 1 || got[0].Text != "second private canary" || next != 2 || !done {
+		t.Fatalf("second private read = %#v next=%d done=%v err=%v", got, next, done, err)
+	}
+	if _, _, _, err := h.ReadPrivateEvents(context.Background(), 3, 1); err == nil {
+		t.Fatal("private read accepted an out-of-range cursor")
 	}
 }
 
 func TestOneSessionHarnessRefusesPrivateHistoryWithoutMemoryManager(t *testing.T) {
 	h := newOneSessionHarness("node", &contractProc{})
+	if _, _, _, err := h.ReadPrivateEvents(context.Background(), 0, 1); err == nil {
+		t.Fatal("private read succeeded before private launch")
+	}
 	private := false
 	if _, err := h.Launch(context.Background(), sessionworker.LaunchRequest{NodeID: "node", Agent: "muse", Dir: "/synthetic", SaveHistory: &private}); err == nil || !strings.Contains(err.Error(), "refusing disk logging") {
 		t.Fatalf("unsupported private launch error = %v", err)

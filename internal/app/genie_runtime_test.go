@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -569,5 +570,27 @@ func TestGenieEvictedNodesStayListedUnderTheGenie(t *testing.T) {
 	ids = a.genieNodeIDs()
 	if !ids[first.ID] || !ids[second.ID] {
 		t.Fatalf("after delete Activities hides %v; want both of Ada's nodes still hidden", ids)
+	}
+}
+
+func TestGenieWarmStartRefusesUncapableExistingPrivateWorker(t *testing.T) {
+	a := newTestApp(t, &fakeTmux{})
+	a.testProc = &genieCountingProc{stubProc: &stubProc{live: "quiet", hasSession: true}}
+	private := false
+	g, err := a.createGenie(genieInput{Name: "Private", Harness: "codex", SaveHistory: &private})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := &Node{ID: "existing-private-node", Title: g.Name, Agent: g.Harness, Model: g.Model, Effort: g.Effort, Dir: g.ScratchDir}
+	if err := a.setGenieNodeID(g.ID, n.ID); err != nil {
+		t.Fatal(err)
+	}
+	a.mu.Lock()
+	a.byID[n.ID] = n
+	a.nodes = append(a.nodes, n)
+	a.mu.Unlock()
+	a.workers = &workerManager{entries: map[string]*workerEntry{n.ID: {capabilities: map[string]bool{}}}}
+	if _, err := a.genieWarmStartForTurn(g, false); err == nil || !strings.Contains(err.Error(), "private history unsupported") {
+		t.Fatalf("uncapable existing worker was reused: %v", err)
 	}
 }

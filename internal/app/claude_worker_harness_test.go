@@ -250,6 +250,19 @@ func TestClaudeSessionHarnessActionsFailClosed(t *testing.T) {
 	if state := unpolled.State(context.Background()); state.Live != "exited" {
 		t.Fatalf("unpolled state = %#v", state)
 	}
+	if _, _, _, err := unpolled.ReadPrivateEvents(context.Background(), 0, 1); err == nil {
+		t.Fatal("unpolled private history was available")
+	}
+	private := &claudeSessionHarness{app: &app{byID: map[string]*Node{}}, nodeID: "missing", memoryLog: sessionlog.NewMemory()}
+	if err := private.memoryLog.Append(sessionlog.Event{T: "assistant", Text: "synthetic prior page"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := private.Clear(context.Background()); !errors.Is(err, errClaudeWorkerConflict) {
+		t.Fatalf("clear without node = %v", err)
+	}
+	if len(private.memoryLog.Events()) != 0 {
+		t.Fatal("private Clear did not drop its current page")
+	}
 	empty := testClaudeSessionHarness(newTestApp(t, &fakeTmux{}), "missing")
 	if _, err := empty.Send(context.Background(), "x"); err == nil {
 		t.Fatal("Send accepted a missing chat")
@@ -367,11 +380,18 @@ func TestClaudeSessionHarnessRejectsIncompleteConstructionAndLaunch(t *testing.T
 		return "", errors.New("tmux unavailable")
 	})
 	failedLaunch := testClaudeSessionHarness(failing, "launch-failure")
+	private := false
 	if _, err := failedLaunch.Launch(context.Background(), sessionworker.LaunchRequest{
 		NodeID: "launch-failure", Agent: "claude", Title: "Failure", Prompt: "hello", Dir: failing.home,
+		SaveHistory: &private,
 	}); err == nil {
 		t.Fatal("launch hid tmux failure")
 	}
+	unbind, err := sessionlog.BindMemoryWriter(failing.sessionLogPath("launch-failure"), sessionlog.NewMemory())
+	if err != nil {
+		t.Fatalf("failed launch kept its private writer binding: %v", err)
+	}
+	unbind()
 }
 
 func TestClaudeSessionHarnessLaunchesNewPaneWithRecoverableMetadata(t *testing.T) {
@@ -409,10 +429,11 @@ func TestClaudeSessionHarnessPrivateHistoryKeepsWriterEventsInWorkerMemory(t *te
 	a := newTestApp(t, f)
 	a.claudeReadyTimeout = 0
 	h := testClaudeSessionHarness(a, "private-worker")
+	a.mirrors = nil
 	private := false
 	request := sessionworker.LaunchRequest{
 		NodeID: "private-worker", Agent: "claude", Title: "Private", Prompt: "synthetic prompt",
-		Dir: a.home, SaveHistory: &private,
+		Dir: a.home, SaveHistory: &private, Warm: true,
 	}
 	sid, err := h.Launch(context.Background(), request)
 	if err != nil || sid == "" {
@@ -423,6 +444,9 @@ func TestClaudeSessionHarnessPrivateHistoryKeepsWriterEventsInWorkerMemory(t *te
 	}
 	canary := sessionlog.Event{T: "assistant", Text: "synthetic private canary"}
 	if err := (&sessionlog.Writer{Path: a.sessionLogPath(h.nodeID)}).Append(canary); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.AppendSessionEvent(context.Background(), sessionlog.Event{T: "assistant", Text: "synthetic private second canary"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(a.sessionLogPath(h.nodeID)); !os.IsNotExist(err) {
@@ -447,6 +471,13 @@ func TestClaudeSessionHarnessPrivateHistoryKeepsWriterEventsInWorkerMemory(t *te
 	if !found {
 		t.Fatal("worker memory omitted the private Claude event")
 	}
+	all, next, done, err := h.ReadPrivateEvents(context.Background(), 0, 0)
+	if err != nil || len(all) != next || !done {
+		t.Fatalf("unbounded private read = %d events next=%d done=%v err=%v", len(all), next, done, err)
+	}
+	if _, _, _, err := h.ReadPrivateEvents(context.Background(), next+1, 0); err == nil {
+		t.Fatal("private Claude reader accepted an invalid cursor")
+	}
 	if again, err := h.Launch(context.Background(), request); err != nil || again != sid {
 		t.Fatalf("idempotent private launch = %q, %v", again, err)
 	}
@@ -461,6 +492,24 @@ func TestClaudeSessionHarnessPrivateHistoryKeepsWriterEventsInWorkerMemory(t *te
 	}
 	if len(sessionlog.ReadEvents(a.sessionLogPath(h.nodeID))) != 1 {
 		t.Fatal("stopped worker retained the private path binding")
+	}
+}
+
+func TestClaudeSessionHarnessPrivateLaunchRejectsConflictingMemoryOwner(t *testing.T) {
+	a := newTestApp(t, &fakeTmux{})
+	h := testClaudeSessionHarness(a, "bound-private")
+	path := a.sessionLogPath(h.nodeID)
+	release, err := sessionlog.BindMemoryWriter(path, sessionlog.NewMemory())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	private := false
+	_, err = h.Launch(context.Background(), sessionworker.LaunchRequest{
+		NodeID: h.nodeID, Agent: "claude", Title: "Private", Prompt: "synthetic", Dir: a.home, SaveHistory: &private,
+	})
+	if err == nil || !strings.Contains(err.Error(), "memory writer path already bound") {
+		t.Fatalf("conflicting private launch = %v", err)
 	}
 }
 
