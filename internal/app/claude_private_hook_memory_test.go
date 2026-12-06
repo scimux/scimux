@@ -159,6 +159,34 @@ func TestPrivateClaudePermissionWriteFailsClosedWhenWorkerPayloadCapacityIsFull(
 	}
 }
 
+func TestPrivateClaudeVisibleAndStandingPayloadWritesFailClosedAtCapacity(t *testing.T) {
+	bundle := interactionBundle(t)
+	enablePrivateHookMemoryFixture(t, bundle)
+	ram := claudeHookPayloadRAMFor(bundle, false)
+	ram.mu.Lock()
+	ram.values = make(map[string][]byte, claudeHookPayloadMaxItems)
+	for i := 0; i < claudeHookPayloadMaxItems; i++ {
+		ram.values[claudeHookPayloadKey("notification", fmt.Sprintf("fill-visible-%d", i))] = []byte(`{}`)
+	}
+	ram.bytes = 0
+	ram.mu.Unlock()
+	cases := []struct {
+		path  string
+		value any
+	}{
+		{filepath.Join(bundle, "perm", "visible.json"), claudeVisibleEpoch{Epoch: "visible-1", Session: hookSIDOwn, Title: "synthetic private title"}},
+		{filepath.Join(bundle, "perm", "interact", "standing", "standing-1.json"), claudeStandingQuestion{ID: "standing-1", SessionID: hookSIDOwn, Status: standingOutstanding, Questions: []claudeStandingQuestionItem{{Text: "synthetic private question"}}}},
+	}
+	for _, tc := range cases {
+		if err := writeClaudePermFile(tc.path, tc.value); err == nil {
+			t.Fatalf("private payload at %s was accepted beyond worker capacity", tc.path)
+		}
+		if _, err := os.Stat(tc.path); !os.IsNotExist(err) {
+			t.Fatalf("failed private payload at %s fell back to disk: %v", tc.path, err)
+		}
+	}
+}
+
 func TestPrivateClaudeNotificationAndElicitationPayloadsUseWorkerRAM(t *testing.T) {
 	notify := t.TempDir()
 	if err := os.Mkdir(filepath.Join(notify, "notify"), 0o700); err != nil {
