@@ -120,6 +120,10 @@ function makeSettingsHarness(api){
       if (id === "#genie_sheet"){
         delete roots.save.dataset.sheetDisabledByClose;
         roots.save.disabled = false;
+        if (roots.save_history.dataset?.sheetDisabledByClose === "1") {
+          delete roots.save_history.dataset.sheetDisabledByClose;
+          roots.save_history.disabled = false;
+        }
       }
     },
     closeSheets: owner => {
@@ -175,6 +179,7 @@ test("Genie settings create and edit persist server records, warm without asking
   assert.equal(h.opened.at(-1), "#menu");
   assert.match(h.roots.list.innerHTML, /Default for ask:/);
 
+  h.roots.save_history.dataset.sheetDisabledByClose = "1";
   h.feature.openEdit("genie-1");
   assert.equal(h.roots.name.value, "Ada");
   assert.equal(h.roots.save_history.checked, true);
