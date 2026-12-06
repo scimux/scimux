@@ -2,6 +2,7 @@ package sessionlog
 
 import (
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -56,6 +57,27 @@ func TestMemoryWriterKeepsEventsOnlyInRAMAndClearDropsPriorPage(t *testing.T) {
 	}
 	if _, _, _, _, _, err := memory.EventsPage(-1, 1, epoch, end); err == nil {
 		t.Fatal("negative cursor accepted")
+	}
+}
+
+func TestMemoryHandlesZeroAndWrappedEpochsAndNilCleanupHook(t *testing.T) {
+	var nilMemory *Memory
+	nilMemory.SetClearHook(func() { t.Fatal("nil memory invoked cleanup") })
+	nilMemory.Reset()
+	if err := nilMemory.Append(Event{T: "user"}); err == nil {
+		t.Fatal("nil memory accepted an event")
+	}
+	m := &Memory{}
+	if err := m.Append(Event{T: "assistant", Text: "synthetic zero-epoch recovery"}); err != nil {
+		t.Fatal(err)
+	}
+	if m.epoch != 1 {
+		t.Fatalf("append recovered epoch to %d, want 1", m.epoch)
+	}
+	m.epoch = math.MaxUint64
+	m.Reset()
+	if m.epoch != 1 || len(m.events) != 0 {
+		t.Fatalf("reset wrapped epoch to %d with %d events, want clean epoch 1", m.epoch, len(m.events))
 	}
 }
 

@@ -21,20 +21,22 @@ import (
 // least one current scimux harness. This round trip is deliberately exhaustive:
 // a new wire action has to be added here and justified by a production caller.
 type protocolHarness struct {
-	launch     LaunchRequest
-	sent       string
-	decision   PermissionDecision
-	delivered  string
-	recorded   string
-	appended   sessionlog.Event
-	peekMode   string
-	auto       bool
-	terminate  bool
-	calls      []string
-	state      State
-	fail       map[string]error
-	private    []sessionlog.Event
-	privateErr error
+	launch       LaunchRequest
+	sent         string
+	decision     PermissionDecision
+	delivered    string
+	recorded     string
+	appended     sessionlog.Event
+	peekMode     string
+	auto         bool
+	terminate    bool
+	calls        []string
+	state        State
+	fail         map[string]error
+	private      []sessionlog.Event
+	privateErr   error
+	hookPayloads map[string]json.RawMessage
+	hookErr      error
 }
 
 func (h *protocolHarness) ReadPrivateEvents(_ context.Context, after, limit int, epoch uint64, end int) ([]sessionlog.Event, int, uint64, int, bool, error) {
@@ -52,6 +54,33 @@ func (h *protocolHarness) ReadPrivateEvents(_ context.Context, after, limit int,
 		next = end
 	}
 	return append([]sessionlog.Event(nil), h.private[after:next]...), next, epoch, end, next == end, nil
+}
+
+func (h *protocolHarness) PutClaudeHookPayload(_ context.Context, kind, id string, payload json.RawMessage) error {
+	if h.hookErr != nil {
+		return h.hookErr
+	}
+	if h.hookPayloads == nil {
+		h.hookPayloads = map[string]json.RawMessage{}
+	}
+	h.hookPayloads[kind+"/"+id] = append(json.RawMessage(nil), payload...)
+	return nil
+}
+
+func (h *protocolHarness) ReadClaudeHookPayload(_ context.Context, kind, id string) (json.RawMessage, bool, error) {
+	if h.hookErr != nil {
+		return nil, false, h.hookErr
+	}
+	payload, ok := h.hookPayloads[kind+"/"+id]
+	return append(json.RawMessage(nil), payload...), ok, nil
+}
+
+func (h *protocolHarness) DeleteClaudeHookPayload(_ context.Context, kind, id string) error {
+	if h.hookErr != nil {
+		return h.hookErr
+	}
+	delete(h.hookPayloads, kind+"/"+id)
+	return nil
 }
 
 func (h *protocolHarness) call(name string) error {
@@ -243,6 +272,12 @@ func TestProtocolRoundTripCoversCurrentHarnessContract(t *testing.T) {
 	if err != nil || len(htmlPage.Events) != 1 || htmlPage.Events[0].Text != h.private[0].Text || !htmlPage.Done {
 		t.Fatalf("HTML-heavy event was not returned whole within the frame: page events=%d err=%v", len(htmlPage.Events), err)
 	}
+	h.private = []sessionlog.Event{{T: "assistant", Text: strings.Repeat("x", maxBody)}}
+	overflow := authenticatedRequest(t, client, http.MethodGet, "/v1/private-events?after=0&epoch=0&end=0", "")
+	_ = overflow.Body.Close()
+	if overflow.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("single event larger than the existing frame status = %d, want 413", overflow.StatusCode)
+	}
 	if err := client.Stop(ctx, true); err != nil {
 		t.Fatal(err)
 	}
@@ -305,6 +340,13 @@ func TestProtocolPrivateEventsRejectsUnsupportedInvalidAndUnavailableReads(t *te
 	if _, err := client.PrivateEvents(context.Background(), 0, 0, 0); err == nil || !strings.Contains(err.Error(), "private history is unsupported") {
 		t.Fatalf("unsupported read = %v", err)
 	}
+	for _, method := range []string{http.MethodPost, http.MethodGet, http.MethodDelete} {
+		resp := authenticatedRequest(t, client, method, "/v1/claude-hook-payload?kind=interaction-request&id=request-1", `{"kind":"interaction-request","id":"request-1","payload":{"x":1}}`)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusNotFound {
+			t.Fatalf("unsupported hook relay %s status = %d", method, resp.StatusCode)
+		}
+	}
 	_ = client.Close()
 	_ = server.Close()
 
@@ -324,10 +366,103 @@ func TestProtocolPrivateEventsRejectsUnsupportedInvalidAndUnavailableReads(t *te
 			t.Fatalf("cursor %q status = %d", cursor, resp.StatusCode)
 		}
 	}
+	for _, snapshot := range []string{"?after=0&epoch=bad&end=0", "?after=0&epoch=0&end=bad", "?after=0&epoch=0&end=-1"} {
+		resp := authenticatedRequest(t, client, http.MethodGet, "/v1/private-events"+snapshot, "")
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("snapshot %q status = %d", snapshot, resp.StatusCode)
+		}
+	}
 	defer client.Close()
 	defer server.Close()
 	if _, err := client.PrivateEvents(context.Background(), 0, 0, 0); err == nil || !strings.Contains(err.Error(), "private history unavailable") {
 		t.Fatalf("owner failure read = %v", err)
+	}
+}
+
+func TestProtocolClaudeHookPayloadRelayIsAuthenticatedBoundedAndFailClosed(t *testing.T) {
+	h := &protocolHarness{}
+	parent, err := os.MkdirTemp("/tmp", "sw-relay-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(parent) })
+	server, err := Listen(parent, Identity{WorkerID: "worker-private", Agent: "claude"}, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = server.Close() })
+	client, err := NewClient(server.Link())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	ctx := context.Background()
+	payload := json.RawMessage(`{"question":"synthetic relay canary"}`)
+	if err := client.PutClaudeHookPayload(ctx, "interaction-request", "request-1", payload); err != nil {
+		t.Fatal(err)
+	}
+	got, found, err := client.ClaudeHookPayload(ctx, "interaction-request", "request-1")
+	if err != nil || !found || !bytes.Equal(got, payload) {
+		t.Fatalf("relay read = %s found=%v err=%v", got, found, err)
+	}
+	if _, found, err = client.ClaudeHookPayload(ctx, "interaction-request", "missing"); err != nil || found {
+		t.Fatalf("missing relay read found=%v err=%v", found, err)
+	}
+	if err := client.DeleteClaudeHookPayload(ctx, "interaction-request", "request-1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, found, err = client.ClaudeHookPayload(ctx, "interaction-request", "request-1"); err != nil || found {
+		t.Fatalf("deleted relay read found=%v err=%v", found, err)
+	}
+	for _, tc := range []struct {
+		kind, id string
+		payload  json.RawMessage
+	}{
+		{"unknown", "request-1", payload}, {"interaction-request", "bad/id", payload}, {"interaction-request", "request-1", nil}, {"interaction-request", "request-1", json.RawMessage(`not-json`)},
+	} {
+		if err := client.PutClaudeHookPayload(ctx, tc.kind, tc.id, tc.payload); err == nil {
+			t.Fatalf("invalid client payload accepted: %#v", tc)
+		}
+	}
+	if _, _, err := client.ClaudeHookPayload(ctx, "unknown", "request-1"); err == nil {
+		t.Fatal("invalid read kind accepted")
+	}
+	if err := client.DeleteClaudeHookPayload(ctx, "interaction-request", "bad/id"); err == nil {
+		t.Fatal("invalid delete identity accepted")
+	}
+	for _, raw := range []string{
+		`{"kind":"unknown","id":"request-1","payload":{"x":1}}`,
+		`{"kind":"interaction-request","id":"bad/id","payload":{"x":1}}`,
+		`{"kind":"interaction-request","id":"request-1","payload":not-json}`,
+	} {
+		resp := authenticatedRequest(t, client, http.MethodPost, "/v1/claude-hook-payload", raw)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("invalid hook payload status=%d body=%s", resp.StatusCode, raw)
+		}
+	}
+	for _, path := range []string{"/v1/claude-hook-payload?kind=unknown&id=request-1", "/v1/claude-hook-payload?kind=interaction-request&id=bad%2Fid"} {
+		resp := authenticatedRequest(t, client, http.MethodGet, path, "")
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("invalid hook read identity status=%d", resp.StatusCode)
+		}
+	}
+	resp := authenticatedRequest(t, client, http.MethodDelete, "/v1/claude-hook-payload?kind=interaction-request&id=bad%2Fid", "")
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("invalid hook delete identity status=%d", resp.StatusCode)
+	}
+	h.hookErr = errors.New("synthetic relay owner unavailable")
+	if err := client.PutClaudeHookPayload(ctx, "interaction-request", "request-2", payload); err == nil {
+		t.Fatal("owner put error was hidden")
+	}
+	if _, _, err := client.ClaudeHookPayload(ctx, "interaction-request", "request-2"); err == nil {
+		t.Fatal("owner read error was hidden")
+	}
+	if err := client.DeleteClaudeHookPayload(ctx, "interaction-request", "request-2"); err == nil {
+		t.Fatal("owner delete error was hidden")
 	}
 }
 
