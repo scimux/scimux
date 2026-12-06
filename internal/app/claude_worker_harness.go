@@ -73,7 +73,6 @@ func newClaudeSessionHarness(config sessionWorkerConfig) (*claudeSessionHarness,
 		nodeID: config.NodeID, app: controller, stateDir: stateDir,
 		answers: map[string]preparedClaudeAnswer{}, stopCh: make(chan struct{}), done: make(chan struct{}),
 	}
-	h.startLanes()
 	return h, nil
 }
 
@@ -142,10 +141,29 @@ func (h *claudeSessionHarness) Launch(_ context.Context, req sessionworker.Launc
 		return "", errors.New("claude session worker: invalid launch request")
 	}
 	defer h.refreshState()
+	if req.SaveHistory == nil && h.app.privateHistoryNode(h.nodeID) {
+		private := false
+		req.SaveHistory = &private
+	}
 	h.app.mu.Lock()
 	if existing := h.app.byID[h.nodeID]; existing != nil {
 		sid := existing.SessionID
 		h.app.mu.Unlock()
+		if req.SaveHistory != nil && !*req.SaveHistory && h.memoryLog == nil {
+			h.memoryLog = sessionlog.NewMemory()
+			unbind, err := sessionlog.BindMemoryWriter(filepath.Join(h.app.sessionsDir, h.nodeID+".jsonl"), h.memoryLog)
+			if err != nil {
+				return "", err
+			}
+			h.memoryUnbind = unbind
+			h.app.assetHook = nil
+			h.app.mu.Lock()
+			if h.app.mirrors == nil {
+				h.app.mirrors = map[string]*mirror{}
+			}
+			h.app.mirrors[h.nodeID] = &mirror{private: true, logw: &sessionlog.Writer{Memory: h.memoryLog}}
+			h.app.mu.Unlock()
+		}
 		h.startLanes()
 		return sid, nil
 	}

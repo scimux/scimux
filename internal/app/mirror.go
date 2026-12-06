@@ -75,6 +75,13 @@ func (a *app) syncMirror(n *Node) {
 		m = &mirror{}
 		a.mirrors[n.ID] = m
 	}
+	ownedPrivate := m.private && m.logw != nil && m.logw.Memory != nil
+	if !ownedPrivate && a.privateHistoryNode(n.ID) {
+		m.private = true
+		m.logw = nil
+		a.mu.Unlock()
+		return
+	}
 	logPath := a.sessionLogPath(n.ID)
 	tpath := n.Transcript
 	a.mu.Unlock()

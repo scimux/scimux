@@ -21,6 +21,9 @@ type genieFile struct {
 	// Retired lists the warm node ids of deleted Genies. Their logs stay
 	// searchable, but Activities keeps them hidden (GN-3, GN-15).
 	Retired []string `json:"retired_nodes,omitempty"`
+	// PrivateNodes retains the creation-time no-history ownership policy after
+	// a Genie is evicted or deleted, so transcript recovery cannot replay it.
+	PrivateNodes []string `json:"private_history_nodes,omitempty"`
 }
 
 // listGenies returns every saved Genie. A missing file is an empty list and is
@@ -121,20 +124,34 @@ func (a *app) genieNodeIDs() map[string]bool {
 func (a *app) setGenieNodeID(id, nodeID string) error {
 	a.genieMu.Lock()
 	defer a.genieMu.Unlock()
-	list, err := a.readGenies()
+	f, err := a.readGenieFile()
 	if err != nil {
 		return err
 	}
-	at := indexGenie(list, id)
+	at := indexGenie(f.Genies, id)
 	if at < 0 {
 		return errGenieNotFound
 	}
-	next := append([]genie(nil), list...)
+	next := append([]genie(nil), f.Genies...)
 	next[at].NodeID = nodeID
 	if nodeID != "" && !containsString(next[at].Nodes, nodeID) {
 		next[at].Nodes = append(next[at].Nodes, nodeID)
 	}
-	return a.writeGenies(next)
+	if nodeID != "" && !next[at].savesHistory() && !containsString(f.PrivateNodes, nodeID) {
+		f.PrivateNodes = append(f.PrivateNodes, nodeID)
+	}
+	f.Genies = next
+	return a.writeGenieFile(f)
+}
+
+func (a *app) privateHistoryNode(nodeID string) bool {
+	if nodeID == "" {
+		return false
+	}
+	a.genieMu.Lock()
+	f, err := a.readGenieFile()
+	a.genieMu.Unlock()
+	return err == nil && containsString(f.PrivateNodes, nodeID)
 }
 
 // deleteGenie removes the record and the Genie's scratch folder, which scimux
