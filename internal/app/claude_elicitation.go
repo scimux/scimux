@@ -355,7 +355,7 @@ func publishClaudeElicitation(bundle string, ev claudeElicitationEvent) error {
 		}
 		if private {
 			envelope, _ := json.Marshal(claudeElicitationEnvelope{Nonce: nonce, SessionID: rec.SessionID, Turn: rec.Turn, TurnGen: rec.TurnGen, At: rec.At, PayloadID: nonce})
-			if err := writeClaudeElicitationEnvelope(path, envelope); err != nil {
+			if err := writeClaudePermFileBytes(path, envelope); err != nil {
 				return errClaudeHookRejected
 			}
 			return nil
@@ -366,30 +366,6 @@ func publishClaudeElicitation(bundle string, ev claudeElicitationEvent) error {
 		return nil
 	}
 	return errClaudeHookRejected
-}
-
-func writeClaudeElicitationEnvelope(path string, payload []byte) error {
-	tmp := path + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return err
-	}
-	_, writeErr := f.Write(payload)
-	if writeErr == nil {
-		writeErr = f.Sync()
-	}
-	if closeErr := f.Close(); writeErr == nil {
-		writeErr = closeErr
-	}
-	if writeErr != nil {
-		_ = os.Remove(tmp)
-		return writeErr
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return nil
 }
 
 func resolveClaudeElicitation(bundle string, ev claudeElicitationEvent) error {

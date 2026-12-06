@@ -496,41 +496,31 @@ func TestPrivateClaudeTypedReadersFailClosedWithoutLiveOwner(t *testing.T) {
 }
 
 func TestClaudeEnvelopeWritersHandleExistingTempAndRenameTargets(t *testing.T) {
-	for name, write := range map[string]func(string, []byte) error{
-		"notification": writeClaudeNotifyEnvelope,
-		"elicitation":  writeClaudeElicitationEnvelope,
-	} {
-		t.Run(name, func(t *testing.T) {
-			dir := t.TempDir()
-			target := filepath.Join(dir, "record.json")
-			if err := write(target, []byte(`{"ok":true}`)); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(target+".tmp", nil, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			if err := write(target, []byte(`{"second":true}`)); err == nil {
-				t.Fatal("existing temporary file was overwritten")
-			}
-			if err := os.Remove(target + ".tmp"); err != nil {
-				t.Fatal(err)
-			}
-			dest := filepath.Join(dir, "directory")
-			if err := os.Mkdir(dest, 0o700); err != nil {
-				t.Fatal(err)
-			}
-			if err := write(dest, []byte(`{"rename":"fails"}`)); err == nil {
-				t.Fatal("rename over a directory unexpectedly succeeded")
-			}
-			if _, err := os.Stat(dest + ".tmp"); !os.IsNotExist(err) {
-				t.Fatalf("failed rename temp cleanup: %v", err)
-			}
-		})
+	dir := t.TempDir()
+	target := filepath.Join(dir, "record.json")
+	if err := writeClaudePermFileBytes(target, []byte(`{"ok":true}`)); err != nil {
+		t.Fatal(err)
 	}
-	if err := writeClaudeNotifyEnvelope(filepath.Join(t.TempDir(), "missing", "notify.json"), []byte(`{}`)); err == nil {
-		t.Fatal("missing parent accepted")
+	if err := os.WriteFile(target+".tmp", nil, 0o600); err != nil {
+		t.Fatal(err)
 	}
-	if err := writeClaudeElicitationEnvelope(filepath.Join(t.TempDir(), "missing", "elicitation.json"), []byte(`{}`)); err == nil {
+	if err := writeClaudePermFileBytes(target, []byte(`{"second":true}`)); err == nil {
+		t.Fatal("existing temporary file was overwritten")
+	}
+	if err := os.Remove(target + ".tmp"); err != nil {
+		t.Fatal(err)
+	}
+	dest := filepath.Join(dir, "directory")
+	if err := os.Mkdir(dest, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeClaudePermFileBytes(dest, []byte(`{"rename":"fails"}`)); err == nil {
+		t.Fatal("rename over a directory unexpectedly succeeded")
+	}
+	if _, err := os.Stat(dest + ".tmp"); !os.IsNotExist(err) {
+		t.Fatalf("failed rename temp cleanup: %v", err)
+	}
+	if err := writeClaudePermFileBytes(filepath.Join(t.TempDir(), "missing", "envelope.json"), []byte(`{}`)); err == nil {
 		t.Fatal("missing parent accepted")
 	}
 	if err := writeClaudePermFile(filepath.Join(t.TempDir(), "private", "perm", "req", "request-1.json"), make(chan int)); err == nil {

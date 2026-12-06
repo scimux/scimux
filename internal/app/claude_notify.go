@@ -394,33 +394,9 @@ func RunClaudeNotifyHook(dir string, r io.Reader, stdout, stderr io.Writer) erro
 			SessionID: notice.SessionID, Turn: notice.Turn, TurnGen: notice.TurnGen,
 			At: notice.At, PayloadID: id,
 		})
-		return writeClaudeNotifyEnvelope(filepath.Join(notifyDir, id+".json"), envelope)
+		return writeClaudePermFileBytes(filepath.Join(notifyDir, id+".json"), envelope)
 	}
 	return writeClaudeHookInboxFile(notifyDir, raw)
-}
-
-func writeClaudeNotifyEnvelope(path string, payload []byte) error {
-	tmp := path + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return err
-	}
-	_, writeErr := f.Write(payload)
-	if writeErr == nil {
-		writeErr = f.Sync()
-	}
-	if closeErr := f.Close(); writeErr == nil {
-		writeErr = closeErr
-	}
-	if writeErr != nil {
-		_ = os.Remove(tmp)
-		return writeErr
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return nil
 }
 
 func runClaudeNotifyHookMain(args []string) int {

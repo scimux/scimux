@@ -105,31 +105,24 @@ func TestPublishClaudeElicitationRejectsNonceGenerationFailure(t *testing.T) {
 	}
 }
 
-func TestClaudePrivateEnvelopeWritersRejectCollisionsAndRenameFailures(t *testing.T) {
-	for name, write := range map[string]func(string, []byte) error{
-		"notification": writeClaudeNotifyEnvelope,
-		"elicitation":  writeClaudeElicitationEnvelope,
-	} {
-		t.Run(name, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "envelope.json")
-			if err := os.WriteFile(path+".tmp", []byte("owned temp"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			if err := write(path, []byte(`{"synthetic":true}`)); err == nil {
-				t.Fatal("existing temporary file was overwritten")
-			}
-			if err := os.Remove(path + ".tmp"); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Mkdir(path, 0o700); err != nil {
-				t.Fatal(err)
-			}
-			if err := write(path, []byte(`{"synthetic":true}`)); err == nil {
-				t.Fatal("rename over a directory unexpectedly succeeded")
-			}
-			if _, err := os.Stat(path + ".tmp"); !os.IsNotExist(err) {
-				t.Fatalf("failed rename retained its temporary file: %v", err)
-			}
-		})
+func TestClaudeContentFreeEnvelopeWriterRejectsCollisionsAndRenameFailures(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "envelope.json")
+	if err := os.WriteFile(path+".tmp", []byte("owned temp"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeClaudePermFileBytes(path, []byte(`{"synthetic":true}`)); err == nil {
+		t.Fatal("existing temporary file was overwritten")
+	}
+	if err := os.Remove(path + ".tmp"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeClaudePermFileBytes(path, []byte(`{"synthetic":true}`)); err == nil {
+		t.Fatal("rename over a directory unexpectedly succeeded")
+	}
+	if _, err := os.Stat(path + ".tmp"); !os.IsNotExist(err) {
+		t.Fatalf("failed rename retained its temporary file: %v", err)
 	}
 }
