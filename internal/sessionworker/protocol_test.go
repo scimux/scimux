@@ -226,6 +226,18 @@ func TestProtocolRoundTripCoversCurrentHarnessContract(t *testing.T) {
 	if err != nil || len(page.Events) != 1 || page.Events[0].Text != h.private[0].Text || page.Next != 1 || page.Epoch != 1 || page.End != 1 || !page.Done {
 		t.Fatalf("PrivateEvents = %#v, %v", page, err)
 	}
+	// Several individually valid events must be split before the existing
+	// authenticated JSON frame limit, without truncating event content.
+	large := strings.Repeat("x", 900000)
+	h.private = []sessionlog.Event{{T: "assistant", Text: large + "a"}, {T: "assistant", Text: large + "b"}, {T: "assistant", Text: large + "c"}}
+	first, err := client.PrivateEvents(ctx, 0, 0, 0)
+	if err != nil || len(first.Events) == 0 || first.Next != len(first.Events) || first.Epoch != 1 || first.End != 3 || first.Done {
+		t.Fatalf("large private page = events:%d next:%d end:%d done:%v err:%v", len(first.Events), first.Next, first.End, first.Done, err)
+	}
+	second, err := client.PrivateEvents(ctx, first.Next, first.Epoch, first.End)
+	if err != nil || len(first.Events)+len(second.Events) != 3 || second.Next != 3 || !second.Done || first.Events[0].Text != large+"a" || second.Events[len(second.Events)-1].Text != large+"c" {
+		t.Fatalf("large private snapshot did not preserve all events: first=%d second=%d err=%v", len(first.Events), len(second.Events), err)
+	}
 	if err := client.Stop(ctx, true); err != nil {
 		t.Fatal(err)
 	}
