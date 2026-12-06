@@ -155,6 +155,25 @@ func TestPrivateMirrorWritesTranscriptProjectionOnlyToWorkerMemory(t *testing.T)
 	}
 }
 
+func TestDeletedPrivateGenieNeverReplaysTranscriptToDisk(t *testing.T) {
+	a := mirrorTestApp(t)
+	a.geniesPath = filepath.Join(t.TempDir(), "genies.json")
+	a.genieDir = filepath.Join(t.TempDir(), "genies")
+	private := false
+	g, err := a.createGenie(genieInput{Name: "Quiet", Harness: "claude", SaveHistory: &private})
+	if err != nil { t.Fatal(err) }
+	const nodeID = "retired-private-node"
+	if err := a.setGenieNodeID(g.ID, nodeID); err != nil { t.Fatal(err) }
+	if err := a.deleteGenie(g.ID); err != nil { t.Fatal(err) }
+	transcriptPath := filepath.Join(t.TempDir(), "synthetic-private-transcript.jsonl")
+	appendFile(t, transcriptPath, claudeTurn("assistant", "synthetic private answer canary", "2026-12-06T00:00:00Z"))
+	n := &Node{ID: nodeID, Agent: "claude", Transcript: transcriptPath, Dir: "/synthetic"}
+	a.syncMirror(n)
+	if got := logEvents(t, a, nodeID); len(got) != 0 {
+		t.Fatalf("deleted private owner replayed into durable log: %+v", got)
+	}
+}
+
 func TestMirrorRestartResumes(t *testing.T) {
 	a := mirrorTestApp(t)
 	tdir := t.TempDir()
