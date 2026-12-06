@@ -969,20 +969,9 @@ func privateClaudeHookClient(bundle string) (*sessionworker.Client, bool, error)
 	if err != nil {
 		return nil, true, fmt.Errorf("private Claude hook worker unavailable: %w", err)
 	}
-	client, err := sessionworker.NewClient(locator.Link)
+	client, have, err := connectWorker(locator)
 	if err != nil {
 		return nil, true, err
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	hello, err := client.Hello(ctx)
-	if err != nil {
-		_ = client.Close()
-		return nil, true, err
-	}
-	have := map[string]bool{}
-	for _, capability := range hello.Capabilities {
-		have[capability] = true
 	}
 	if !have[sessionworker.CapabilityPrivateHistoryV1] || !have[sessionworker.CapabilityClaudeHookMemoryV1] {
 		_ = client.Close()
