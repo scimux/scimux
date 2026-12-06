@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,21 @@ import (
 
 	"github.com/scimux/scimux/internal/sessionlog"
 )
+
+func TestGenieWaitForTurnSettlementHandlesNilAndCanceledOwner(t *testing.T) {
+	if !(*app)(nil).genieWaitForTurnSettlement(context.Background(), &Node{ID: "node"}) {
+		t.Fatal("nil app retained an unowned turn")
+	}
+	a := newTestApp(t, &fakeTmux{})
+	proc := &genieCountingProc{stubProc: &stubProc{}}
+	proc.setLive("active")
+	a.testProc = proc
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if a.genieWaitForTurnSettlement(ctx, &Node{ID: "node"}) {
+		t.Fatal("canceled settlement wait reported the active turn complete")
+	}
+}
 
 // Stop interrupts the running turn through the existing interrupt path and
 // releases the bar. Reset is the chat's /clear page turn: it is refused while

@@ -91,6 +91,21 @@ func TestClaudeHarnessStopWithoutLaunchReturnsPromptly(t *testing.T) {
 	}
 }
 
+func TestClaudeHarnessDoesNotStartLanesAfterStop(t *testing.T) {
+	a := newTestApp(t, &fakeTmux{})
+	h := testClaudeSessionHarness(a, "never-launched")
+	if err := h.Stop(context.Background(), false); err != nil {
+		t.Fatal(err)
+	}
+	h.startLanes()
+	h.pollMu.Lock()
+	started := h.laneStarted
+	h.pollMu.Unlock()
+	if started {
+		t.Fatal("stopped Claude worker started recovery/poll lanes")
+	}
+}
+
 func TestClaudeHarnessOwnsPrivateHookMemoryRelay(t *testing.T) {
 	dataDir := t.TempDir()
 	harness, err := newProductionSessionHarness(sessionWorkerConfig{
