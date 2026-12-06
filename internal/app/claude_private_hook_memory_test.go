@@ -1,0 +1,219 @@
+package app
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func enablePrivateHookMemoryFixture(t *testing.T, bundle string) {
+	t.Helper()
+	caps, ok := readClaudeHookCapabilities(bundle)
+	if !ok {
+		exec, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		caps = claudeHookCapabilities{Permission: 1, Asked: 1, Stop: 1, Notify: 1, Compact: 1, Elicitation: 1, Exec: exec, Interaction: 1}
+	}
+	caps.PrivateHistory = true
+	caps.NodeID = "synthetic-private-node"
+	caps.DataDir = t.TempDir()
+	raw, err := json.Marshal(caps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bundle, "capabilities.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bundle, "private-history"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	claudeHookPayloadRAMs.Delete(bundle)
+	claudeHookPayloadRAMFor(bundle, true)
+	t.Cleanup(func() { claudeHookPayloadRAMs.Delete(bundle) })
+}
+
+func assertTreeOmitsCanary(t *testing.T, root, canary string) {
+	t.Helper()
+	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil || entry.IsDir() {
+			return walkErr
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if bytes.Contains(b, []byte(canary)) {
+			t.Errorf("private payload canary persisted in %s", path)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPrivateClaudePermissionRequestAndAnswerUseWorkerRAM(t *testing.T) {
+	bundle := permBundle(t)
+	if err := os.MkdirAll(filepath.Join(bundle, "perm", claudeAskedDirName), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	enablePrivateHookMemoryFixture(t, bundle)
+	lease := "synthetic-lease"
+	writeLeaseFile(t, bundle, lease, time.Now().Add(time.Minute))
+	const canary = "PRIVATE_PERMISSION_CANARY_67d1"
+	stdin := permRequestJSON(map[string]any{"tool_name": "Bash", "tool_input": map[string]any{"command": canary}})
+	done := make(chan error, 1)
+	var stdout bytes.Buffer
+	go func() {
+		done <- runClaudePermissionHook(bundle, bytes.NewReader(stdin), &stdout, io.Discard, time.Second, 5*time.Millisecond)
+	}()
+	var requestPath string
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		entries, _ := os.ReadDir(filepath.Join(bundle, "perm", "req"))
+		for _, entry := range entries {
+			if strings.HasSuffix(entry.Name(), ".json") {
+				requestPath = filepath.Join(bundle, "perm", "req", entry.Name())
+				break
+			}
+		}
+		if requestPath != "" {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if requestPath == "" {
+		t.Fatal("private permission request envelope did not appear")
+	}
+	asked, err := os.ReadDir(filepath.Join(bundle, "perm", claudeAskedDirName))
+	if err != nil || len(asked) != 1 {
+		t.Fatalf("asked control notice entries = %v, %v", asked, err)
+	}
+	var note claudeAskedNotice
+	askedRaw, err := os.ReadFile(filepath.Join(bundle, "perm", claudeAskedDirName, asked[0].Name()))
+	if err != nil || json.Unmarshal(askedRaw, &note) != nil || note.Tool != "Bash" || note.Digest == "" {
+		t.Fatalf("private asked control projection = %s (%v), want bounded Tool and digest metadata", askedRaw, err)
+	}
+	assertTreeOmitsCanary(t, bundle, canary)
+	id := strings.TrimSuffix(filepath.Base(requestPath), ".json")
+	requestRaw, found := privateClaudePayloadReadLocal(bundle, "permission-request", id)
+	if !found || !bytes.Contains(requestRaw, []byte(canary)) {
+		ram := claudeHookPayloadRAMFor(bundle, false)
+		if ram == nil {
+			t.Fatalf("private RAM store disappeared for %s", bundle)
+		}
+		ram.mu.RLock()
+		keys := make([]string, 0, len(ram.values))
+		for key := range ram.values {
+			keys = append(keys, key)
+		}
+		ram.mu.RUnlock()
+		t.Fatalf("worker RAM did not retain the synthetic request: id=%q found=%v payload=%s keys=%v", id, found, requestRaw, keys)
+	}
+	req, ok := readClaudePermRequestFile(requestPath)
+	if !ok || req.Event.ToolName != canary {
+		t.Fatalf("typed permission reader = %#v, %v", req, ok)
+	}
+	if err := writeClaudePermFile(filepath.Join(bundle, "perm", "ans", id+".json"), claudePermAnswer{Lease: lease, ID: id, Decision: "allow"}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err != nil || !bytes.Contains(stdout.Bytes(), []byte(claudePermAllowJSON)) {
+			t.Fatalf("permission helper = %v, stdout=%s", err, stdout.String())
+		}
+	case <-time.After(time.Second):
+		t.Fatal("private permission helper did not consume its worker-RAM answer")
+	}
+}
+
+func TestPrivateClaudeNotificationAndElicitationPayloadsUseWorkerRAM(t *testing.T) {
+	notify := t.TempDir()
+	if err := os.Mkdir(filepath.Join(notify, "notify"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(notify, "perm"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(notify, "elicitation"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(notify, "elicitation", "active"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Build the exact typed capability document expected by the native helpers.
+	exec, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	caps := claudeHookCapabilities{Permission: 1, Asked: 1, Stop: 1, Notify: 1, Compact: 1, Elicitation: 1, Exec: exec, Interaction: 1}
+	rawCaps, _ := json.Marshal(caps)
+	if err := os.WriteFile(filepath.Join(notify, "capabilities.json"), rawCaps, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	enablePrivateHookMemoryFixture(t, notify)
+	const notifyCanary = "PRIVATE_NOTIFY_CANARY_a18f"
+	notice, _ := json.Marshal(claudeNotifyEvent{HookEventName: "Notification", NotificationType: "permission_prompt", SessionID: hookSIDOwn, Message: notifyCanary, Title: notifyCanary})
+	if err := RunClaudeNotifyHook(notify, bytes.NewReader(notice), io.Discard, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	assertTreeOmitsCanary(t, notify, notifyCanary)
+	entries, _ := os.ReadDir(filepath.Join(notify, "notify"))
+	if len(entries) != 1 {
+		t.Fatalf("notification envelopes = %d, want one", len(entries))
+	}
+	var envelope claudeNotifyEnvelope
+	if raw, err := os.ReadFile(filepath.Join(notify, "notify", entries[0].Name())); err != nil || json.Unmarshal(raw, &envelope) != nil {
+		t.Fatalf("notification envelope: %v", err)
+	}
+	stored, found := privateClaudePayloadReadLocal(notify, "notification", envelope.PayloadID)
+	if !found || !bytes.Contains(stored, []byte(notifyCanary)) {
+		t.Fatalf("notification payload not in RAM: %s", stored)
+	}
+
+	const elicitationCanary = "PRIVATE_ELICITATION_CANARY_3b2e"
+	ev := claudeElicitationEvent{HookEventName: "Elicitation", SessionID: hookSIDOwn, Server: "synthetic-mcp", Message: elicitationCanary, Mode: "url", URL: "https://example.invalid/" + elicitationCanary, ObservedAt: time.Now().UTC()}
+	if err := publishClaudeElicitation(notify, ev); err != nil {
+		t.Fatal(err)
+	}
+	assertTreeOmitsCanary(t, notify, elicitationCanary)
+	files := readClaudeElicitationFiles(notify, time.Now())
+	if len(files) != 1 || files[0].rec.Message != elicitationCanary || !strings.Contains(files[0].rec.URL, elicitationCanary) {
+		t.Fatalf("typed elicitation reader = %#v", files)
+	}
+}
+
+func TestPrivateClaudeInteractionAndStandingPayloadsUseWorkerRAM(t *testing.T) {
+	bundle := interactionBundle(t)
+	enablePrivateHookMemoryFixture(t, bundle)
+	const canary = "PRIVATE_QUESTION_CANARY_58be"
+	original := []byte(`{"question":"` + canary + `"}`)
+	model := claudeInteractionModel{
+		Tool: "AskUserQuestion", Original: original, Digest: "synthetic-digest",
+		Questions: []claudeInteractionQuestion{{ID: "question-1", Text: canary, Options: []claudeInteractionOption{{ID: "option-1", Label: "synthetic"}}}},
+	}
+	rec := claudeInteractionRequest{ID: "interaction-1", SessionID: hookSIDOwn, Tool: model.Tool, BundleID: filepath.Base(bundle), At: time.Now().UTC().Format(time.RFC3339Nano), AnswerUntil: time.Now().Add(time.Minute).UTC().Format(time.RFC3339Nano), HelperUntil: time.Now().Add(time.Minute).UTC().Format(time.RFC3339Nano), Original: model.Original, Digest: model.Digest}
+	if err := publishInteractionRequest(bundle, claudePermissionEvent{SessionID: hookSIDOwn, ToolName: model.Tool}, rec.ID, model, time.Now(), time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	assertTreeOmitsCanary(t, bundle, canary)
+	loaded, err := readInteractionRequest(bundle, rec.ID)
+	if err != nil || !bytes.Contains(loaded.Original, []byte(canary)) {
+		t.Fatalf("typed interaction request = %#v, %v", loaded, err)
+	}
+	standing, ok := readStandingQuestion(bundle, rec.ID)
+	if !ok || len(standing.Questions) != 1 || standing.Questions[0].Text != canary {
+		t.Fatalf("typed standing question = %#v, %v", standing, ok)
+	}
+	path := filepath.Join(bundle, "perm", "interact", "req", rec.ID+".json")
+	if info, err := os.Stat(path); err != nil || info.Size() > 256 {
+		t.Fatalf("persisted interaction request envelope size = %v, %v", info, err)
+	}
+}
