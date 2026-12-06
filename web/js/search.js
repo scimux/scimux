@@ -876,6 +876,7 @@ export function createSearchFeature(deps){
   let geniesLoaded = false;
   let geniesSeq = 0;
   let genieState = null;
+  let genieProgressNode = null;
   let contextState = null;
   let contextSeed = "";
   let contextUndo = null;
@@ -1058,6 +1059,11 @@ export function createSearchFeature(deps){
     return rows;
   }
 
+  function clearGenieProgress(){
+    genieProgressNode?.remove();
+    genieProgressNode = null;
+  }
+
   function renderGenieFeed(){
     const feed = root("searchfeed");
     if (!feed) return;
@@ -1066,7 +1072,28 @@ export function createSearchFeature(deps){
     const priorZone = fnav.zone;
     fnav = nav.reRows(fnav, rows.map(() => "message")).state;
     if (!rows.length && priorZone === nav.ZONE_LIST) fnav = { ...fnav, zone: nav.ZONE_FIELD };
-    feed.innerHTML = genieFeedHTML({ ...genieState, rows, selected: fnav.selected, zone: fnav.zone }, esc);
+    const working = genieState.busy || genieState.warming;
+    const html = genieFeedHTML({ ...genieState, busy: false, warming: false,
+      rows, selected: fnav.selected, zone: fnav.zone }, esc);
+    if (!working) {
+      clearGenieProgress();
+      feed.innerHTML = genieFeedHTML({ ...genieState, rows, selected: fnav.selected, zone: fnav.zone }, esc);
+    } else {
+      if (!genieProgressNode) {
+        genieProgressNode = doc.createElement("div");
+        genieProgressNode.className = "genieprogress";
+        genieProgressNode.setAttribute("aria-label", "Working");
+      }
+      if (genieProgressNode.parentNode === feed) {
+        for (const child of Array.from(feed.childNodes)) {
+          if (child !== genieProgressNode) feed.removeChild(child);
+        }
+        feed.insertAdjacentHTML("beforeend", html);
+      } else {
+        feed.innerHTML = html;
+        feed.prepend(genieProgressNode);
+      }
+    }
     if (genieState.answers.length && feed.scrollHeight !== undefined) feed.scrollTop = feed.scrollHeight;
     root("searchpanel").dataset.zone = fnav.zone;
     if (keepFocusedRow) focusZone();
@@ -1355,6 +1382,7 @@ export function createSearchFeature(deps){
     mode.stopping = true;
     endGenieSession(mode).then(() => {
       genieState = null;
+      clearGenieProgress();
       mode.stopping = false;
       root("searchpanel").dataset.mode = "";
       const input = root("searchinput");
@@ -1587,6 +1615,7 @@ export function createSearchFeature(deps){
       ++geniePollSeq;
       if (geniePollTimer) { clearTimeoutFn(geniePollTimer); geniePollTimer = null; }
     }
+    clearGenieProgress();
     genieState = null;
     contextState = null;
     contextSeed = "";
@@ -2705,6 +2734,7 @@ export function createSearchFeature(deps){
     searchReturnFocus = null;
     pvSeq++;
     if (pvAbort){ pvAbort.abort(); pvAbort = null; }
+    clearGenieProgress();
   }
 
   return {
