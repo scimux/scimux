@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/scimux/scimux/internal/sessionlog"
+	"github.com/scimux/scimux/internal/sessionworker"
 )
 
 func writePrivateHookCaps(t *testing.T, bundle string, caps claudeHookCapabilities) {
@@ -268,6 +269,68 @@ func TestClaudeHookHistoryPolicySelectionFailsClosedOnStoreErrors(t *testing.T) 
 	}
 	if err := a.configureClaudeHookHistoryPolicy("node", "../hook"); err == nil {
 		t.Fatal("unsafe hook identity accepted")
+	}
+}
+
+func TestClaudeHarnessExistingPaneSelectsPrivateHistoryBeforeRecovery(t *testing.T) {
+	a := newTestApp(t, &fakeTmux{})
+	n := &Node{ID: "existing-private", Agent: "claude", Title: "Existing", SessionID: "session-1", Dir: "/synthetic"}
+	a.mu.Lock()
+	a.nodes = append(a.nodes, n)
+	a.byID[n.ID] = n
+	a.mu.Unlock()
+	if err := os.WriteFile(a.geniesPath, []byte(`{"private_history_nodes":["existing-private"]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h := testClaudeSessionHarness(a, n.ID)
+	req := sessionworker.LaunchRequest{NodeID: n.ID, Agent: "claude", Dir: n.Dir, Title: n.Title, Existing: true, SessionID: n.SessionID}
+	if _, err := h.Launch(context.Background(), req); err != nil {
+		t.Fatalf("legacy omitted choice recovery: %v", err)
+	}
+	if h.memoryLog == nil {
+		t.Fatal("private worker recovery started without a RAM history sink")
+	}
+	if events := sessionlog.ReadEvents(a.sessionLogPath(n.ID)); len(events) != 1 || events[0].T != "meta" {
+		t.Fatalf("private recovery log contains more than identity metadata: %#v", events)
+	}
+	if err := h.Stop(context.Background(), false); err != nil {
+		t.Fatal(err)
+	}
+
+	badApp := newTestApp(t, &fakeTmux{})
+	badNode := &Node{ID: "bad-existing", Agent: "claude", Title: "Existing", SessionID: "session-2", Dir: "/synthetic"}
+	badApp.mu.Lock()
+	badApp.nodes = append(badApp.nodes, badNode)
+	badApp.byID[badNode.ID] = badNode
+	badApp.mu.Unlock()
+	if err := os.WriteFile(badApp.geniesPath, []byte(`not-json`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	badHarness := testClaudeSessionHarness(badApp, badNode.ID)
+	if _, err := badHarness.Launch(context.Background(), sessionworker.LaunchRequest{NodeID: badNode.ID, Agent: "claude", Dir: badNode.Dir, Title: badNode.Title, Existing: true, SessionID: badNode.SessionID}); err == nil {
+		t.Fatal("recovery proceeded without a readable history policy")
+	}
+}
+
+func TestClaudeHarnessExistingPrivateRecoveryRefusesConversationLog(t *testing.T) {
+	a := newTestApp(t, &fakeTmux{})
+	n := &Node{ID: "private-log-refusal", Agent: "claude", Title: "Existing", SessionID: "session-1", Dir: "/synthetic"}
+	a.mu.Lock()
+	a.nodes = append(a.nodes, n)
+	a.byID[n.ID] = n
+	a.mu.Unlock()
+	logPath := a.sessionLogPath(n.ID)
+	if err := os.MkdirAll(a.sessionsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := (&sessionlog.Writer{Path: logPath}).Append(sessionlog.Event{T: "assistant", Text: "synthetic old history"}); err != nil {
+		t.Fatal(err)
+	}
+	private := false
+	h := testClaudeSessionHarness(a, n.ID)
+	req := sessionworker.LaunchRequest{NodeID: n.ID, Agent: "claude", Dir: n.Dir, Title: n.Title, Existing: true, SessionID: n.SessionID, SaveHistory: &private}
+	if _, err := h.Launch(context.Background(), req); err == nil {
+		t.Fatal("private recovery rebound an existing conversation log")
 	}
 }
 
