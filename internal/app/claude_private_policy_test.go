@@ -57,6 +57,12 @@ func TestPrivateClaudeHookPolicyRequiresAnOwnerAndValidMarker(t *testing.T) {
 	}
 }
 
+func TestPrivateClaudePayloadPutRejectsMissingBundleBeforeAllocatingMemory(t *testing.T) {
+	if err := privateClaudePayloadPutLocal("", "notification", "request-1", []byte(`{"synthetic":true}`)); err == nil {
+		t.Fatal("private hook payload accepted without a bundle owner")
+	}
+}
+
 func TestEnsurePrivateSessionLogIdentityRejectsUncertainAndContentLogs(t *testing.T) {
 	if err := ensurePrivateSessionLogIdentity("", &Node{ID: "node-1"}); err == nil {
 		t.Fatal("empty path accepted")
