@@ -543,8 +543,10 @@
   <select id="genie_model"></select>
   <label for="genie_effort">Effort</label>
   <select id="genie_effort"></select>
-  <label class="genie-check"><input type="checkbox" id="genie_auto_approve"> Auto-approve</label>
-  <label class="genie-check"><input type="checkbox" id="genie_save_history"> Save chat history</label>
+  <div class="genie-policy-checks">
+    <label class="genie-check"><input type="checkbox" id="genie_auto_approve"> Auto-approve</label>
+    <label class="genie-check"><input type="checkbox" id="genie_save_history"> Save chat history</label>
+  </div>
   <div class="genie-history-hint" id="genie_history_hint" hidden>Chosen when this Genie was created.</div>
   <label class="genie-check"><input type="checkbox" id="genie_default"> Use as default for "ask:"</label>
   <div class="genie-catalog-status" id="genie_catalog_status" role="status"></div>

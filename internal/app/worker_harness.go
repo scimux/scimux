@@ -21,17 +21,20 @@ import (
 // machines remain in their existing managers; only reconnect-stable lifecycle
 // observations, such as the bounded completion latch, live at this boundary.
 type oneSessionHarness struct {
-	nodeID      string
-	manager     procManager
-	stateMu     sync.Mutex
-	afterLaunch func(sessionworker.LaunchRequest, string)
-	beforeState func()
-	logw        *sessionlog.Writer
-	memoryLog   *sessionlog.Memory
-	launch      *sessionworker.LaunchRequest
-	lastLive    string
-	lastChg     time.Time
-	turnDone    bool
+	nodeID             string
+	manager            procManager
+	stateMu            sync.Mutex
+	afterLaunch        func(sessionworker.LaunchRequest, string)
+	beforeState        func()
+	logw               *sessionlog.Writer
+	memoryLog          *sessionlog.Memory
+	privateEvidence    string // raw action evidence stays inside the owning worker
+	historyPolicyKnown bool
+	saveHistory        bool
+	launch             *sessionworker.LaunchRequest
+	lastLive           string
+	lastChg            time.Time
+	turnDone           bool
 }
 
 func newOneSessionHarness(nodeID string, manager procManager) *oneSessionHarness {
@@ -91,9 +94,18 @@ func (h *oneSessionHarness) Launch(_ context.Context, req sessionworker.LaunchRe
 	if req.NodeID != h.nodeID {
 		return "", errors.New("session worker launch is for another node")
 	}
-	h.memoryLog = nil
-	if req.SaveHistory != nil && !*req.SaveHistory {
+	if h.historyPolicyKnown {
+		if req.SaveHistory != nil && *req.SaveHistory != h.saveHistory {
+			return "", errors.New("session worker: history policy is immutable for this worker")
+		}
+	} else {
+		h.saveHistory = req.SaveHistory == nil || *req.SaveHistory
+		h.historyPolicyKnown = true
+	}
+	if !h.saveHistory && h.memoryLog == nil {
 		h.memoryLog = sessionlog.NewMemory()
+	} else if h.saveHistory {
+		h.memoryLog = nil
 	}
 	if owner, ok := h.manager.(interface{ SetMemoryLog(*sessionlog.Memory) }); ok {
 		owner.SetMemoryLog(h.memoryLog)
@@ -154,6 +166,12 @@ func (h *oneSessionHarness) Interrupt(context.Context) (sessionworker.ActionEvid
 
 func (h *oneSessionHarness) PreparePermission(_ context.Context, decision sessionworker.PermissionDecision) (sessionworker.PreparedPermission, error) {
 	token, evidence, err := h.manager.PrepareResolve(h.nodeID, decision.RequestID, decision.Key)
+	if err == nil && h.memoryLog != nil {
+		h.stateMu.Lock()
+		h.privateEvidence = evidence
+		h.stateMu.Unlock()
+		evidence = ""
+	}
 	return sessionworker.PreparedPermission{Token: token, Evidence: evidence}, err
 }
 

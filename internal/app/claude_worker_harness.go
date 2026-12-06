@@ -35,15 +35,16 @@ type claudeSessionHarness struct {
 	memoryLog    *sessionlog.Memory
 	memoryUnbind func()
 
-	pollMu   sync.Mutex
-	snapshot sessionworker.State
-	ready    bool
-	answerMu sync.Mutex
-	answers  map[string]preparedClaudeAnswer
-	start    sync.Once
-	stop     sync.Once
-	stopCh   chan struct{}
-	done     chan struct{}
+	pollMu          sync.Mutex
+	snapshot        sessionworker.State
+	ready           bool
+	answerMu        sync.Mutex
+	answers         map[string]preparedClaudeAnswer
+	privateEvidence string
+	start           sync.Once
+	stop            sync.Once
+	stopCh          chan struct{}
+	done            chan struct{}
 }
 
 func newClaudeSessionHarness(config sessionWorkerConfig) (*claudeSessionHarness, error) {
@@ -283,9 +284,6 @@ func (h *claudeSessionHarness) Send(_ context.Context, text string) (sessionwork
 
 func (h *claudeSessionHarness) Clear(context.Context) (sessionworker.Delivery, error) {
 	defer h.refreshState()
-	if h.memoryLog != nil {
-		h.memoryLog.Reset()
-	}
 	n := h.node()
 	if n == nil {
 		return sessionworker.Delivery{}, errClaudeWorkerConflict
@@ -338,7 +336,14 @@ func (h *claudeSessionHarness) Interrupt(context.Context) (sessionworker.ActionE
 	}
 	h.app.mu.Unlock()
 	h.app.endClaudePermissionTurn(n)
-	return sessionworker.ActionEvidence{Evidence: "interrupt: " + lastLines(cap, 12), Keys: []string{"Escape"}}, nil
+	evidence := "interrupt: " + lastLines(cap, 12)
+	if h.memoryLog != nil {
+		h.answerMu.Lock()
+		h.privateEvidence = evidence
+		h.answerMu.Unlock()
+		evidence = ""
+	}
+	return sessionworker.ActionEvidence{Evidence: evidence, Keys: []string{"Escape"}}, nil
 }
 
 // claudeNativePreparePause and claudeNativeQuestionAfterValidation are nil in
@@ -413,10 +418,17 @@ func (h *claudeSessionHarness) PreparePermission(_ context.Context, decision ses
 		}
 	}
 	token := newWorkerInstanceID()
+	evidence := lastLines(cap, 12)
+	if h.memoryLog != nil {
+		h.answerMu.Lock()
+		h.privateEvidence = evidence
+		h.answerMu.Unlock()
+		evidence = ""
+	}
 	h.answerMu.Lock()
 	h.answers[token] = preparedClaudeAnswer{dialogID: dlg.DialogID, keys: keys, standingID: standingID}
 	h.answerMu.Unlock()
-	return sessionworker.PreparedPermission{Token: token, Evidence: lastLines(cap, 12), Keys: keys}, nil
+	return sessionworker.PreparedPermission{Token: token, Evidence: evidence, Keys: keys}, nil
 }
 
 // claudeNativeDeliveryPause is nil in production. Tests use it to publish

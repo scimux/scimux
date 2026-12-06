@@ -254,6 +254,10 @@ export function createGenieSettingsFeature(deps = {}){
     clearNameError();
     setBusy(false);
     openSheet("#genie_sheet");
+    // Generic sheet activation restores controls it disabled on close. Reassert
+    // the persisted creation-time policy after activation so every reopen,
+    // including edit on touch layouts, keeps this control immutable.
+    if (root("save_history")) root("save_history").disabled = !!editID;
     void refreshCatalog();
     name?.focus?.();
   }
@@ -321,7 +325,7 @@ export function createGenieSettingsFeature(deps = {}){
       panel: root("menu"), anchor, trigger: anchor, offset: 40,
       panelScroll: true,
       className: "popmenu wsconfirm genie-delete-confirm",
-      html: `<div class="wsconfirmmsg">Delete ${esc(g.name)}? Its scratch folder is removed; its conversation stays searchable.</div>` +
+      html: `<div class="wsconfirmmsg">Delete ${esc(g.name)}? Its scratch folder is removed; ${g.save_history === false ? "its conversation history was not saved by scimux." : "its conversation stays searchable."}</div>` +
         `<button type="button" data-genie-confirm="cancel">Cancel</button>` +
         `<button type="button" data-genie-confirm="ok" class="danger">Delete</button>`,
       onClick: event => {

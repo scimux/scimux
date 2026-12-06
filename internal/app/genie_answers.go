@@ -157,6 +157,9 @@ func (a *app) handleGenieAnswers(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, errGenieNotFound.Error(), http.StatusNotFound)
 		return
 	}
+	if !g.savesHistory() {
+		w.Header().Set("Cache-Control", "no-store")
+	}
 	after := 0
 	if v := r.URL.Query().Get("after"); v != "" {
 		parsed, err := strconv.Atoi(v)
