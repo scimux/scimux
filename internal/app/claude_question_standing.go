@@ -260,10 +260,15 @@ func readStandingQuestion(bundle, id string) (claudeStandingQuestion, bool) {
 		At        string `json:"at"`
 	}
 	if json.Unmarshal(b, &envelope) == nil && envelope.ID == id && envelope.Status != "" {
-		if payload, found := privateClaudePayloadReadLocal(bundle, "standing-question", id); found {
-			b = payload
-		} else {
+		private, payload, found, readErr := privateClaudeHookRead(bundle, "standing-question", id)
+		if readErr != nil {
 			return zero, false
+		}
+		if private {
+			if !found {
+				return zero, false
+			}
+			b = payload
 		}
 	}
 	var st claudeStandingQuestion

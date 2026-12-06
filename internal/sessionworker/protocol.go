@@ -588,7 +588,30 @@ func Listen(parent string, identity Identity, harness Harness) (*Server, error) 
 			writeJSON(w, http.StatusConflict, wireError{Error: "private history unavailable", Class: "conflict"})
 			return
 		}
-		writeJSON(w, http.StatusOK, PrivateEventsPage{Events: events, Next: next, Epoch: snapshotEpoch, End: snapshotEnd, Done: done})
+		for {
+			page := PrivateEventsPage{Events: events, Next: next, Epoch: snapshotEpoch, End: snapshotEnd, Done: done}
+			body, marshalErr := json.Marshal(page)
+			if marshalErr != nil {
+				writeJSON(w, http.StatusInternalServerError, wireError{Error: "private history encoding failed"})
+				return
+			}
+			// writeJSON adds a newline. Keep each complete page within the
+			// existing authenticated IPC frame bound by returning fewer whole
+			// events from the same snapshot when needed.
+			if len(body)+1 <= maxBody {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write(append(body, '\n'))
+				return
+			}
+			if len(events) <= 1 {
+				writeJSON(w, http.StatusRequestEntityTooLarge, wireError{Error: "private event exceeds worker frame limit"})
+				return
+			}
+			events = events[:len(events)-1]
+			next = after + len(events)
+			done = next == snapshotEnd
+		}
 	})
 	mux.HandleFunc("POST /v1/claude-hook-payload", func(w http.ResponseWriter, r *http.Request) {
 		owner, ok := harness.(ClaudeHookPayloadOwner)
