@@ -442,6 +442,21 @@ func (m *workerManager) State(nodeID string) sessionworker.State { return m.obse
 
 func (m *workerManager) Live(nodeID string) string { return m.observe(nodeID).Live }
 
+// GenieTurnSettled uses the worker's existing turn-completion projection. A
+// native Claude pane can remain mechanically live after its current turn has
+// completed; for structured sessions the completion edge is TurnDone or a
+// non-active state.
+func (m *workerManager) GenieTurnSettled(nodeID string) bool {
+	state := m.State(nodeID)
+	if state.Live != "active" {
+		return true
+	}
+	if state.Launch != nil && state.Launch.Agent == "claude" {
+		return !state.TurnInFlight
+	}
+	return state.TurnDone
+}
+
 func (m *workerManager) Attention(nodeID string) string { return m.observe(nodeID).Attention }
 
 func (m *workerManager) LastError(nodeID string) string { return m.observe(nodeID).LastError }

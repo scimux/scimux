@@ -17,7 +17,10 @@ type privateHistoryHarness struct {
 	events []sessionlog.Event
 	mode   string
 	reads  int
+	state  sessionworker.State
 }
+
+func (h *privateHistoryHarness) State(context.Context) sessionworker.State { return h.state }
 
 func (h *privateHistoryHarness) ReadPrivateEvents(_ context.Context, after, limit int, epoch uint64, snapshotEnd int) ([]sessionlog.Event, int, uint64, int, bool, error) {
 	h.reads++
@@ -183,6 +186,29 @@ func TestCollectPrivateEventsTerminatesAtItsPageBound(t *testing.T) {
 	})
 	if err == nil || got != nil || calls != 1 {
 		t.Fatalf("bounded snapshot = %#v, %v, page calls=%d", got, err, calls)
+	}
+}
+
+func TestWorkerManagerGenieTurnSettlementUsesTransportCompletionState(t *testing.T) {
+	cases := []struct {
+		name  string
+		state sessionworker.State
+		want  bool
+	}{
+		{"native pane remains live after turn completion", sessionworker.State{Launch: &sessionworker.LaunchRequest{Agent: "claude"}, Live: "active", TurnInFlight: false}, true},
+		{"native Claude turn remains in flight", sessionworker.State{Launch: &sessionworker.LaunchRequest{Agent: "claude"}, Live: "active", TurnInFlight: true}, false},
+		{"structured turn completion edge", sessionworker.State{Launch: &sessionworker.LaunchRequest{Agent: "codex"}, Live: "active", TurnDone: true}, true},
+		{"structured turn remains active", sessionworker.State{Launch: &sessionworker.LaunchRequest{Agent: "codex"}, Live: "active", TurnDone: false}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := &privateHistoryHarness{state: tc.state}
+			manager, cleanup := privateHistoryWorker(t, h, true)
+			defer cleanup()
+			if got := manager.GenieTurnSettled("node-private"); got != tc.want {
+				t.Fatalf("GenieTurnSettled = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 

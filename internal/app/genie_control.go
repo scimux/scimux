@@ -48,7 +48,16 @@ func (a *app) genieWaitForTurnSettlement(ctx context.Context, n *Node) bool {
 		return true
 	}
 	manager := a.proc(n)
-	if manager == nil || manager.Live(n.ID) != "active" {
+	if manager == nil {
+		return true
+	}
+	settled := func() bool {
+		if state, ok := manager.(interface{ GenieTurnSettled(string) bool }); ok {
+			return state.GenieTurnSettled(n.ID)
+		}
+		return manager.Live(n.ID) != "active"
+	}
+	if settled() {
 		return true
 	}
 	timer := time.NewTimer(genieInterruptSettleTimeout)
@@ -62,7 +71,7 @@ func (a *app) genieWaitForTurnSettlement(ctx context.Context, n *Node) bool {
 		case <-timer.C:
 			return false
 		case <-ticker.C:
-			if manager.Live(n.ID) != "active" {
+			if settled() {
 				return true
 			}
 		}
