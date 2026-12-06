@@ -177,6 +177,25 @@ func TestPrivateClaudeNotificationAndElicitationPayloadsUseWorkerRAM(t *testing.
 	if !found || !bytes.Contains(stored, []byte(notifyCanary)) {
 		t.Fatalf("notification payload not in RAM: %s", stored)
 	}
+	a := newTestApp(t, &fakeTmux{})
+	a.claudeHooksRoot = filepath.Dir(notify)
+	const nodeID = "private-notify-node"
+	a.mu.Lock()
+	a.byID[nodeID] = &Node{ID: nodeID, Agent: "claude", SessionID: hookSIDOwn}
+	a.claudeHooks = map[string]string{nodeID: filepath.Base(notify)}
+	a.mu.Unlock()
+	a.drainClaudeNotifyInbox(nodeID, filepath.Base(notify))
+	if ep, ok := readClaudeVisibleEpoch(filepath.Join(notify, "perm")); !ok || ep.Title != notifyCanary {
+		t.Fatalf("worker-memory notification did not hydrate through the existing inbox reader: %#v %v", ep, ok)
+	}
+	missingEnvelope, _ := json.Marshal(claudeNotifyEnvelope{PayloadID: "missing-payload"})
+	if err := os.WriteFile(filepath.Join(notify, "notify", "missing.json"), missingEnvelope, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a.drainClaudeNotifyInbox(nodeID, filepath.Base(notify))
+	if _, err := os.Stat(filepath.Join(notify, "notify", "missing.json")); err == nil {
+		t.Fatal("notification envelope without worker payload was retained as readable")
+	}
 
 	const elicitationCanary = "PRIVATE_ELICITATION_CANARY_3b2e"
 	ev := claudeElicitationEvent{HookEventName: "Elicitation", SessionID: hookSIDOwn, Server: "synthetic-mcp", Message: elicitationCanary, Mode: "url", URL: "https://example.invalid/" + elicitationCanary, ObservedAt: time.Now().UTC()}
