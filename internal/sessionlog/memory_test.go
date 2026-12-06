@@ -101,8 +101,15 @@ func TestMemoryPagesUseStableAppendSnapshotAndRejectClearEpochMix(t *testing.T) 
 	if err := m.Append(Event{T: "source", Source: &SourceEvent{Reason: "clear"}}); err != nil {
 		t.Fatal(err)
 	}
+	// Restore the previous snapshot length. The stale page must fail because
+	// its epoch changed, even though its cursor and end fit the refilled page.
+	for _, text := range []string{"synthetic refill one", "synthetic refill two"} {
+		if err := m.Append(Event{T: "assistant", Text: text}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if _, _, _, _, _, err := m.EventsPage(next, 1, epoch, end); err == nil {
-		t.Fatal("page after clear combined old and new epochs")
+		t.Fatal("equal-length refilled page accepted a stale snapshot epoch")
 	}
 	if _, _, _, _, _, err := m.EventsPage(0, 0, 0, 0); err == nil {
 		t.Fatal("zero-size page was accepted")
