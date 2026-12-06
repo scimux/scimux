@@ -212,6 +212,25 @@ func TestPrivateClaudeNotificationAndElicitationPayloadsUseWorkerRAM(t *testing.
 		t.Fatal(err)
 	}
 	enablePrivateHookMemoryFixture(t, notify)
+	ram := claudeHookPayloadRAMFor(notify, false)
+	ram.mu.Lock()
+	ram.values = make(map[string][]byte, claudeHookPayloadMaxItems)
+	for i := 0; i < claudeHookPayloadMaxItems; i++ {
+		ram.values[claudeHookPayloadKey("notification", fmt.Sprintf("fill-notify-%d", i))] = []byte(`{}`)
+	}
+	ram.bytes = 0
+	ram.mu.Unlock()
+	refusedNotice, _ := json.Marshal(claudeNotifyEvent{HookEventName: "Notification", NotificationType: "permission_prompt", SessionID: hookSIDOwn, Message: "synthetic private refusal"})
+	if err := RunClaudeNotifyHook(notify, bytes.NewReader(refusedNotice), io.Discard, io.Discard); err == nil {
+		t.Fatal("notification relay succeeded after worker memory capacity was reached")
+	}
+	if entries, _ := os.ReadDir(filepath.Join(notify, "notify")); len(entries) != 0 {
+		t.Fatalf("failed notification relay created a disk fallback: %v", entries)
+	}
+	ram.mu.Lock()
+	ram.values = make(map[string][]byte)
+	ram.bytes = 0
+	ram.mu.Unlock()
 	const notifyCanary = "PRIVATE_NOTIFY_CANARY_a18f"
 	notice, _ := json.Marshal(claudeNotifyEvent{HookEventName: "Notification", NotificationType: "permission_prompt", SessionID: hookSIDOwn, Message: notifyCanary, Title: notifyCanary})
 	if err := RunClaudeNotifyHook(notify, bytes.NewReader(notice), io.Discard, io.Discard); err != nil {
