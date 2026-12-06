@@ -197,6 +197,7 @@ func TestWorkerManagerGenieTurnSettlementUsesTransportCompletionState(t *testing
 	}{
 		{"native pane remains live after turn completion", sessionworker.State{Launch: &sessionworker.LaunchRequest{Agent: "claude"}, Live: "active", TurnInFlight: false}, true},
 		{"native Claude turn remains in flight", sessionworker.State{Launch: &sessionworker.LaunchRequest{Agent: "claude"}, Live: "active", TurnInFlight: true}, false},
+		{"non-active worker is settled", sessionworker.State{Launch: &sessionworker.LaunchRequest{Agent: "claude"}, Live: "quiet", TurnInFlight: true}, true},
 		{"structured turn completion edge", sessionworker.State{Launch: &sessionworker.LaunchRequest{Agent: "codex"}, Live: "active", TurnDone: true}, true},
 		{"structured turn remains active", sessionworker.State{Launch: &sessionworker.LaunchRequest{Agent: "codex"}, Live: "active", TurnDone: false}, false},
 	}
