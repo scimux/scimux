@@ -138,6 +138,21 @@ func TestPrivateClaudePermissionRequestAndAnswerUseWorkerRAM(t *testing.T) {
 	}
 }
 
+func TestPrivateAskedNoticeRejectsUntypedConversationPayload(t *testing.T) {
+	bundle := interactionBundle(t)
+	enablePrivateHookMemoryFixture(t, bundle)
+	asked := filepath.Join(bundle, "perm", claudeAskedDirName)
+	if err := os.MkdirAll(asked, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const canary = "PRIVATE_UNTYPED_ASKED_CANARY"
+	err := writeClaudePermFile(claudeAskedPath(filepath.Join(bundle, "perm"), "unexpected"), map[string]string{"question": canary})
+	if err == nil {
+		t.Fatal("private asked notice accepted an untyped conversation payload")
+	}
+	assertTreeOmitsCanary(t, bundle, canary)
+}
+
 func TestPrivateClaudePermissionWriteFailsClosedWhenWorkerPayloadCapacityIsFull(t *testing.T) {
 	bundle := interactionBundle(t)
 	enablePrivateHookMemoryFixture(t, bundle)
