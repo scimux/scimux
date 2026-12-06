@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -133,6 +134,27 @@ func TestPrivateClaudePermissionRequestAndAnswerUseWorkerRAM(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("private permission helper did not consume its worker-RAM answer")
+	}
+}
+
+func TestPrivateClaudePermissionWriteFailsClosedWhenWorkerPayloadCapacityIsFull(t *testing.T) {
+	bundle := interactionBundle(t)
+	enablePrivateHookMemoryFixture(t, bundle)
+	ram := claudeHookPayloadRAMFor(bundle, false)
+	ram.mu.Lock()
+	ram.values = make(map[string][]byte, claudeHookPayloadMaxItems)
+	for i := 0; i < claudeHookPayloadMaxItems; i++ {
+		ram.values[claudeHookPayloadKey("notification", fmt.Sprintf("fill-%d", i))] = []byte(`{}`)
+	}
+	ram.bytes = 2 * claudeHookPayloadMaxItems
+	ram.mu.Unlock()
+	path := filepath.Join(bundle, "perm", "req", "capacity-full.json")
+	err := writeClaudePermFile(path, claudePermRequest{Lease: "synthetic", ID: "capacity-full", Event: claudePermissionEvent{SessionID: hookSIDOwn}})
+	if err == nil {
+		t.Fatal("private permission payload was accepted after worker memory capacity was reached")
+	}
+	if _, statErr := os.Stat(path); !os.IsNotExist(statErr) {
+		t.Fatalf("failed private payload write created a disk fallback: %v", statErr)
 	}
 }
 
