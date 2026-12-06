@@ -419,11 +419,26 @@ func TestPrivateClaudeTypedReadersFailClosedWithoutLiveOwner(t *testing.T) {
 	if _, ok := readStandingQuestion(bundle, id); !ok {
 		t.Fatal("private standing question did not hydrate while worker was live")
 	}
+	missingStanding := claudeStandingQuestion{ID: "missing-standing", SessionID: hookSIDOwn, BundleID: filepath.Base(bundle), Tool: "AskUserQuestion", Digest: "synthetic", Status: standingOutstanding}
+	missingStandingPath := filepath.Join(bundle, "perm", "interact", "standing", missingStanding.ID+".json")
+	if err := writeClaudePermFile(missingStandingPath, missingStanding); err != nil {
+		t.Fatal(err)
+	}
+	privateClaudePayloadDeleteLocal(bundle, "standing-question", missingStanding.ID)
+	if _, ok := readStandingQuestion(bundle, missingStanding.ID); ok {
+		t.Fatal("content-free standing envelope hydrated without its RAM payload")
+	}
 	if err := publishInteractionRequest(bundle, claudePermissionEvent{SessionID: hookSIDOwn, ToolName: "AskUserQuestion"}, id, claudeInteractionModel{Tool: "AskUserQuestion", Original: json.RawMessage(`{"question":"synthetic"}`)}, time.Now(), time.Minute); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := readInteractionRequest(bundle, id); err != nil {
 		t.Fatal(err)
+	}
+	if err := privateClaudePayloadPutLocal(bundle, "interaction-request", "mismatch", []byte(`{"id":"other"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readInteractionRequest(bundle, "mismatch"); err == nil {
+		t.Fatal("interaction request with mismatched owner id was accepted")
 	}
 	if err := privateClaudePayloadPutLocal(bundle, "interaction-answer", id, []byte(`{"answer":"synthetic"}`)); err != nil {
 		t.Fatal(err)
@@ -437,6 +452,16 @@ func TestPrivateClaudeTypedReadersFailClosedWithoutLiveOwner(t *testing.T) {
 	}
 	if _, ok := readClaudeVisibleEpoch(filepath.Join(bundle, "perm")); !ok {
 		t.Fatal("private visible epoch did not hydrate while worker was live")
+	}
+	if err := privateClaudePayloadPutLocal(bundle, "permission-answer", "wrong-answer", []byte(`{"id":"other"}`)); err != nil {
+		t.Fatal(err)
+	}
+	wrongAnswerPath := filepath.Join(bundle, "perm", "ans", "wrong-answer.json")
+	if err := writeClaudePermFileBytes(wrongAnswerPath, []byte(`{"id":"wrong-answer"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := readClaudePermAnswer(wrongAnswerPath); ok {
+		t.Fatal("permission answer with a mismatched request id was accepted")
 	}
 	e := claudeElicitationEvent{HookEventName: "Elicitation", SessionID: hookSIDOwn, Server: "synthetic", Message: "synthetic message", Mode: "form", ObservedAt: time.Now().UTC()}
 	if err := publishClaudeElicitation(bundle, e); err != nil {
