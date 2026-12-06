@@ -463,6 +463,16 @@ func TestPrivateClaudeTypedReadersFailClosedWithoutLiveOwner(t *testing.T) {
 	if _, ok := readClaudePermAnswer(wrongAnswerPath); ok {
 		t.Fatal("permission answer with a mismatched request id was accepted")
 	}
+	if err := privateClaudePayloadPutLocal(bundle, "permission-request", "wrong-request", []byte(`{"id":"other"}`)); err != nil {
+		t.Fatal(err)
+	}
+	wrongRequestPath := filepath.Join(bundle, "perm", "req", "wrong-request.json")
+	if err := writeClaudePermFileBytes(wrongRequestPath, []byte(`{"id":"wrong-request"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := readClaudePermRequestFile(wrongRequestPath); ok {
+		t.Fatal("permission request with a mismatched owner id was accepted")
+	}
 	e := claudeElicitationEvent{HookEventName: "Elicitation", SessionID: hookSIDOwn, Server: "synthetic", Message: "synthetic message", Mode: "form", ObservedAt: time.Now().UTC()}
 	if err := publishClaudeElicitation(bundle, e); err != nil {
 		t.Fatal(err)
