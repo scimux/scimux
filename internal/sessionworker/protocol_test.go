@@ -686,6 +686,16 @@ func TestCurrentCapabilitiesReturnsIndependentCopy(t *testing.T) {
 	}
 }
 
+func TestServerCapabilityLookupRequiresAnAdvertisedCapability(t *testing.T) {
+	s := &Server{capabilities: []string{CapabilityPrivateHistoryV1}}
+	if !s.hasCapability(CapabilityPrivateHistoryV1) {
+		t.Fatal("advertised private-history capability was not found")
+	}
+	if s.hasCapability(CapabilityClaudeHookMemoryV1) {
+		t.Fatal("unadvertised Claude hook memory capability was accepted")
+	}
+}
+
 func TestProtocolCarriesMaximumPublicPrompts(t *testing.T) {
 	const prefix = `{"title":"Large","agent":"opencode","prompt":"`
 	const suffix = `"}`
