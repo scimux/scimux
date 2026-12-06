@@ -590,18 +590,20 @@ func Listen(parent string, identity Identity, harness Harness) (*Server, error) 
 		}
 		for {
 			page := PrivateEventsPage{Events: events, Next: next, Epoch: snapshotEpoch, End: snapshotEnd, Done: done}
-			body, marshalErr := json.Marshal(page)
-			if marshalErr != nil {
+			var body bytes.Buffer
+			encoder := json.NewEncoder(&body)
+			encoder.SetEscapeHTML(false)
+			if marshalErr := encoder.Encode(page); marshalErr != nil {
 				writeJSON(w, http.StatusInternalServerError, wireError{Error: "private history encoding failed"})
 				return
 			}
-			// writeJSON adds a newline. Keep each complete page within the
-			// existing authenticated IPC frame bound by returning fewer whole
-			// events from the same snapshot when needed.
-			if len(body)+1 <= maxBody {
+			// Use the same non-HTML-escaping JSON encoding as writeJSON. Keep
+			// each complete page within the existing authenticated IPC frame
+			// bound by returning fewer whole events from the same snapshot.
+			if body.Len() <= maxBody {
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusOK)
-				_, _ = w.Write(append(body, '\n'))
+				_, _ = w.Write(body.Bytes())
 				return
 			}
 			if len(events) <= 1 {
