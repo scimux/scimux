@@ -122,21 +122,7 @@ func (a *app) syncMirror(n *Node) {
 			_ = m.logw.Append(sessionlog.NewMeta(n.ID, n.Agent, n.Model, n.Effort, n.Dir))
 		}
 		if m.privateBaseline {
-			tl := a.tailerFor(n)
-			if tl == nil {
-				return
-			}
-			turns := tl.Poll()
-			tools := tl.ToolStamps()
-			used, win := tl.Usage()
-			info, err := os.Stat(tpath)
-			if err != nil {
-				return
-			}
-			m.path, m.tsize = tpath, info.Size()
-			m.mirrored, m.mirroredTools = len(turns), len(tools)
-			m.lastUsed, m.lastWin = used, win
-			m.privateBaseline = false
+			_ = a.initializePrivateMirrorBaseline(n, m, tpath)
 			return
 		}
 	} else if m.logw == nil || m.logw.Path != logPath {
@@ -195,6 +181,28 @@ func (a *app) syncMirror(n *Node) {
 	used, win := tl.Usage()
 	bd := tl.UsageBreakdown()
 	m.sync(a, n, tl.Path, turns, tools, used, win, bd, forceRemirror)
+}
+
+// initializePrivateMirrorBaseline records the provider transcript watermark
+// before a recovered worker is exposed as ready. It never writes transcript
+// content: only subsequent worker-owned events enter the private buffer.
+func (a *app) initializePrivateMirrorBaseline(n *Node, m *mirror, tpath string) bool {
+	tl := a.tailerFor(n)
+	if tl == nil {
+		return false
+	}
+	turns := tl.Poll()
+	tools := tl.ToolStamps()
+	used, win := tl.Usage()
+	info, err := os.Stat(tpath)
+	if err != nil {
+		return false
+	}
+	m.path, m.tsize = tpath, info.Size()
+	m.mirrored, m.mirroredTools = len(turns), len(tools)
+	m.lastUsed, m.lastWin = used, win
+	m.privateBaseline = false
+	return true
 }
 
 // sync appends any new turns/tools/usage to the log and re-persists the

@@ -53,6 +53,33 @@ func TestPrivateWorkerLaunchPolicyBindsMirrorToCanonicalMemory(t *testing.T) {
 	}
 }
 
+func TestPrivateMirrorBaselineWaitsForTranscriptAvailability(t *testing.T) {
+	a := mirrorTestApp(t)
+	const nodeID = "private-baseline-wait"
+	memory := sessionlog.NewMemory()
+	a.mirrors[nodeID] = &mirror{private: true, privateBaseline: true, logw: &sessionlog.Writer{Memory: memory}}
+	n := &Node{ID: nodeID, Agent: "claude", Transcript: filepath.Join(t.TempDir(), "not-yet-created.jsonl")}
+	a.syncMirror(n)
+	if got := a.mirrors[nodeID]; got == nil || !got.private || !got.privateBaseline || got.logw == nil || got.logw.Memory != memory {
+		t.Fatalf("private baseline advanced without its transcript: %#v", got)
+	}
+	if _, err := os.Stat(a.sessionLogPath(nodeID)); !os.IsNotExist(err) {
+		t.Fatalf("private baseline failure created durable log: %v", err)
+	}
+}
+
+func TestPrivateMirrorBaselineDoesNotAdvanceWithoutTranscriptBinding(t *testing.T) {
+	a := mirrorTestApp(t)
+	memory := sessionlog.NewMemory()
+	m := &mirror{private: true, privateBaseline: true, logw: &sessionlog.Writer{Memory: memory}}
+	if a.initializePrivateMirrorBaseline(&Node{ID: "baseline-unbound"}, m, "/synthetic/transcript.jsonl") {
+		t.Fatal("private baseline advanced without a transcript binding")
+	}
+	if !m.privateBaseline || m.path != "" || m.mirrored != 0 {
+		t.Fatalf("unbound baseline changed mirror state: %#v", m)
+	}
+}
+
 func claudeTurn(role, text, ts string) string {
 	return fmt.Sprintf(`{"type":%q,"timestamp":%q,"message":{"role":%q,"content":%q}}`,
 		role, ts, role, text) + "\n"

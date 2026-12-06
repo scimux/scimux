@@ -395,6 +395,14 @@ func TestOneSessionOmittedRetryKeepsPrivatePolicyAndBuffer(t *testing.T) {
 	if _, _, _, _, _, err := h.ReadPrivateEvents(context.Background(), 0, 1, 0, 0); err != nil {
 		t.Fatalf("private memory after retry: %v", err)
 	}
+	saved := true
+	request.SaveHistory = &saved
+	if _, err := h.Launch(context.Background(), request); err == nil {
+		t.Fatal("same worker changed its immutable history policy")
+	}
+	if h.memoryLog == nil || p.memory != h.memoryLog {
+		t.Fatal("rejected policy change replaced the live private buffer")
+	}
 }
 
 func TestOneSessionHarnessRefusesPrivateHistoryWithoutMemoryManager(t *testing.T) {

@@ -534,9 +534,9 @@ func TestGenieAnswersReleaseOnlyCanonicalTerminalRateLimitError(t *testing.T) {
 }
 
 func TestGenieAnswersFailsClosedIfPrivateTerminalRecheckLosesOwner(t *testing.T) {
-	f := &fakeTmux{list: []string{"private-terminal"}, alive: map[string]bool{"private-terminal": true}}
+	f := &fakeTmux{list: []string{"node-private"}, alive: map[string]bool{"node-private": true}}
 	a := newTestApp(t, f)
-	n, bundle := seedPermClaude(t, a, "private-terminal", hookSIDOwn)
+	n, bundle := seedPermClaude(t, a, "node-private", hookSIDOwn)
 	n.Adopted = true // keep terminal transcript in the existing node while events stay worker-owned
 	transcriptPath := filepath.Join(bundle, "synthetic-private-terminal.jsonl")
 	transcriptText := "{\"type\":\"user\",\"timestamp\":\"2026-12-04T20:00:00Z\",\"message\":{\"role\":\"user\",\"content\":\"Synthetic marked question\"}}\n" +

@@ -495,6 +495,13 @@ func TestClaudeHookHistoryPolicyConfigurationNeedsCapabilityProof(t *testing.T) 
 	if err := os.Remove(marker); err != nil {
 		t.Fatal(err)
 	}
+	badBundle := filepath.Join(a.claudeHooksDir(), "hook-is-file")
+	if err := os.WriteFile(badBundle, []byte("synthetic"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.configureClaudeHookHistoryPolicy("node-1", "hook-is-file"); err == nil {
+		t.Fatal("non-directory hook bundle path did not fail closed")
+	}
 	missingTarget := filepath.Join(t.TempDir(), "not-created")
 	a.claudeHooksRoot = filepath.Dir(missingTarget)
 	if err := os.Symlink(missingTarget, filepath.Join(a.claudeHooksRoot, "hook-broken")); err != nil {
