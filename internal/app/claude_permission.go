@@ -476,7 +476,7 @@ func writeClaudePermFile(path string, v any) error {
 			}
 		}
 	}
-	if _, _, ok := permissionPayloadIdentity(path, claudeAskedDirName); ok {
+	if bundle, _, ok := permissionPayloadIdentity(path, claudeAskedDirName); ok {
 		if notice, valid := v.(claudeAskedNotice); valid {
 			// claudeAskedNotice is already a bounded, content-free control
 			// projection: it contains only fixed classifier metadata and a
@@ -484,6 +484,14 @@ func writeClaudePermFile(path string, v any) error {
 			// private mode because claude_asked.go owns its TTL and attention
 			// ordering through the existing typed reader.
 			raw, _ = json.Marshal(notice)
+		} else {
+			_, private, policyErr := privateClaudeHookPolicy(bundle)
+			if policyErr != nil {
+				return policyErr
+			}
+			if private {
+				return fmt.Errorf("private history: untyped Claude asked notice refused")
+			}
 		}
 	}
 	if epoch, valid := v.(claudeVisibleEpoch); valid && filepath.Base(path) == "visible.json" && filepath.Base(filepath.Dir(path)) == "perm" {
