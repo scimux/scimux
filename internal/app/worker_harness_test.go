@@ -90,6 +90,23 @@ func TestClaudeHarnessStopWithoutLaunchReturnsPromptly(t *testing.T) {
 	}
 }
 
+func TestClaudeHarnessOwnsPrivateHookMemoryRelay(t *testing.T) {
+	dataDir := t.TempDir()
+	harness, err := newProductionSessionHarness(sessionWorkerConfig{
+		DataDir: dataDir, Home: dataDir, Socket: "worker-claude-hook-memory", NodeID: "node-claude-hook-memory",
+		Identity: sessionworker.Identity{WorkerID: "worker-claude-hook-memory", Agent: "claude", Build: "test"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := harness.(sessionworker.ClaudeHookPayloadOwner); !ok {
+		t.Fatal("Claude worker does not own the authenticated hook-payload memory relay")
+	}
+	if err := harness.Stop(context.Background(), false); err != nil {
+		t.Fatal(err)
+	}
+}
+
 type contractProc struct {
 	stubProc
 	launchArgs []string
