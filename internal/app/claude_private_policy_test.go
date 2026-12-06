@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/scimux/scimux/internal/sessionlog"
 )
@@ -137,5 +138,143 @@ func TestClaudeHookHistoryPolicyConfigurationNeedsCapabilityProof(t *testing.T) 
 	}
 	if _, private, err := privateClaudeHookPolicy(bundle); err != nil || !private {
 		t.Fatalf("published private policy = %v %v", private, err)
+	}
+}
+
+func TestPrivateClaudeTypedReadersFailClosedWithoutLiveOwner(t *testing.T) {
+	bundle := interactionBundle(t)
+	if err := os.MkdirAll(filepath.Join(bundle, "perm", "req"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(bundle, "perm", "ans"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(bundle, "perm", "interact", "req"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(bundle, "perm", "interact", "ans"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(bundle, "perm", "interact", "standing"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(bundle, "perm"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(bundle, "elicitation", "active"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	enablePrivateHookMemoryFixture(t, bundle)
+	const id = "request-1"
+	if err := writeClaudePermFile(filepath.Join(bundle, "perm", "req", id+".json"), claudePermRequest{Lease: "lease", ID: id}); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeClaudePermFile(filepath.Join(bundle, "perm", "ans", id+".json"), claudePermAnswer{Lease: "lease", ID: id}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := readClaudePermRequestFile(filepath.Join(bundle, "perm", "req", id+".json")); !ok {
+		t.Fatal("private request did not hydrate while worker was live")
+	}
+	if _, ok := readClaudePermAnswer(filepath.Join(bundle, "perm", "ans", id+".json")); !ok {
+		t.Fatal("private answer did not hydrate while worker was live")
+	}
+	standing := claudeStandingQuestion{ID: id, SessionID: hookSIDOwn, BundleID: filepath.Base(bundle), Tool: "AskUserQuestion", Digest: "synthetic-digest", Status: standingOutstanding}
+	if err := writeClaudePermFile(filepath.Join(bundle, "perm", "interact", "standing", id+".json"), standing); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := readStandingQuestion(bundle, id); !ok {
+		t.Fatal("private standing question did not hydrate while worker was live")
+	}
+	if err := publishInteractionRequest(bundle, claudePermissionEvent{SessionID: hookSIDOwn, ToolName: "AskUserQuestion"}, id, claudeInteractionModel{Tool: "AskUserQuestion", Original: json.RawMessage(`{"question":"synthetic"}`)}, time.Now(), time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readInteractionRequest(bundle, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := privateClaudePayloadPutLocal(bundle, "interaction-answer", id, []byte(`{"answer":"synthetic"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readInteractionAns(bundle, id); err != nil {
+		t.Fatal(err)
+	}
+	const title = "synthetic title"
+	if err := writeClaudePermFile(filepath.Join(bundle, "perm", "visible.json"), claudeVisibleEpoch{Epoch: "epoch-1", Session: hookSIDOwn, Title: title}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := readClaudeVisibleEpoch(filepath.Join(bundle, "perm")); !ok {
+		t.Fatal("private visible epoch did not hydrate while worker was live")
+	}
+	e := claudeElicitationEvent{HookEventName: "Elicitation", SessionID: hookSIDOwn, Server: "synthetic", Message: "synthetic message", Mode: "form", ObservedAt: time.Now().UTC()}
+	if err := publishClaudeElicitation(bundle, e); err != nil {
+		t.Fatal(err)
+	}
+	if len(readClaudeElicitationFiles(bundle, time.Now())) != 1 {
+		t.Fatal("private elicitation did not hydrate while worker was live")
+	}
+	claudeHookPayloadRAMs.Delete(bundle) // model worker death: there is no disk fallback.
+	clearPrivateClaudePayloads(bundle)
+	if _, ok := readClaudePermRequestFile(filepath.Join(bundle, "perm", "req", id+".json")); ok {
+		t.Fatal("request was read from its content-free envelope after owner loss")
+	}
+	if _, ok := readClaudePermAnswer(filepath.Join(bundle, "perm", "ans", id+".json")); ok {
+		t.Fatal("answer was read from its content-free envelope after owner loss")
+	}
+	if _, ok := readStandingQuestion(bundle, id); ok {
+		t.Fatal("standing question was read after owner loss")
+	}
+	if _, err := readInteractionRequest(bundle, id); err == nil {
+		t.Fatal("interaction request read succeeded after owner loss")
+	}
+	if _, err := readInteractionAns(bundle, id); err == nil {
+		t.Fatal("interaction answer read succeeded after owner loss")
+	}
+	if _, ok := readClaudeVisibleEpoch(filepath.Join(bundle, "perm")); ok {
+		t.Fatal("visible title was read from envelope after owner loss")
+	}
+	if got := readClaudeElicitationFiles(bundle, time.Now()); len(got) != 0 {
+		t.Fatalf("elicitation payload survived worker loss: %#v", got)
+	}
+}
+
+func TestClaudeEnvelopeWritersHandleExistingTempAndRenameTargets(t *testing.T) {
+	for name, write := range map[string]func(string, []byte) error{
+		"notification": writeClaudeNotifyEnvelope,
+		"elicitation":  writeClaudeElicitationEnvelope,
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			target := filepath.Join(dir, "record.json")
+			if err := write(target, []byte(`{"ok":true}`)); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(target+".tmp", nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := write(target, []byte(`{"second":true}`)); err == nil {
+				t.Fatal("existing temporary file was overwritten")
+			}
+			if err := os.Remove(target + ".tmp"); err != nil {
+				t.Fatal(err)
+			}
+			dest := filepath.Join(dir, "directory")
+			if err := os.Mkdir(dest, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := write(dest, []byte(`{"rename":"fails"}`)); err == nil {
+				t.Fatal("rename over a directory unexpectedly succeeded")
+			}
+			if _, err := os.Stat(dest + ".tmp"); !os.IsNotExist(err) {
+				t.Fatalf("failed rename temp cleanup: %v", err)
+			}
+		})
+	}
+	if err := writeClaudeNotifyEnvelope(filepath.Join(t.TempDir(), "missing", "notify.json"), []byte(`{}`)); err == nil {
+		t.Fatal("missing parent accepted")
+	}
+	if err := writeClaudeElicitationEnvelope(filepath.Join(t.TempDir(), "missing", "elicitation.json"), []byte(`{}`)); err == nil {
+		t.Fatal("missing parent accepted")
+	}
+	if err := writeClaudePermFile(filepath.Join(t.TempDir(), "private", "perm", "req", "request-1.json"), make(chan int)); err == nil {
+		t.Fatal("unmarshalable permission value accepted")
 	}
 }
