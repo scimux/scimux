@@ -236,3 +236,24 @@ func TestPrivateClaudeInteractionAndStandingPayloadsUseWorkerRAM(t *testing.T) {
 		t.Fatalf("persisted interaction request envelope size = %v, %v", info, err)
 	}
 }
+
+func TestPrivateClaudeInteractionRequestRejectsMalformedAndDuplicateWrites(t *testing.T) {
+	bundle := interactionBundle(t)
+	enablePrivateHookMemoryFixture(t, bundle)
+	ev := claudePermissionEvent{SessionID: hookSIDOwn, ToolName: "AskUserQuestion"}
+	bad := claudeInteractionModel{Tool: "AskUserQuestion", Original: json.RawMessage(`not-json`)}
+	if err := publishInteractionRequest(bundle, ev, "bad-request", bad, time.Now(), time.Minute); err == nil {
+		t.Fatal("malformed original interaction payload was published")
+	}
+	good := claudeInteractionModel{Tool: "AskUserQuestion", Original: json.RawMessage(`{"question":"synthetic"}`)}
+	if err := publishInteractionRequest(bundle, ev, "duplicate-request", good, time.Now(), time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if err := publishInteractionRequest(bundle, ev, "duplicate-request", good, time.Now(), time.Minute); err == nil {
+		t.Fatal("duplicate request envelope overwrote the current request")
+	}
+	claudeHookPayloadRAMs.Delete(bundle)
+	if err := publishInteractionRequest(bundle, ev, "owner-gone", good, time.Now(), time.Minute); err == nil {
+		t.Fatal("private request fell back to disk after owner loss")
+	}
+}
