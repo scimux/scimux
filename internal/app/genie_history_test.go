@@ -172,6 +172,20 @@ func TestWorkerManagerPrivateEventsDiscardsPartialSnapshotOnLateOwnerFailure(t *
 	}
 }
 
+func TestCollectPrivateEventsTerminatesAtItsPageBound(t *testing.T) {
+	calls := 0
+	got, err := collectPrivateEvents(1, func(after int, epoch uint64, end int) (sessionworker.PrivateEventsPage, error) {
+		calls++
+		if after != 0 || epoch != 0 || end != 0 {
+			t.Fatalf("first page request = %d/%d/%d", after, epoch, end)
+		}
+		return sessionworker.PrivateEventsPage{Events: []sessionlog.Event{{T: "assistant", Text: "synthetic page"}}, Next: 1, Epoch: 1, End: 2}, nil
+	})
+	if err == nil || got != nil || calls != 1 {
+		t.Fatalf("bounded snapshot = %#v, %v, page calls=%d", got, err, calls)
+	}
+}
+
 func TestGenieSessionEventsDoesNotCreateDiskWhenPrivateWorkerIsUnavailable(t *testing.T) {
 	a := &app{sessionsDir: t.TempDir()}
 	private := false

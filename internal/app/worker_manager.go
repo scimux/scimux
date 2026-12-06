@@ -468,17 +468,27 @@ func (m *workerManager) PrivateEvents(nodeID string) ([]sessionlog.Event, error)
 	if !m.supports(nodeID, sessionworker.CapabilityPrivateHistoryV1) {
 		return nil, errors.New("private history unsupported by session worker")
 	}
-	var events []sessionlog.Event
-	after := 0
-	var epoch uint64
-	end := 0
-	for pages := 0; pages < 1<<20; pages++ {
+	return collectPrivateEvents(1<<20, func(after int, epoch uint64, end int) (sessionworker.PrivateEventsPage, error) {
 		var page sessionworker.PrivateEventsPage
 		err := m.withClient(nodeID, func(ctx context.Context, client *sessionworker.Client) error {
 			var err error
 			page, err = client.PrivateEvents(ctx, after, epoch, end)
 			return err
 		})
+		return page, err
+	})
+}
+
+// collectPrivateEvents applies one coherent cursor/epoch snapshot policy to
+// every worker transport. Production retains the existing generous history
+// bound; a smaller bound lets tests exercise the terminal guard directly.
+func collectPrivateEvents(maxPages int, readPage func(int, uint64, int) (sessionworker.PrivateEventsPage, error)) ([]sessionlog.Event, error) {
+	var events []sessionlog.Event
+	after := 0
+	var epoch uint64
+	end := 0
+	for pages := 0; pages < maxPages; pages++ {
+		page, err := readPage(after, epoch, end)
 		if err != nil {
 			return nil, err
 		}
