@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -129,6 +130,58 @@ func TestPrivateClaudePayloadMemoryEnforcesValidationAndLifecycleCaps(t *testing
 	clearPrivateClaudePayloads(filepath.Join(bundle, "missing"))
 	if _, found := privateClaudePayloadReadLocal(bundle, "bad", "id"); found {
 		t.Fatal("invalid kind read succeeded")
+	}
+}
+
+func TestClaudeHarnessTypedPayloadAPIRequiresMemoryAndHookOwner(t *testing.T) {
+	var nilHarness *claudeSessionHarness
+	if nilHarness.hookBundlePath() != "" {
+		t.Fatal("nil harness returned a hook bundle")
+	}
+	if err := nilHarness.PutClaudeHookPayload(context.Background(), "notification", "id", json.RawMessage(`{}`)); err == nil {
+		t.Fatal("nil harness accepted a private payload")
+	}
+	if _, _, err := nilHarness.ReadClaudeHookPayload(context.Background(), "notification", "id"); err == nil {
+		t.Fatal("nil harness read a private payload")
+	}
+	if err := nilHarness.DeleteClaudeHookPayload(context.Background(), "notification", "id"); err == nil {
+		t.Fatal("nil harness deleted a private payload")
+	}
+	h := &claudeSessionHarness{memoryLog: sessionlog.NewMemory()}
+	if err := h.PutClaudeHookPayload(context.Background(), "notification", "id", json.RawMessage(`{}`)); err == nil {
+		t.Fatal("harness without a node accepted a private payload")
+	}
+	if _, _, err := h.ReadClaudeHookPayload(context.Background(), "notification", "id"); err == nil {
+		t.Fatal("harness without a node read a private payload")
+	}
+	if err := h.DeleteClaudeHookPayload(context.Background(), "notification", "id"); err == nil {
+		t.Fatal("harness without a node deleted a private payload")
+	}
+	a := newTestApp(t, &fakeTmux{})
+	h = &claudeSessionHarness{app: a, nodeID: "node-1", memoryLog: sessionlog.NewMemory()}
+	if err := h.PutClaudeHookPayload(context.Background(), "notification", "id", json.RawMessage(`{}`)); err == nil {
+		t.Fatal("harness without a hook identity accepted a private payload")
+	}
+	if _, _, err := h.ReadClaudeHookPayload(context.Background(), "notification", "id"); err == nil {
+		t.Fatal("harness without a hook identity read a private payload")
+	}
+	if err := h.DeleteClaudeHookPayload(context.Background(), "notification", "id"); err == nil {
+		t.Fatal("harness without a hook identity deleted a private payload")
+	}
+	a.mu.Lock()
+	a.claudeHooks = map[string]string{h.nodeID: "hook-payload-api"}
+	a.mu.Unlock()
+	if _, _, err := h.ReadClaudeHookPayload(context.Background(), "invalid", "id"); err == nil {
+		t.Fatal("invalid hook payload kind accepted")
+	}
+	if _, _, err := h.ReadClaudeHookPayload(context.Background(), "notification", "../id"); err == nil {
+		t.Fatal("invalid hook payload id accepted")
+	}
+	if err := h.PutClaudeHookPayload(context.Background(), "notification", "id", json.RawMessage(`{}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.DeleteClaudeHookPayload(context.Background(), "notification", "id"); err != nil {
+		t.Fatal(err)
 	}
 }
 
