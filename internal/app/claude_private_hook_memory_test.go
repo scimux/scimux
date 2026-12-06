@@ -231,6 +231,20 @@ func TestPrivateClaudeNotificationAndElicitationPayloadsUseWorkerRAM(t *testing.
 	if len(files) != 1 || files[0].rec.Message != elicitationCanary || !strings.Contains(files[0].rec.URL, elicitationCanary) {
 		t.Fatalf("typed elicitation reader = %#v", files)
 	}
+	privateClaudePayloadDeleteLocal(notify, "elicitation", files[0].rec.Nonce)
+	if got := readClaudeElicitationFiles(notify, time.Now()); len(got) != 0 {
+		t.Fatalf("content-free elicitation envelope hydrated without worker payload: %#v", got)
+	}
+	if err := removeClaudeElicitationFile(files[0].path); err != nil {
+		t.Fatalf("remove content-free elicitation envelope: %v", err)
+	}
+	malformedPath := filepath.Join(notify, "elicitation", "active", "malformed.json")
+	if err := os.WriteFile(malformedPath, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := readClaudeElicitationFiles(notify, time.Now()); len(got) != 0 {
+		t.Fatalf("malformed legacy elicitation record was hydrated: %#v", got)
+	}
 }
 
 func TestPrivateClaudeInteractionAndStandingPayloadsUseWorkerRAM(t *testing.T) {
