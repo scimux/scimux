@@ -61,6 +61,53 @@ func TestPrivateClaudeHookPolicyRequiresAnOwnerAndValidMarker(t *testing.T) {
 	}
 }
 
+func TestPrivateClaudeHookClientRejectsWorkerIdentityMismatch(t *testing.T) {
+	data := t.TempDir()
+	if err := os.Chmod(data, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const nodeID = "identity-fence"
+	bundle := filepath.Join(data, "bundle")
+	if err := os.Mkdir(bundle, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bundle, "private-history"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writePrivateHookCaps(t, bundle, claudeHookCapabilities{PrivateHistory: true, NodeID: nodeID, DataDir: data})
+	serverIdentity := sessionworker.Identity{WorkerID: "actual-worker", Agent: "claude", Build: "test"}
+	harness := &claudeSessionHarness{nodeID: nodeID, memoryLog: sessionlog.NewMemory()}
+	serverDir, err := os.MkdirTemp("/tmp", "ghid-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(serverDir) })
+	server, err := sessionworker.Listen(serverDir, serverIdentity, harness)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = server.Close() })
+	registration, err := sessionworker.Claim(data, nodeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer registration.Close()
+	locator := sessionworker.Locator{
+		Identity: sessionworker.Identity{WorkerID: "different-worker", Agent: "claude", Build: "test"},
+		NodeID:   nodeID, PID: os.Getpid(), Link: server.Link(),
+	}
+	if err := registration.Publish(locator); err != nil {
+		t.Fatal(err)
+	}
+	client, private, err := privateClaudeHookClient(bundle)
+	if client != nil {
+		_ = client.Close()
+	}
+	if err == nil || !private {
+		t.Fatalf("mismatched worker identity accepted: client=%v private=%v err=%v", client != nil, private, err)
+	}
+}
+
 func TestPrivateClaudePayloadPutRejectsMissingBundleBeforeAllocatingMemory(t *testing.T) {
 	if err := privateClaudePayloadPutLocal("", "notification", "request-1", []byte(`{"synthetic":true}`)); err == nil {
 		t.Fatal("private hook payload accepted without a bundle owner")
