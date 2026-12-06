@@ -238,6 +238,11 @@ func TestProtocolRoundTripCoversCurrentHarnessContract(t *testing.T) {
 	if err != nil || len(first.Events)+len(second.Events) != 3 || second.Next != 3 || !second.Done || first.Events[0].Text != large+"a" || second.Events[len(second.Events)-1].Text != large+"c" {
 		t.Fatalf("large private snapshot did not preserve all events: first=%d second=%d err=%v", len(first.Events), len(second.Events), err)
 	}
+	h.private = []sessionlog.Event{{T: "assistant", Text: strings.Repeat("<", 400000)}}
+	htmlPage, err := client.PrivateEvents(ctx, 0, 0, 0)
+	if err != nil || len(htmlPage.Events) != 1 || htmlPage.Events[0].Text != h.private[0].Text || !htmlPage.Done {
+		t.Fatalf("HTML-heavy event was not returned whole within the frame: page events=%d err=%v", len(htmlPage.Events), err)
+	}
 	if err := client.Stop(ctx, true); err != nil {
 		t.Fatal(err)
 	}
