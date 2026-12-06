@@ -463,19 +463,16 @@ func writeClaudePermFile(path string, v any) error {
 		if private {
 			switch value := v.(type) {
 			case claudePermRequest:
-				raw, err = json.Marshal(struct {
+				raw, _ = json.Marshal(struct {
 					Lease string `json:"lease"`
 					ID    string `json:"id"`
 					At    string `json:"at"`
 				}{value.Lease, value.ID, value.At})
 			case claudePermAnswer:
-				raw, err = json.Marshal(struct {
+				raw, _ = json.Marshal(struct {
 					Lease string `json:"lease"`
 					ID    string `json:"id"`
 				}{value.Lease, value.ID})
-			}
-			if err != nil {
-				return err
 			}
 		}
 	}
@@ -486,10 +483,7 @@ func writeClaudePermFile(path string, v any) error {
 			// digest, never ToolInput or question text. Preserve this schema in
 			// private mode because claude_asked.go owns its TTL and attention
 			// ordering through the existing typed reader.
-			raw, err = json.Marshal(notice)
-			if err != nil {
-				return err
-			}
+			raw, _ = json.Marshal(notice)
 		}
 	}
 	if epoch, valid := v.(claudeVisibleEpoch); valid && filepath.Base(path) == "visible.json" && filepath.Base(filepath.Dir(path)) == "perm" {
@@ -499,13 +493,10 @@ func writeClaudePermFile(path string, v any) error {
 			return relayErr
 		}
 		if private {
-			raw, err = json.Marshal(struct {
+			raw, _ = json.Marshal(struct {
 				Epoch   string `json:"epoch"`
 				Session string `json:"session,omitempty"`
 			}{epoch.Epoch, epoch.Session})
-			if err != nil {
-				return err
-			}
 		}
 	}
 	if standing, valid := v.(claudeStandingQuestion); valid && filepath.Base(filepath.Dir(path)) == "standing" && filepath.Base(filepath.Dir(filepath.Dir(path))) == "interact" {
@@ -515,14 +506,11 @@ func writeClaudePermFile(path string, v any) error {
 			return relayErr
 		}
 		if private {
-			raw, err = json.Marshal(struct {
+			raw, _ = json.Marshal(struct {
 				ID        string `json:"id"`
 				SessionID string `json:"session_id"`
 				Status    string `json:"status"`
 			}{standing.ID, standing.SessionID, standing.Status})
-			if err != nil {
-				return err
-			}
 		}
 	}
 	return writeClaudePermFileBytes(path, raw)
