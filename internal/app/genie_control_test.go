@@ -17,6 +17,9 @@ func TestGenieWaitForTurnSettlementHandlesNilAndCanceledOwner(t *testing.T) {
 	if !(*app)(nil).genieWaitForTurnSettlement(context.Background(), &Node{ID: "node"}) {
 		t.Fatal("nil app retained an unowned turn")
 	}
+	if !newTestApp(t, &fakeTmux{}).genieWaitForTurnSettlement(context.Background(), &Node{ID: "native", Agent: "claude"}) {
+		t.Fatal("native Claude without a worker manager retained an unowned turn")
+	}
 	a := newTestApp(t, &fakeTmux{})
 	proc := &genieCountingProc{stubProc: &stubProc{}}
 	proc.setLive("active")
@@ -156,6 +159,34 @@ func TestGenieStopWaitsForTurnSettlementBeforeReset(t *testing.T) {
 	}
 	if clears, _ := proc.actions(); clears != 1 {
 		t.Fatalf("clear calls = %d, want one after settlement", clears)
+	}
+}
+
+func TestGenieStopKeepsBusyLeaseWhenTurnDoesNotSettle(t *testing.T) {
+	a := newTestApp(t, &fakeTmux{})
+	proc := &genieCountingProc{stubProc: &stubProc{}}
+	proc.setLive("active")
+	a.testProc = proc
+	g, err := a.createGenie(genieInput{Name: "Ada", Harness: "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := a.genieWarmStart(g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !a.genieBeginTurn(g.ID) {
+		t.Fatal("begin synthetic turn")
+	}
+	a.genieSetTurnStart(g.ID, n.ID, 0)
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Millisecond)
+	defer cancel()
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8787/api/genies/ada/stop", nil).WithContext(ctx)
+	req.Header.Set("X-Scimux-CSRF", csrfToken)
+	rec := httptest.NewRecorder()
+	newTestHandler(t, a).ServeHTTP(rec, req)
+	if rec.Code != http.StatusConflict || !a.genieIsBusy(g.ID) {
+		t.Fatalf("unsettled stop = %d %s busy=%v; want 409 with lease retained", rec.Code, rec.Body, a.genieIsBusy(g.ID))
 	}
 }
 
