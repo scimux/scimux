@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	cryptorand "crypto/rand"
 	"encoding/json"
 	"io"
 	"os"
@@ -236,6 +237,29 @@ func TestRemoveClaudeElicitationFileReadsEnvelopeBeforeRemoving(t *testing.T) {
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("elicitation envelope remains: %v", err)
 	}
+	if err := removeClaudeElicitationFile(filepath.Join(bundle, "elicitation", "active", "missing.json")); err != nil {
+		t.Fatalf("remove missing elicitation envelope: %v", err)
+	}
+}
+
+func TestPrivateElicitationEnvelopeWriteFailureStaysFailClosed(t *testing.T) {
+	bundle := elicitationHookBundle(t)
+	enablePrivateHookMemoryFixture(t, bundle)
+	const nonce = "abababababababababababababababab"
+	tmpPath := filepath.Join(bundle, "elicitation", "active", nonce+".json.tmp")
+	if err := os.WriteFile(tmpPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oldReader := cryptorand.Reader
+	cryptorand.Reader = bytes.NewReader(bytes.Repeat([]byte{0xab}, 16))
+	defer func() { cryptorand.Reader = oldReader }()
+	err := publishClaudeElicitation(bundle, claudeElicitationEvent{
+		SessionID: hookSIDOwn, Server: "synthetic-server", Message: "PRIVATE_ELICITATION_WRITE_FAILURE", Mode: "form",
+	})
+	if err == nil || err != errClaudeHookRejected {
+		t.Fatalf("private envelope write failure = %v", err)
+	}
+	assertTreeOmitsCanary(t, bundle, "PRIVATE_ELICITATION_WRITE_FAILURE")
 }
 
 func TestClaudeElicitationHookURLModePersistsValidatedURLOnly(t *testing.T) {

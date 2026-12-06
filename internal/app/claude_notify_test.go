@@ -29,6 +29,18 @@ func (fixedClaudeRandom) Read(p []byte) (int, error) {
 	return len(p), nil
 }
 
+func TestClearClaudeVisibleEpochDeletesMalformedControlEnvelope(t *testing.T) {
+	perm := t.TempDir()
+	path := claudeVisibleEpochPath(perm)
+	if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	clearClaudeVisibleEpoch(perm)
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("malformed visible epoch remains: %v", err)
+	}
+}
+
 func TestRunClaudeNotifyHookWritesPermissionPrompt(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(dir, "notify"), 0o700); err != nil {

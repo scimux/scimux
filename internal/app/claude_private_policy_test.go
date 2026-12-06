@@ -122,6 +122,50 @@ func TestPrivateClaudeHookClientRejectsWorkerIdentityMismatch(t *testing.T) {
 	}
 }
 
+type legacyClaudeHookHarness struct{ sessionworker.Harness }
+
+func TestPrivateClaudeHookClientRefusesWorkerWithoutMemoryCapability(t *testing.T) {
+	data := t.TempDir()
+	if err := os.Chmod(data, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const nodeID = "unsupported-hook-relay"
+	bundle := filepath.Join(data, "bundle")
+	if err := os.Mkdir(bundle, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bundle, "private-history"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writePrivateHookCaps(t, bundle, claudeHookCapabilities{PrivateHistory: true, NodeID: nodeID, DataDir: data})
+	serverDir, err := os.MkdirTemp("/tmp", "ghcap-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(serverDir) })
+	identity := sessionworker.Identity{WorkerID: "unsupported-owner", Agent: "claude", Build: "test"}
+	server, err := sessionworker.Listen(serverDir, identity, &legacyClaudeHookHarness{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = server.Close() })
+	registration, err := sessionworker.Claim(data, nodeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer registration.Close()
+	if err := registration.Publish(sessionworker.Locator{Identity: identity, NodeID: nodeID, PID: os.Getpid(), Link: server.Link()}); err != nil {
+		t.Fatal(err)
+	}
+	client, private, err := privateClaudeHookClient(bundle)
+	if client != nil {
+		_ = client.Close()
+	}
+	if err == nil || !private || !strings.Contains(err.Error(), "private Claude hook relay unsupported") {
+		t.Fatalf("unsupported private hook relay = client %v private %v err %v", client != nil, private, err)
+	}
+}
+
 func TestPrivateClaudePayloadPutRejectsMissingBundleBeforeAllocatingMemory(t *testing.T) {
 	if err := privateClaudePayloadPutLocal("", "notification", "request-1", []byte(`{"synthetic":true}`)); err == nil {
 		t.Fatal("private hook payload accepted without a bundle owner")

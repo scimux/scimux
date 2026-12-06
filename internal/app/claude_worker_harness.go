@@ -888,17 +888,8 @@ func (a *app) configureClaudeHookHistoryPolicy(nodeID, hookID string) error {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	} else {
-		markerFile, createErr := os.OpenFile(marker, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-		if createErr != nil {
-			return createErr
-		}
-		if createErr = markerFile.Chmod(0o600); createErr == nil {
-			createErr = markerFile.Close()
-		} else {
-			_ = markerFile.Close()
-		}
-		if createErr != nil {
-			return createErr
+		if err := writeClaudePermFileBytes(marker, nil); err != nil {
+			return err
 		}
 	}
 	caps, ok := readClaudeHookCapabilities(bundle)

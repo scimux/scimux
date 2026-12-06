@@ -153,6 +153,37 @@ func TestPrivateAskedNoticeRejectsUntypedConversationPayload(t *testing.T) {
 	assertTreeOmitsCanary(t, bundle, canary)
 }
 
+func TestOrdinaryAskedWriterAndUncertainPrivatePolicyBranches(t *testing.T) {
+	ordinary := interactionBundle(t)
+	asked := filepath.Join(ordinary, "perm", claudeAskedDirName)
+	if err := os.MkdirAll(asked, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ordinaryPath := claudeAskedPath(filepath.Join(ordinary, "perm"), "ordinary")
+	if err := writeClaudePermFile(ordinaryPath, map[string]string{"question": "synthetic ordinary notice"}); err != nil {
+		t.Fatalf("ordinary writer behavior changed: %v", err)
+	}
+	if raw, err := os.ReadFile(ordinaryPath); err != nil || !bytes.Contains(raw, []byte("synthetic ordinary notice")) {
+		t.Fatalf("ordinary notice = %s, %v", raw, err)
+	}
+
+	uncertain := interactionBundle(t)
+	uncertainAsked := filepath.Join(uncertain, "perm", claudeAskedDirName)
+	if err := os.MkdirAll(uncertainAsked, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(uncertain, "private-history"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	uncertainPath := claudeAskedPath(filepath.Join(uncertain, "perm"), "uncertain")
+	if err := writeClaudePermFile(uncertainPath, map[string]string{"question": "synthetic uncertain notice"}); err == nil {
+		t.Fatal("uncertain private policy allowed an untyped asked payload")
+	}
+	if _, err := os.Stat(uncertainPath); !os.IsNotExist(err) {
+		t.Fatalf("uncertain policy wrote an asked payload: %v", err)
+	}
+}
+
 func TestPrivateClaudePermissionWriteFailsClosedWhenWorkerPayloadCapacityIsFull(t *testing.T) {
 	bundle := interactionBundle(t)
 	enablePrivateHookMemoryFixture(t, bundle)
