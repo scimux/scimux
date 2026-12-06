@@ -1345,6 +1345,7 @@ folder; the Genie session log is retained.
 {"genies": [
   {"id": "genie-0f3a9c21d4b7e610", "name": "Ada", "harness": "claude",
    "model": "haiku", "effort": "low", "auto_approve": false, "default": true,
+   "save_history": true,
    "scratch_dir": "/home/ada/.scimux/genies/genie-0f3a9c21d4b7e610/scratch",
    "node_id": "", "nodes": ["node-0c1d2e3f4a5b6c7d"], "trust_needed": false}
 ]}
@@ -1354,7 +1355,8 @@ folder; the Genie session log is retained.
 folder's workspace trust (GN-2); `nodes` lists every warm node the Genie has
 used, oldest first.
 
-`save_history` is returned on each Genie record. `POST` takes
+New Genie records include `save_history`; older stored records may omit it,
+which means history saving is enabled. `POST` takes
 `{"name","harness","model","effort","auto_approve","default","save_history"}`
 and answers `201` with the record. `save_history` defaults to `true` when
 omitted or null. `PUT /api/genies/{id}` may omit or send null for this field,
@@ -1392,8 +1394,9 @@ Rules, in this order, each refused with `400` and one reason in
 means the harness default. A `default` of `true` clears the default on every
 other Genie. An unknown `id` is `404`; a body that is not a JSON object is `400`.
 A `genies.json` that cannot be read is `500` and is never overwritten.
-`DELETE` stops the Genie's warm session, removes its record and its scratch
-folder, and keeps its session log (searchable in Find, hidden from Activities).
+`DELETE` stops the Genie's warm session, removes its record and scratch folder,
+and keeps its existing session log. Saved log content remains searchable in
+Find; events from an opted-out Genie were never indexed or added to that log.
 
 ### `POST /api/genies/{name}/warm`
 

@@ -54,7 +54,11 @@ created with that setting disabled keeps new scimux conversation events only
 in its live worker's memory; edit the Genie to see the saved choice, then
 recreate it to choose differently. The setting is on by default and cannot be
 changed after creation. Unsupported workers refuse the private-history launch.
-An older scimux binary that ignores this setting is not a privacy guarantee.
+A surviving worker keeps its buffer across web or muxer restarts; worker exit
+loses it, and recovery never replays provider transcripts into saved history.
+Provider-native records and deliberate note/file saves are outside this
+setting; automatic scimux asset capture is suppressed. An older scimux binary
+that ignores this setting is not a privacy guarantee.
 
 ## Supported agent harnesses
 

@@ -59,6 +59,20 @@ func TestPrivateClaudeHookPolicyRequiresAnOwnerAndValidMarker(t *testing.T) {
 	if _, private, err := privateClaudeHookPolicy(bundle); err == nil || !private {
 		t.Fatalf("invalid owner did not fail closed: private=%v err=%v", private, err)
 	}
+	legacy := t.TempDir()
+	if client, private, err := privateClaudeHookClient(legacy); err != nil || private || client != nil {
+		t.Fatalf("legacy hook client = %v %v %v", client, private, err)
+	}
+	if private, err := privateClaudeHookDelete(legacy, "notification", "id"); err != nil || private {
+		t.Fatalf("legacy hook delete = %v %v", private, err)
+	}
+	fileBundle := filepath.Join(t.TempDir(), "bundle-file")
+	if err := os.WriteFile(fileBundle, []byte("synthetic"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, private, err := privateClaudeHookPolicy(fileBundle); err == nil || !private {
+		t.Fatalf("non-directory hook bundle did not fail closed: private=%v err=%v", private, err)
+	}
 }
 
 func TestPrivateClaudeHookClientRejectsWorkerIdentityMismatch(t *testing.T) {
@@ -178,6 +192,28 @@ func TestPrivateClaudePayloadMemoryEnforcesValidationAndLifecycleCaps(t *testing
 	clearPrivateClaudePayloads(filepath.Join(bundle, "missing"))
 	if _, found := privateClaudePayloadReadLocal(bundle, "bad", "id"); found {
 		t.Fatal("invalid kind read succeeded")
+	}
+}
+
+func TestPrivateClaudeHookDeleteFailsWhenWorkerOwnerIsUnavailable(t *testing.T) {
+	bundle := t.TempDir()
+	writePrivateHookCaps(t, bundle, claudeHookCapabilities{PrivateHistory: true, Exec: "/synthetic", NodeID: "owner-gone", DataDir: t.TempDir()})
+	if err := os.WriteFile(filepath.Join(bundle, "private-history"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	claudeHookPayloadRAMs.Delete(bundle)
+	private, err := privateClaudeHookDelete(bundle, "notification", "request-id")
+	if err == nil || !private {
+		t.Fatalf("delete without a live owner = private %v, err %v", private, err)
+	}
+}
+
+func TestClaudePrivateTypedPermissionReadersRejectUnidentifiedPaths(t *testing.T) {
+	if _, ok := readClaudePermAnswer(filepath.Join(t.TempDir(), "not-an-answer.json")); ok {
+		t.Fatal("answer reader accepted an unidentified file")
+	}
+	if _, ok := readClaudePermRequestFile(filepath.Join(t.TempDir(), "not-a-request.json")); ok {
+		t.Fatal("request reader accepted an unidentified file")
 	}
 }
 
@@ -311,6 +347,9 @@ func TestClaudeHookHistoryPolicySelectionFailsClosedOnStoreErrors(t *testing.T) 
 	if _, err := a.privateHistoryNode("uncertain-node"); err == nil {
 		t.Fatal("damaged Genie store selected disk history")
 	}
+	if err := a.configureClaudeHookHistoryPolicy("uncertain-node", "safe-hook"); err == nil {
+		t.Fatal("damaged Genie store selected durable Claude hook policy")
+	}
 	if err := a.configureClaudeHookHistoryPolicy("", "hook"); err == nil {
 		t.Fatal("empty owner accepted")
 	}
@@ -412,13 +451,13 @@ func TestClaudeHookHistoryPolicyConfigurationNeedsCapabilityProof(t *testing.T) 
 	if err := os.Remove(marker); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(bundle, 0o000); err != nil {
+	missingTarget := filepath.Join(t.TempDir(), "not-created")
+	a.claudeHooksRoot = filepath.Dir(missingTarget)
+	if err := os.Symlink(missingTarget, filepath.Join(a.claudeHooksRoot, "hook-broken")); err != nil {
 		t.Fatal(err)
 	}
-	markerErr := a.configureClaudeHookHistoryPolicy("node-1", "hook-1")
-	_ = os.Chmod(bundle, 0o700)
-	if markerErr == nil {
-		t.Fatal("unreadable marker path did not fail closed")
+	if err := a.configureClaudeHookHistoryPolicy("node-1", "hook-broken"); err == nil {
+		t.Fatal("missing symlink target did not make marker creation fail closed")
 	}
 }
 

@@ -223,6 +223,21 @@ func TestClaudeElicitationHookWritesActiveRecord(t *testing.T) {
 	}
 }
 
+func TestRemoveClaudeElicitationFileReadsEnvelopeBeforeRemoving(t *testing.T) {
+	bundle := elicitationHookBundle(t)
+	path := filepath.Join(bundle, "elicitation", "active", "synthetic-id.json")
+	envelope := claudeElicitationEnvelope{Nonce: "synthetic-id", SessionID: hookSIDOwn, PayloadID: "synthetic-id"}
+	if err := writeClaudePermFile(path, envelope); err != nil {
+		t.Fatal(err)
+	}
+	if err := removeClaudeElicitationFile(path); err != nil {
+		t.Fatalf("remove content-free envelope: %v", err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("elicitation envelope remains: %v", err)
+	}
+}
+
 func TestClaudeElicitationHookURLModePersistsValidatedURLOnly(t *testing.T) {
 	root := elicitationHookBundle(t)
 	body := elicitationEventJSON("Elicitation", hookSIDOwn, "auth", "Please authenticate", map[string]any{

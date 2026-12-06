@@ -21,8 +21,7 @@ Genie to choose differently. This mode does not rewrite, delete, or reindex
 existing logs. The stored configuration and ownership metadata may still name
 the Genie and its worker.
 
-scimux stores information needed to display, supervise, and preserve
-your work. This includes:
+For saved chats and other stored records, this includes:
 
 - Conversation prompts and responses, tool activity, approval decisions, timestamps, and available usage information.
 - Chat titles, working-directory paths, model choices, and other chat metadata.
@@ -173,10 +172,10 @@ Automatic scimux asset capture is suppressed for private Genies. An older
 scimux binary that ignores the preference is not a privacy guarantee; use a
 version that supports and enforces the setting.
 
-scimux preserves history until you remove the stored data. Deleting a
-chat or note in the interface archives its records rather than securely
-erasing them. Clearing a conversation starts a new page and preserves
-earlier history. Notes may retain earlier versions.
+Saved conversation history is preserved until you remove the stored data.
+Deleting a chat or note in the interface archives its records rather than
+securely erasing them. Clearing a saved conversation starts a new page and
+preserves earlier history. Notes may retain earlier versions.
 
 Storage limits prevent additional writes; they do not automatically
 erase older records.

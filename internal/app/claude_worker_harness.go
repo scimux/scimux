@@ -910,26 +910,7 @@ func (a *app) configureClaudeHookHistoryPolicy(nodeID, hookID string) error {
 		bundlePath := filepath.Clean(bundle)
 		memory.SetClearHook(func() { clearPrivateClaudePayloads(bundlePath) })
 	}
-	payload, err := json.Marshal(caps)
-	if err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(bundle, ".capabilities-*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	defer os.Remove(tmpName)
-	if err = tmp.Chmod(0o600); err == nil {
-		_, err = tmp.Write(payload)
-	}
-	if closeErr := tmp.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		return err
-	}
-	return os.Rename(tmpName, filepath.Join(bundle, "capabilities.json"))
+	return writeClaudePermFile(filepath.Join(bundle, "capabilities.json"), caps)
 }
 
 func privateClaudeHookPolicy(bundle string) (claudeHookCapabilities, bool, error) {
