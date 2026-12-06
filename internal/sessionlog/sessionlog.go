@@ -550,9 +550,13 @@ func ReadEvents(path string) []Event {
 // structured-transport equivalent of transcript.Tailer.Poll for tmux nodes.
 // Assistant attribution comes from the log's meta.agent, not a per-event copy.
 func ReadTurns(path string) []transcript.Turn {
+	return turnsFromEvents(ReadEvents(path))
+}
+
+func turnsFromEvents(events []Event) []transcript.Turn {
 	turns := []transcript.Turn{}
 	var agent string
-	for _, ev := range ReadEvents(path) {
+	for _, ev := range events {
 		if ev.T == "meta" && ev.Meta != nil && ev.Meta.Agent != "" {
 			agent = ev.Meta.Agent
 		}
@@ -597,7 +601,11 @@ func copyRaw(raw json.RawMessage) json.RawMessage {
 // LatestUsage folds the log's usage records into the newest known values.
 // used/size feed the context gauge; either is 0 when never reported (pi).
 func LatestUsage(path string) (used, size int64) {
-	for _, ev := range ReadEvents(path) {
+	return latestUsageFromEvents(ReadEvents(path))
+}
+
+func latestUsageFromEvents(events []Event) (used, size int64) {
+	for _, ev := range events {
 		if ev.T != "usage" || ev.Usage == nil {
 			continue
 		}
@@ -618,7 +626,10 @@ func LatestUsage(path string) (used, size int64) {
 // seam line itself is kept as the visible boundary). At most maxLines lines;
 // empty is shown for a missing or event-free log.
 func PeekLog(path string, maxLines int, empty string) string {
-	evs := ReadEvents(path)
+	return peekEvents(ReadEvents(path), maxLines, empty)
+}
+
+func peekEvents(evs []Event, maxLines int, empty string) string {
 	for i := len(evs) - 1; i >= 0; i-- {
 		if evs[i].T == "source" {
 			evs = evs[i:]
@@ -628,6 +639,9 @@ func PeekLog(path string, maxLines int, empty string) string {
 	var lines []string
 	for _, ev := range evs {
 		lines = append(lines, formatEvent(ev))
+	}
+	if maxLines <= 0 {
+		return empty
 	}
 	if len(lines) > maxLines {
 		lines = lines[len(lines)-maxLines:]

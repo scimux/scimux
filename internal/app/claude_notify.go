@@ -47,6 +47,16 @@ type claudeNotifyNotice struct {
 	At               string `json:"at,omitempty"`
 }
 
+type claudeNotifyEnvelope struct {
+	HookEventName    string `json:"hook_event_name"`
+	NotificationType string `json:"notification_type"`
+	SessionID        string `json:"session_id"`
+	Turn             string `json:"turn,omitempty"`
+	TurnGen          int    `json:"turn_gen,omitempty"`
+	At               string `json:"at"`
+	PayloadID        string `json:"payload_id"`
+}
+
 func claudeNotifyHookCommand(execPath, hookDir string) (string, error) {
 	if execPath == "" || hookDir == "" {
 		return "", errClaudeHookRejected
@@ -157,6 +167,14 @@ func readClaudeVisibleEpoch(perm string) (claudeVisibleEpoch, bool) {
 	if json.Unmarshal(b, &ep) != nil || ep.Epoch == "" || !safePathComponent(ep.Epoch) {
 		return empty, false
 	}
+	if ep.Title == "" && ep.HintTool == "" {
+		private, payload, found, readErr := privateClaudeHookRead(filepath.Dir(perm), "notification", ep.Epoch)
+		if private {
+			if readErr != nil || !found || json.Unmarshal(payload, &ep) != nil || ep.Epoch == "" {
+				return empty, false
+			}
+		}
+	}
 	return ep, true
 }
 
@@ -186,7 +204,16 @@ func clearClaudeVisibleEpoch(perm string) {
 	if perm == "" {
 		return
 	}
-	_ = os.Remove(claudeVisibleEpochPath(perm))
+	path := claudeVisibleEpochPath(perm)
+	if raw, err := os.ReadFile(path); err == nil {
+		var envelope struct {
+			Epoch string `json:"epoch"`
+		}
+		if json.Unmarshal(raw, &envelope) == nil && safePathComponent(envelope.Epoch) {
+			_, _ = privateClaudeHookDelete(filepath.Dir(perm), "notification", envelope.Epoch)
+		}
+	}
+	_ = os.Remove(path)
 }
 
 func newClaudeDialogEpoch() (string, error) {
@@ -353,7 +380,47 @@ func RunClaudeNotifyHook(dir string, r io.Reader, stdout, stderr io.Writer) erro
 	if err != nil {
 		return errClaudeHookRejected
 	}
+	id, err := newPermRequestID()
+	if err != nil {
+		return errClaudeHookRejected
+	}
+	private, err := privateClaudeHookPut(dir, "notification", id, raw)
+	if err != nil {
+		return err
+	}
+	if private {
+		envelope, _ := json.Marshal(claudeNotifyEnvelope{
+			HookEventName: notice.HookEventName, NotificationType: notice.NotificationType,
+			SessionID: notice.SessionID, Turn: notice.Turn, TurnGen: notice.TurnGen,
+			At: notice.At, PayloadID: id,
+		})
+		return writeClaudeNotifyEnvelope(filepath.Join(notifyDir, id+".json"), envelope)
+	}
 	return writeClaudeHookInboxFile(notifyDir, raw)
+}
+
+func writeClaudeNotifyEnvelope(path string, payload []byte) error {
+	tmp := path + ".tmp"
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	_, writeErr := f.Write(payload)
+	if writeErr == nil {
+		writeErr = f.Sync()
+	}
+	if closeErr := f.Close(); writeErr == nil {
+		writeErr = closeErr
+	}
+	if writeErr != nil {
+		_ = os.Remove(tmp)
+		return writeErr
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 func runClaudeNotifyHookMain(args []string) int {
@@ -417,8 +484,19 @@ func (a *app) drainClaudeNotifyInbox(nodeID, hookID string) {
 			continue
 		}
 		var ev claudeNotifyNotice
-		if json.Unmarshal(b, &ev) != nil || ev.HookEventName != "Notification" ||
-			ev.NotificationType != "permission_prompt" {
+		var envelope claudeNotifyEnvelope
+		isEnvelope := json.Unmarshal(b, &envelope) == nil && envelope.PayloadID != "" && safePathComponent(envelope.PayloadID)
+		if isEnvelope {
+			payload, found := privateClaudePayloadReadLocal(filepath.Join(a.claudeHooksDir(), hookID), "notification", envelope.PayloadID)
+			if !found || json.Unmarshal(payload, &ev) != nil {
+				a.quarantineClaudeHookEvent(hookID, path, name)
+				continue
+			}
+		} else if json.Unmarshal(b, &ev) != nil {
+			a.quarantineClaudeHookEvent(hookID, path, name)
+			continue
+		}
+		if ev.HookEventName != "Notification" || ev.NotificationType != "permission_prompt" {
 			a.quarantineClaudeHookEvent(hookID, path, name)
 			continue
 		}
@@ -460,6 +538,9 @@ func (a *app) drainClaudeNotifyInbox(nodeID, hookID string) {
 		}
 		a.clearClaudeDialogNote(nodeID)
 		a.finishClaudeHookEvent(hookID, path, name, "notify")
+		if isEnvelope {
+			privateClaudePayloadDeleteLocal(filepath.Join(a.claudeHooksDir(), hookID), "notification", envelope.PayloadID)
+		}
 		g.Unlock()
 	}
 }

@@ -257,7 +257,7 @@ func TestClaudeSessionHarnessActionsFailClosed(t *testing.T) {
 	if state := unpolled.State(context.Background()); state.Live != "exited" {
 		t.Fatalf("unpolled state = %#v", state)
 	}
-	if _, _, _, err := unpolled.ReadPrivateEvents(context.Background(), 0, 1); err == nil {
+	if _, _, _, _, _, err := unpolled.ReadPrivateEvents(context.Background(), 0, 1, 0, 0); err == nil {
 		t.Fatal("unpolled private history was available")
 	}
 	private := &claudeSessionHarness{app: &app{byID: map[string]*Node{}}, nodeID: "missing", memoryLog: sessionlog.NewMemory()}
@@ -466,11 +466,14 @@ func TestClaudeSessionHarnessPrivateHistoryKeepsWriterEventsInWorkerMemory(t *te
 		}
 	}
 	var found bool
+	var epoch uint64
+	var end int
 	for cursor := 0; ; {
-		page, next, done, err := h.ReadPrivateEvents(context.Background(), cursor, 1)
+		page, next, pageEpoch, pageEnd, done, err := h.ReadPrivateEvents(context.Background(), cursor, 1, epoch, end)
 		if err != nil {
 			t.Fatal(err)
 		}
+		epoch, end = pageEpoch, pageEnd
 		for _, event := range page {
 			if event.Text == canary.Text {
 				found = true
@@ -484,11 +487,11 @@ func TestClaudeSessionHarnessPrivateHistoryKeepsWriterEventsInWorkerMemory(t *te
 	if !found {
 		t.Fatal("worker memory omitted the private Claude event")
 	}
-	all, next, done, err := h.ReadPrivateEvents(context.Background(), 0, 0)
+	all, next, _, _, done, err := h.ReadPrivateEvents(context.Background(), 0, 32, 0, 0)
 	if err != nil || len(all) != next || !done {
 		t.Fatalf("unbounded private read = %d events next=%d done=%v err=%v", len(all), next, done, err)
 	}
-	if _, _, _, err := h.ReadPrivateEvents(context.Background(), next+1, 0); err == nil {
+	if _, _, _, _, _, err := h.ReadPrivateEvents(context.Background(), next+1, 32, epoch, end); err == nil {
 		t.Fatal("private Claude reader accepted an invalid cursor")
 	}
 	if again, err := h.Launch(context.Background(), request); err != nil || again != sid {

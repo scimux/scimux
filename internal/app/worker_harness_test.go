@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -99,8 +100,39 @@ func TestClaudeHarnessOwnsPrivateHookMemoryRelay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := harness.(sessionworker.ClaudeHookPayloadOwner); !ok {
+	h, ok := harness.(*claudeSessionHarness)
+	if !ok {
 		t.Fatal("Claude worker does not own the authenticated hook-payload memory relay")
+	}
+	h.memoryLog = sessionlog.NewMemory()
+	h.app.mu.Lock()
+	h.app.byID[h.nodeID] = &Node{ID: h.nodeID, Agent: "claude"}
+	h.app.claudeHooks = map[string]string{h.nodeID: "hook-memory"}
+	h.app.mu.Unlock()
+	server, err := sessionworker.Listen(dataDir, sessionworker.Identity{WorkerID: "worker-claude-hook-memory", Agent: "claude"}, harness)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	client, err := sessionworker.NewClient(server.Link())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	hello, err := client.Hello(context.Background())
+	if err != nil || !containsString(hello.Capabilities, sessionworker.CapabilityClaudeHookMemoryV1) {
+		t.Fatalf("Claude hook-memory capability = %v, %v", hello.Capabilities, err)
+	}
+	want := json.RawMessage(`{"text":"synthetic private canary"}`)
+	if err := client.PutClaudeHookPayload(context.Background(), "notification", "notice-1", want); err != nil {
+		t.Fatal(err)
+	}
+	got, found, err := client.ClaudeHookPayload(context.Background(), "notification", "notice-1")
+	if err != nil || !found || string(got) != string(want) {
+		t.Fatalf("relayed payload = %s, %v, %v", got, found, err)
+	}
+	if _, _, err := client.ClaudeHookPayload(context.Background(), "notification", "missing"); err != nil {
+		t.Fatalf("missing payload read = %v", err)
 	}
 	if err := harness.Stop(context.Background(), false); err != nil {
 		t.Fatal(err)
@@ -307,15 +339,15 @@ func TestOneSessionHarnessPrivateHistoryStaysInWorkerMemory(t *testing.T) {
 	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("private event reached durable history: stat err = %v", err)
 	}
-	got, next, done, err := h.ReadPrivateEvents(context.Background(), 0, 1)
-	if err != nil || len(got) != 1 || got[0].Text != want.Text || next != 1 || done {
+	got, next, epoch, end, done, err := h.ReadPrivateEvents(context.Background(), 0, 1, 0, 0)
+	if err != nil || len(got) != 1 || got[0].Text != want.Text || next != 1 || epoch == 0 || end != 2 || done {
 		t.Fatalf("private read = %#v next=%d done=%v err=%v", got, next, done, err)
 	}
-	got, next, done, err = h.ReadPrivateEvents(context.Background(), next, 1)
+	got, next, epoch, end, done, err = h.ReadPrivateEvents(context.Background(), next, 1, epoch, end)
 	if err != nil || len(got) != 1 || got[0].Text != "second private canary" || next != 2 || !done {
 		t.Fatalf("second private read = %#v next=%d done=%v err=%v", got, next, done, err)
 	}
-	if _, _, _, err := h.ReadPrivateEvents(context.Background(), 3, 1); err == nil {
+	if _, _, _, _, _, err := h.ReadPrivateEvents(context.Background(), 3, 1, epoch, end); err == nil {
 		t.Fatal("private read accepted an out-of-range cursor")
 	}
 }
@@ -338,14 +370,14 @@ func TestOneSessionOmittedRetryKeepsPrivatePolicyAndBuffer(t *testing.T) {
 	if h.memoryLog == nil || p.memory != h.memoryLog {
 		t.Fatal("omitted retry dropped the selected worker memory owner")
 	}
-	if _, _, _, err := h.ReadPrivateEvents(context.Background(), 0, 1); err != nil {
+	if _, _, _, _, _, err := h.ReadPrivateEvents(context.Background(), 0, 1, 0, 0); err != nil {
 		t.Fatalf("private memory after retry: %v", err)
 	}
 }
 
 func TestOneSessionHarnessRefusesPrivateHistoryWithoutMemoryManager(t *testing.T) {
 	h := newOneSessionHarness("node", &contractProc{})
-	if _, _, _, err := h.ReadPrivateEvents(context.Background(), 0, 1); err == nil {
+	if _, _, _, _, _, err := h.ReadPrivateEvents(context.Background(), 0, 1, 0, 0); err == nil {
 		t.Fatal("private read succeeded before private launch")
 	}
 	private := false

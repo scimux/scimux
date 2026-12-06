@@ -989,6 +989,10 @@ func (a *app) launchNodeFor(n *Node, pm procManager, warm bool, saveHistory *boo
 		if herr != nil {
 			return 500, fmt.Errorf("prepare claude hook: %w", herr)
 		}
+		if herr = a.configureClaudeHookHistoryPolicy(n.ID, hookID); herr != nil {
+			a.archiveHookBundle(hookID)
+			return 500, fmt.Errorf("configure Claude history policy: %w", herr)
+		}
 		// Writing the bundle proves its layout, not that Claude loaded or ran it.
 		// Capability becomes authoritative only after this live process delivers a
 		// valid SessionStart event (processClaudeHookEventAt).

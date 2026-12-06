@@ -19,29 +19,32 @@ type privateHistoryHarness struct {
 	reads  int
 }
 
-func (h *privateHistoryHarness) ReadPrivateEvents(_ context.Context, after, limit int) ([]sessionlog.Event, int, bool, error) {
+func (h *privateHistoryHarness) ReadPrivateEvents(_ context.Context, after, limit int, epoch uint64, snapshotEnd int) ([]sessionlog.Event, int, uint64, int, bool, error) {
 	h.reads++
 	if h.mode == "error-second" && h.reads > 1 {
-		return nil, after, false, errors.New("synthetic late private owner failure")
+		return nil, after, epoch, snapshotEnd, false, errors.New("synthetic late private owner failure")
 	}
 	switch h.mode {
 	case "error":
-		return nil, after, false, errors.New("synthetic private owner failure")
+		return nil, after, epoch, snapshotEnd, false, errors.New("synthetic private owner failure")
 	case "stalled":
-		return nil, after, false, nil
+		return nil, after, 1, len(h.events), false, nil
 	case "backward":
-		return nil, after - 1, false, nil
+		return nil, after - 1, 1, len(h.events), false, nil
 	case "oversized":
-		return []sessionlog.Event{{T: "user"}, {T: "assistant"}}, after + 2, false, nil
+		return make([]sessionlog.Event, 33), after + 33, 1, len(h.events) + 33, false, nil
 	}
-	if after < 0 || after > len(h.events) {
-		return nil, after, false, errors.New("cursor out of bounds")
+	if epoch == 0 {
+		epoch, snapshotEnd = 1, len(h.events)
 	}
-	end := len(h.events)
-	if limit > 0 && end-after > limit {
-		end = after + limit
+	if epoch != 1 || after < 0 || after > snapshotEnd || snapshotEnd > len(h.events) {
+		return nil, after, epoch, snapshotEnd, false, errors.New("cursor out of bounds")
 	}
-	return append([]sessionlog.Event(nil), h.events[after:end]...), end, end == len(h.events), nil
+	next := after + limit
+	if next > snapshotEnd {
+		next = snapshotEnd
+	}
+	return append([]sessionlog.Event(nil), h.events[after:next]...), next, epoch, snapshotEnd, next == snapshotEnd, nil
 }
 
 func privateHistoryWorker(t *testing.T, h *privateHistoryHarness, capability bool) (*workerManager, func()) {
@@ -124,6 +127,18 @@ func TestWorkerManagerPrivateEventsRejectsBrokenPages(t *testing.T) {
 	got, err := m.PrivateEvents("node-private")
 	if err != nil || len(got) != 2 {
 		t.Fatalf("paged events = %+v, %v", got, err)
+	}
+}
+
+func TestWorkerManagerPrivateEventsDiscardsPartialSnapshotOnLateOwnerFailure(t *testing.T) {
+	events := make([]sessionlog.Event, 40)
+	for i := range events {
+		events[i] = sessionlog.Event{T: "assistant", Text: "synthetic private page"}
+	}
+	m, cleanup := privateHistoryWorker(t, &privateHistoryHarness{mode: "error-second", events: events}, true)
+	defer cleanup()
+	if got, err := m.PrivateEvents("node-private"); err == nil || got != nil {
+		t.Fatalf("late owner failure returned partial history: %d events, %v", len(got), err)
 	}
 }
 

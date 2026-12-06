@@ -84,6 +84,15 @@ type claudeElicitationFile struct {
 	at   time.Time
 }
 
+type claudeElicitationEnvelope struct {
+	Nonce     string `json:"nonce"`
+	SessionID string `json:"session_id"`
+	Turn      string `json:"turn,omitempty"`
+	TurnGen   int    `json:"turn_gen,omitempty"`
+	At        string `json:"at"`
+	PayloadID string `json:"payload_id"`
+}
+
 func claudeElicitationHookCommand(execPath, hookDir string) (string, error) {
 	if execPath == "" || hookDir == "" {
 		return "", errClaudeHookRejected
@@ -339,12 +348,48 @@ func publishClaudeElicitation(bundle string, ev claudeElicitationEvent) error {
 		if _, err := os.Lstat(path); err == nil {
 			continue
 		}
+		raw, _ := json.Marshal(rec)
+		private, relayErr := privateClaudeHookPut(bundle, "elicitation", nonce, raw)
+		if relayErr != nil {
+			return relayErr
+		}
+		if private {
+			envelope, _ := json.Marshal(claudeElicitationEnvelope{Nonce: nonce, SessionID: rec.SessionID, Turn: rec.Turn, TurnGen: rec.TurnGen, At: rec.At, PayloadID: nonce})
+			if err := writeClaudeElicitationEnvelope(path, envelope); err != nil {
+				return errClaudeHookRejected
+			}
+			return nil
+		}
 		if err := writeClaudePermFile(path, rec); err != nil {
 			return errClaudeHookRejected
 		}
 		return nil
 	}
 	return errClaudeHookRejected
+}
+
+func writeClaudeElicitationEnvelope(path string, payload []byte) error {
+	tmp := path + ".tmp"
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	_, writeErr := f.Write(payload)
+	if writeErr == nil {
+		writeErr = f.Sync()
+	}
+	if closeErr := f.Close(); writeErr == nil {
+		writeErr = closeErr
+	}
+	if writeErr != nil {
+		_ = os.Remove(tmp)
+		return writeErr
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 func resolveClaudeElicitation(bundle string, ev claudeElicitationEvent) error {
@@ -392,6 +437,13 @@ func removeClaudeElicitationFile(path string) error {
 	if path == "" {
 		return nil
 	}
+	bundle := filepath.Dir(filepath.Dir(filepath.Dir(path)))
+	if raw, err := os.ReadFile(path); err == nil {
+		var envelope claudeElicitationEnvelope
+		if json.Unmarshal(raw, &envelope) == nil && safePathComponent(envelope.PayloadID) {
+			_, _ = privateClaudeHookDelete(bundle, "elicitation", envelope.PayloadID)
+		}
+	}
 	if err := os.Remove(path); err != nil {
 		if os.IsNotExist(err) {
 			return nil
@@ -433,7 +485,14 @@ func readClaudeElicitationFiles(bundle string, now time.Time) []claudeElicitatio
 			continue
 		}
 		var rec claudeElicitationRecord
-		if json.Unmarshal(b, &rec) != nil {
+		var envelope claudeElicitationEnvelope
+		isEnvelope := json.Unmarshal(b, &envelope) == nil && envelope.PayloadID != "" && safePathComponent(envelope.PayloadID)
+		if isEnvelope {
+			private, payload, found, readErr := privateClaudeHookRead(bundle, "elicitation", envelope.PayloadID)
+			if !private || readErr != nil || !found || json.Unmarshal(payload, &rec) != nil {
+				continue
+			}
+		} else if json.Unmarshal(b, &rec) != nil {
 			continue
 		}
 		if rec.Nonce == "" {

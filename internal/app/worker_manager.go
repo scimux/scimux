@@ -470,27 +470,36 @@ func (m *workerManager) PrivateEvents(nodeID string) ([]sessionlog.Event, error)
 	}
 	var events []sessionlog.Event
 	after := 0
+	var epoch uint64
+	end := 0
 	for pages := 0; pages < 1<<20; pages++ {
 		var page sessionworker.PrivateEventsPage
 		err := m.withClient(nodeID, func(ctx context.Context, client *sessionworker.Client) error {
 			var err error
-			page, err = client.PrivateEvents(ctx, after)
+			page, err = client.PrivateEvents(ctx, after, epoch, end)
 			return err
 		})
 		if err != nil {
 			return nil, err
 		}
-		if page.Next < after || len(page.Events) > 1 {
+		if page.Next < after || page.Epoch == 0 || page.End < page.Next || len(page.Events) > 32 || page.Next-after != len(page.Events) {
 			return nil, errors.New("invalid private history page")
+		}
+		if after > 0 && (page.Epoch != epoch || page.End != end) {
+			return nil, errors.New("private history snapshot changed")
 		}
 		events = append(events, page.Events...)
 		if page.Done {
+			if page.Next != page.End {
+				return nil, errors.New("invalid completed private history snapshot")
+			}
 			return events, nil
 		}
 		if page.Next == after {
 			return nil, errors.New("private history cursor did not advance")
 		}
 		after = page.Next
+		epoch, end = page.Epoch, page.End
 	}
 	return nil, errors.New("private history page limit exceeded")
 }

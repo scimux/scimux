@@ -253,6 +253,19 @@ func readStandingQuestion(bundle, id string) (claudeStandingQuestion, bool) {
 	if err != nil {
 		return zero, false
 	}
+	var envelope struct {
+		ID        string `json:"id"`
+		SessionID string `json:"session_id"`
+		Status    string `json:"status"`
+		At        string `json:"at"`
+	}
+	if json.Unmarshal(b, &envelope) == nil && envelope.ID == id && envelope.Status != "" {
+		if payload, found := privateClaudePayloadReadLocal(bundle, "standing-question", id); found {
+			b = payload
+		} else {
+			return zero, false
+		}
+	}
 	var st claudeStandingQuestion
 	if json.Unmarshal(b, &st) != nil || st.ID != id || st.Tool != "AskUserQuestion" {
 		return zero, false

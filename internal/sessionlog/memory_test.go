@@ -58,6 +58,57 @@ func TestMemoryWriterKeepsEventsOnlyInRAMAndClearDropsPriorPage(t *testing.T) {
 	}
 }
 
+func TestMemoryClearRunsWorkerLocalPairedStateCleanupAfterUnlock(t *testing.T) {
+	m := NewMemory()
+	called := 0
+	m.SetClearHook(func() { called++ })
+	if err := m.Append(Event{T: "assistant", Text: "synthetic before"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Append(Event{T: "source", Source: &SourceEvent{Reason: "clear"}}); err != nil {
+		t.Fatal(err)
+	}
+	if called != 1 {
+		t.Fatalf("clear cleanup calls = %d, want 1", called)
+	}
+	if events := m.Events(); len(events) != 1 || events[0].Source == nil || events[0].Source.Reason != "clear" {
+		t.Fatalf("events after clear = %#v", events)
+	}
+}
+
+func TestMemoryPagesUseStableAppendSnapshotAndRejectClearEpochMix(t *testing.T) {
+	m := NewMemory()
+	for _, text := range []string{"synthetic one", "synthetic two"} {
+		if err := m.Append(Event{T: "assistant", Text: text}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first, next, epoch, end, done, err := m.EventsPage(0, 1, 0, 0)
+	if err != nil || len(first) != 1 || next != 1 || epoch == 0 || end != 2 || done {
+		t.Fatalf("first page = %#v %d %d %d %v %v", first, next, epoch, end, done, err)
+	}
+	if err := m.Append(Event{T: "assistant", Text: "synthetic appended after snapshot"}); err != nil {
+		t.Fatal(err)
+	}
+	second, next, pageEpoch, pageEnd, done, err := m.EventsPage(next, 1, epoch, end)
+	if err != nil || len(second) != 1 || second[0].Text != "synthetic two" || next != 2 || pageEpoch != epoch || pageEnd != end || !done {
+		t.Fatalf("second page included post-snapshot data: %#v %d %d %d %v %v", second, next, pageEpoch, pageEnd, done, err)
+	}
+	first, next, epoch, end, done, err = m.EventsPage(0, 1, 0, 0)
+	if err != nil || done {
+		t.Fatalf("fresh snapshot = %#v %d %d %d %v %v", first, next, epoch, end, done, err)
+	}
+	if err := m.Append(Event{T: "source", Source: &SourceEvent{Reason: "clear"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, _, _, err := m.EventsPage(next, 1, epoch, end); err == nil {
+		t.Fatal("page after clear combined old and new epochs")
+	}
+	if _, _, _, _, _, err := m.EventsPage(0, 0, 0, 0); err == nil {
+		t.Fatal("zero-size page was accepted")
+	}
+}
+
 func TestMemoryResetDropsEventsAndMemoryWriterWithoutBufferFails(t *testing.T) {
 	memory := NewMemory()
 	if err := memory.Append(Event{T: "assistant", Text: "synthetic answer"}); err != nil {

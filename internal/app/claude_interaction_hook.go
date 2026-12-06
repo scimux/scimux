@@ -178,6 +178,11 @@ func serveClaudeInteraction(dir string, ev claudePermissionEvent, id string, std
 	if !safePathComponent(id) {
 		return true, errInteractionBadRequest
 	}
+	defer func() {
+		for _, kind := range []string{"interaction-request", "interaction-answer", "interaction-recorded"} {
+			_, _ = privateClaudeHookDelete(dir, kind, id)
+		}
+	}()
 	model, _ := classifyClaudeInteraction(ev.ToolName, ev.ToolInput)
 	if model.Native {
 		if perm, err := claudePermDir(dir); err == nil {
@@ -625,7 +630,23 @@ func publishInteractionRequest(dir string, ev claudePermissionEvent, id string, 
 		return err
 	}
 	reqPath := filepath.Join(dir, "perm", "interact", "req", id+".json")
-	if err := writeClaudePermFile(reqPath, rec); err != nil {
+	rawRec, marshalErr := json.Marshal(rec)
+	if marshalErr != nil {
+		return fmt.Errorf("%w: request marshal", errInteractionIO)
+	}
+	private, relayErr := privateClaudeHookPut(dir, "interaction-request", id, rawRec)
+	if relayErr != nil {
+		return fmt.Errorf("%w: request relay: %v", errInteractionIO, relayErr)
+	}
+	if private {
+		envelope, _ := json.Marshal(struct {
+			ID          string `json:"id"`
+			HelperUntil string `json:"helper_until"`
+		}{rec.ID, rec.HelperUntil})
+		if err := exclWrite(reqPath, envelope); err != nil {
+			return fmt.Errorf("%w: request envelope: %v", errInteractionIO, err)
+		}
+	} else if err := writeClaudePermFile(reqPath, rec); err != nil {
 		return fmt.Errorf("%w: request", errInteractionIO)
 	}
 	active := filepath.Join(dir, "perm", "interact", "active.json")
@@ -749,7 +770,18 @@ func submitClaudeInteractionClock(bundle string, caller claudeInteractionCaller,
 		payload = []byte(interactionTerminalJSON)
 	}
 	recorded := filepath.Join(root, "recorded", requestID)
-	if err := exclWrite(recorded, payload); err != nil {
+	private, relayErr := privateClaudeHookPut(bundle, "interaction-recorded", requestID, payload)
+	if relayErr != nil {
+		_ = os.Remove(claim)
+		return zero, fmt.Errorf("%w: recorded", errInteractionIO)
+	}
+	recordedPayload := payload
+	answerPayload := payload
+	if private {
+		recordedPayload = []byte(`{"recorded":true}`)
+		answerPayload = []byte(`{"private_answer":true}`)
+	}
+	if err := exclWrite(recorded, recordedPayload); err != nil {
 		_ = os.Remove(claim)
 		return zero, fmt.Errorf("%w: recorded", errInteractionIO)
 	}
@@ -769,7 +801,12 @@ func submitClaudeInteractionClock(bundle string, caller claudeInteractionCaller,
 		return zero, err
 	}
 	ans := filepath.Join(root, "ans", requestID+".json")
-	if err := exclWrite(ans, payload); err != nil {
+	if private {
+		if _, err := privateClaudeHookPut(bundle, "interaction-answer", requestID, payload); err != nil {
+			return zero, fmt.Errorf("%w: answer", errInteractionIO)
+		}
+	}
+	if err := exclWrite(ans, answerPayload); err != nil {
 		return zero, fmt.Errorf("%w: answer", errInteractionIO)
 	}
 	// Leave active.json for the waiting helper. Removing it here would let a
@@ -1292,6 +1329,17 @@ func readInteractionRequest(bundle, id string) (claudeInteractionRequest, error)
 	if err != nil {
 		return zero, err
 	}
+	private, payload, found, relayErr := privateClaudeHookRead(bundle, "interaction-request", id)
+	if private {
+		if relayErr != nil || !found {
+			return zero, fmt.Errorf("%w: request", errInteractionConflict)
+		}
+		var rec claudeInteractionRequest
+		if json.Unmarshal(payload, &rec) != nil || rec.ID != id {
+			return zero, fmt.Errorf("%w: request", errInteractionBadRequest)
+		}
+		return rec, nil
+	}
 	b, err := readBounded(path, interactionFileMax)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -1307,6 +1355,13 @@ func readInteractionRequest(bundle, id string) (claudeInteractionRequest, error)
 }
 
 func readInteractionAns(bundle, id string) ([]byte, error) {
+	private, payload, found, relayErr := privateClaudeHookRead(bundle, "interaction-answer", id)
+	if private {
+		if relayErr != nil || !found {
+			return nil, fmt.Errorf("%w: answer", errInteractionConflict)
+		}
+		return payload, nil
+	}
 	path, err := interactionChild(bundle, "ans", id+".json")
 	if err != nil {
 		return nil, err

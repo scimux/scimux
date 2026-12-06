@@ -37,18 +37,21 @@ type protocolHarness struct {
 	privateErr error
 }
 
-func (h *protocolHarness) ReadPrivateEvents(_ context.Context, after, limit int) ([]sessionlog.Event, int, bool, error) {
+func (h *protocolHarness) ReadPrivateEvents(_ context.Context, after, limit int, epoch uint64, end int) ([]sessionlog.Event, int, uint64, int, bool, error) {
 	if h.privateErr != nil {
-		return nil, after, true, h.privateErr
+		return nil, after, epoch, end, true, h.privateErr
 	}
-	if after < 0 || after > len(h.private) {
-		return nil, after, true, errors.New("bad cursor")
+	if epoch == 0 {
+		epoch, end = 1, len(h.private)
 	}
-	end := len(h.private)
-	if limit > 0 && end-after > limit {
-		end = after + limit
+	if epoch != 1 || after < 0 || after > end || end > len(h.private) {
+		return nil, after, epoch, end, true, errors.New("bad cursor")
 	}
-	return append([]sessionlog.Event(nil), h.private[after:end]...), end, end == len(h.private), nil
+	next := after + limit
+	if next > end {
+		next = end
+	}
+	return append([]sessionlog.Event(nil), h.private[after:next]...), next, epoch, end, next == end, nil
 }
 
 func (h *protocolHarness) call(name string) error {
@@ -158,8 +161,8 @@ func TestProtocolRoundTripCoversCurrentHarnessContract(t *testing.T) {
 		hello.Major != ProtocolMajor || hello.Minor != ProtocolMinor {
 		t.Fatalf("hello = %#v", hello)
 	}
-	if !reflect.DeepEqual(hello.Capabilities, CurrentCapabilities()) {
-		t.Fatalf("capabilities = %v, want %v", hello.Capabilities, CurrentCapabilities())
+	if !reflect.DeepEqual(hello.Capabilities, capabilitiesForHarness(h)) {
+		t.Fatalf("capabilities = %v, want %v", hello.Capabilities, capabilitiesForHarness(h))
 	}
 
 	privateChoice := false
@@ -219,8 +222,8 @@ func TestProtocolRoundTripCoversCurrentHarnessContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.private = []sessionlog.Event{{T: "assistant", Text: "synthetic private answer"}}
-	page, err := client.PrivateEvents(ctx, 0)
-	if err != nil || len(page.Events) != 1 || page.Events[0].Text != h.private[0].Text || page.Next != 1 || !page.Done {
+	page, err := client.PrivateEvents(ctx, 0, 0, 0)
+	if err != nil || len(page.Events) != 1 || page.Events[0].Text != h.private[0].Text || page.Next != 1 || page.Epoch != 1 || page.End != 1 || !page.Done {
 		t.Fatalf("PrivateEvents = %#v, %v", page, err)
 	}
 	if err := client.Stop(ctx, true); err != nil {
@@ -282,7 +285,7 @@ func TestProtocolPrivateEventsRejectsUnsupportedInvalidAndUnavailableReads(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := client.PrivateEvents(context.Background(), 0); err == nil || !strings.Contains(err.Error(), "private history is unsupported") {
+	if _, err := client.PrivateEvents(context.Background(), 0, 0, 0); err == nil || !strings.Contains(err.Error(), "private history is unsupported") {
 		t.Fatalf("unsupported read = %v", err)
 	}
 	_ = client.Close()
@@ -306,7 +309,7 @@ func TestProtocolPrivateEventsRejectsUnsupportedInvalidAndUnavailableReads(t *te
 	}
 	defer client.Close()
 	defer server.Close()
-	if _, err := client.PrivateEvents(context.Background(), 0); err == nil || !strings.Contains(err.Error(), "private history unavailable") {
+	if _, err := client.PrivateEvents(context.Background(), 0, 0, 0); err == nil || !strings.Contains(err.Error(), "private history unavailable") {
 		t.Fatalf("owner failure read = %v", err)
 	}
 }
