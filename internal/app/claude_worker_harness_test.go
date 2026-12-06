@@ -501,8 +501,8 @@ func TestClaudeSessionHarnessPrivateHistoryKeepsWriterEventsInWorkerMemory(t *te
 	if err != nil || interrupt.Evidence != "" || len(interrupt.Keys) != 1 || interrupt.Keys[0] != "Escape" {
 		t.Fatalf("private Interrupt response = %+v, %v", interrupt, err)
 	}
-	if h.privateEvidence == "" {
-		t.Fatal("private Interrupt evidence was not retained in worker RAM")
+	if h.privateEvidence != "" {
+		t.Fatal("private Interrupt evidence remains retained in worker RAM after the response was scrubbed")
 	}
 	if err := h.Stop(context.Background(), true); err != nil {
 		t.Fatal(err)
