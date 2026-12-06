@@ -33,6 +33,26 @@ func TestGenieWaitForTurnSettlementHandlesNilAndCanceledOwner(t *testing.T) {
 	}
 }
 
+type completedNativeTurnProc struct {
+	*genieCountingProc
+	settled bool
+}
+
+func (p *completedNativeTurnProc) GenieTurnSettled(string) bool { return p.settled }
+
+func TestGenieSettlementUsesTurnCompletionWhenNativePaneRemainsLive(t *testing.T) {
+	a := newTestApp(t, &fakeTmux{})
+	base := &genieCountingProc{stubProc: &stubProc{}}
+	base.setLive("active")
+	proc := &completedNativeTurnProc{genieCountingProc: base, settled: true}
+	a.testProc = proc
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Millisecond)
+	defer cancel()
+	if !a.genieWaitForTurnSettlement(ctx, &Node{ID: "native-pane-still-open", Agent: "claude"}) {
+		t.Fatal("turn completion was ignored while the native Claude pane remained live")
+	}
+}
+
 // Stop interrupts the running turn through the existing interrupt path and
 // releases the bar. Reset is the chat's /clear page turn: it is refused while
 // a turn runs and releases the bar when it lands.
