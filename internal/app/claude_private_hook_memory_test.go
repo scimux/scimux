@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/scimux/scimux/internal/sessionlog"
 )
 
 func enablePrivateHookMemoryFixture(t *testing.T, bundle string) {
@@ -255,5 +257,36 @@ func TestPrivateClaudeInteractionRequestRejectsMalformedAndDuplicateWrites(t *te
 	claudeHookPayloadRAMs.Delete(bundle)
 	if err := publishInteractionRequest(bundle, ev, "owner-gone", good, time.Now(), time.Minute); err == nil {
 		t.Fatal("private request fell back to disk after owner loss")
+	}
+}
+
+func TestPrivateClaudeInteractionSubmissionKeepsAnswerAndRecordedBodyInWorkerRAM(t *testing.T) {
+	bundle := interactionBundle(t)
+	enablePrivateHookMemoryFixture(t, bundle)
+	now := time.Now().UTC()
+	model := mustClassify(t, "AskUserQuestion", letterQuestionRaw())
+	const id = "private-submit-1"
+	if err := publishInteractionRequest(bundle, claudePermissionEvent{SessionID: hookSIDOwn, ToolName: "AskUserQuestion"}, id, model, now, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	var auditEvents []sessionlog.Event
+	got, err := submitClaudeInteraction(bundle, sampleCaller(bundle), id, letterReply(), now, recordingAudit(t, &auditEvents))
+	if err != nil || got.Status != "accepted" || len(auditEvents) != 1 {
+		t.Fatalf("submit = %+v, %v; audits=%d", got, err, len(auditEvents))
+	}
+	for _, path := range []string{
+		filepath.Join(bundle, "perm", "interact", "recorded", id),
+		filepath.Join(bundle, "perm", "interact", "ans", id+".json"),
+	} {
+		b := mustRead(t, path)
+		if bytes.Contains(b, []byte("hookSpecificOutput")) || bytes.Contains(b, []byte("answers")) {
+			t.Fatalf("private body persisted in %s: %s", path, b)
+		}
+	}
+	if _, found := privateClaudePayloadReadLocal(bundle, "interaction-recorded", id); !found {
+		t.Fatal("recorded answer body missing from worker RAM")
+	}
+	if _, found := privateClaudePayloadReadLocal(bundle, "interaction-answer", id); !found {
+		t.Fatal("answer body missing from worker RAM")
 	}
 }
