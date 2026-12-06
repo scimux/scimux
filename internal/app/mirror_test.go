@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/scimux/scimux/internal/sessionlog"
+	"github.com/scimux/scimux/internal/sessionworker"
 	"github.com/scimux/scimux/internal/transcript"
 )
 
@@ -28,6 +29,27 @@ func mirrorTestApp(t *testing.T) *app {
 		chatMark:    map[string]chatMark{},
 		staleChat:   map[string]bool{},
 		sessionsDir: t.TempDir(),
+	}
+}
+
+func TestPrivateWorkerLaunchPolicyBindsMirrorToCanonicalMemory(t *testing.T) {
+	saveHistory := false
+	state := sessionworker.State{Launch: &sessionworker.LaunchRequest{SaveHistory: &saveHistory}}
+	harness := &privateHistoryHarness{state: state}
+	workers, cleanup := privateHistoryWorker(t, harness, true)
+	defer cleanup()
+	a := mirrorTestApp(t)
+	a.workers = workers
+	const nodeID = "node-private"
+	memory := sessionlog.NewMemory()
+	unbind, err := sessionlog.BindMemoryWriter(a.sessionLogPath(nodeID), memory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unbind()
+	a.syncMirror(&Node{ID: nodeID, Agent: "claude"})
+	if got := a.mirrors[nodeID]; got == nil || !got.private || got.logw == nil || got.logw.Memory != memory {
+		t.Fatalf("worker's immutable private launch policy was not selected: %#v", got)
 	}
 }
 

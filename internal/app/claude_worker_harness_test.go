@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -15,6 +16,14 @@ import (
 	"github.com/scimux/scimux/internal/sessionworker"
 	"github.com/scimux/scimux/internal/tmuxsession"
 )
+
+func TestClaudePrivateAppendReturnsSchemaEncodingFailure(t *testing.T) {
+	h := &claudeSessionHarness{nodeID: "private-append", memoryLog: sessionlog.NewMemory()}
+	err := h.AppendSessionEvent(context.Background(), sessionlog.Event{T: "assistant", Prov: json.RawMessage(`{`)})
+	if err == nil {
+		t.Fatal("private append accepted malformed provenance JSON")
+	}
+}
 
 func testClaudeSessionHarness(a *app, id string) *claudeSessionHarness {
 	h := &claudeSessionHarness{

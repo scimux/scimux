@@ -117,7 +117,7 @@ func TestPrivateClaudeHookClientRejectsWorkerIdentityMismatch(t *testing.T) {
 	if client != nil {
 		_ = client.Close()
 	}
-	if err == nil || !private {
+	if err == nil || !private || !strings.Contains(err.Error(), "worker hello does not match locator identity") {
 		t.Fatalf("mismatched worker identity accepted: client=%v private=%v err=%v", client != nil, private, err)
 	}
 }

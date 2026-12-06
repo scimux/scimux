@@ -336,6 +336,7 @@ func TestOneSessionHarnessPrivateHistoryStaysInWorkerMemory(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "session.jsonl")
 	p := &privateMemoryProc{contractProc: &contractProc{}, assetHook: func(string, string, []asset.Candidate) {}}
 	h := newOneSessionHarness("node", p)
+	h.sessionLogPath = path
 	h.logw = &sessionlog.Writer{Path: path}
 	private := false
 	if _, err := h.Launch(context.Background(), sessionworker.LaunchRequest{NodeID: "node", Agent: "opencode", Dir: "/synthetic", SaveHistory: &private}); err != nil {
@@ -364,6 +365,12 @@ func TestOneSessionHarnessPrivateHistoryStaysInWorkerMemory(t *testing.T) {
 	}
 	if _, _, _, _, _, err := h.ReadPrivateEvents(context.Background(), 3, 1, epoch, end); err == nil {
 		t.Fatal("private read accepted an out-of-range cursor")
+	}
+	if err := h.Stop(context.Background(), false); err != nil {
+		t.Fatal(err)
+	}
+	if sessionlog.BoundMemoryWriter(path) != nil {
+		t.Fatal("worker stop left the private path binding active")
 	}
 }
 
@@ -401,6 +408,14 @@ func TestOneSessionHarnessRefusesPrivateHistoryWithoutMemoryManager(t *testing.T
 	}
 }
 
+func TestOneSessionPrivateMemoryAppendRejectsInvalidProvenance(t *testing.T) {
+	h := &oneSessionHarness{nodeID: "private", memoryLog: sessionlog.NewMemory()}
+	h.logw = &sessionlog.Writer{Memory: h.memoryLog}
+	if err := h.AppendSessionEvent(context.Background(), sessionlog.Event{T: "assistant", Prov: json.RawMessage(`{`)}); err == nil {
+		t.Fatal("private memory append accepted malformed provenance JSON")
+	}
+}
+
 func TestOneSessionPrivatePermissionEvidenceStaysInWorker(t *testing.T) {
 	h := &oneSessionHarness{
 		nodeID:    "private-evidence",
@@ -423,6 +438,41 @@ type privateMemoryProc struct {
 	*contractProc
 	memory    *sessionlog.Memory
 	assetHook asset.IngestFunc
+}
+
+type privateMemoryWithoutAssetProc struct {
+	*contractProc
+	memory *sessionlog.Memory
+}
+
+func (p *privateMemoryWithoutAssetProc) SetMemoryLog(memory *sessionlog.Memory) { p.memory = memory }
+
+func TestOneSessionPrivateHistorySupportsManagersWithoutAssetCaptureHook(t *testing.T) {
+	p := &privateMemoryWithoutAssetProc{contractProc: &contractProc{}}
+	h := newOneSessionHarness("node", p)
+	private := false
+	if _, err := h.Launch(context.Background(), sessionworker.LaunchRequest{NodeID: "node", Agent: "opencode", Dir: "/synthetic", SaveHistory: &private}); err != nil {
+		t.Fatalf("private launch without an asset hook = %v", err)
+	}
+	if p.memory == nil || h.memoryLog != p.memory {
+		t.Fatal("private worker did not keep its memory writer")
+	}
+}
+
+func TestOneSessionPrivateHistoryBindingConflictFailsClosed(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "session.jsonl")
+	p := &privateMemoryProc{contractProc: &contractProc{}}
+	h := newOneSessionHarness("node", p)
+	h.sessionLogPath = path
+	release, err := sessionlog.BindMemoryWriter(path, sessionlog.NewMemory())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	private := false
+	if _, err := h.Launch(context.Background(), sessionworker.LaunchRequest{NodeID: "node", Agent: "opencode", Dir: "/synthetic", SaveHistory: &private}); err == nil {
+		t.Fatal("private launch replaced another worker's path binding")
+	}
 }
 
 func (p *privateMemoryProc) SetMemoryLog(memory *sessionlog.Memory) { p.memory = memory }
