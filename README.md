@@ -47,8 +47,14 @@ env GOTOOLCHAIN=auto CGO_ENABLED=0 go build -o scimux ./cmd/scimux
 - File and image attachments, auditable approval decisions, conversation
   forks, and explicit one-turn auto-approval.
 
-Closing the browser does not stop the agents. Each chat has its own worker,
-and its history is written continuously to plain JSONL on your machine.
+Closing the browser does not stop the agents. Each chat has its own worker.
+Ordinary chats and Genies created with **Save chat history** enabled write new
+conversation history continuously to plain JSONL on your machine. A Genie
+created with that setting disabled keeps new scimux conversation events only
+in its live worker's memory; edit the Genie to see the saved choice, then
+recreate it to choose differently. The setting is on by default and cannot be
+changed after creation. Unsupported workers refuse the private-history launch.
+An older scimux binary that ignores this setting is not a privacy guarantee.
 
 ## Supported agent harnesses
 

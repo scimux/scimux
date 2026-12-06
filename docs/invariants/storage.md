@@ -45,14 +45,18 @@ Claude lifecycle changes also require `docs/invariants/claude-hooks.md`.
 - **Append-only store.** `~/.scimux/nodes.jsonl` is replayed at startup;
   corrections are new records, never rewrites.
 - **Genie records are server-owned configuration.** `~/.scimux/genies.json`
-  holds the named Genies (name, harness, model, effort, Auto-approve, default,
+  holds the named Genies (name, harness, model, effort, Auto-approve, immutable
+  at creation Save chat history choice, default,
   scratch folder, and the node id a warm session binds). Only the Genie store
   reads and writes it, under one lock and through the owner-only atomic writer. A damaged or
   oversized file is never overwritten. Each Genie's private folder is
   `~/.scimux/genies/<id>/scratch`; deleting a Genie stops its session, removes
   its record and its scratch folder (scimux-owned), and keeps its session log.
-  Every warm node a Genie has used is listed in its `nodes` (oldest first), so
-  Find can group the Genie's history; deleting the Genie moves all of them into
+  The choice defaults on for new Genies; legacy update clients that omit it
+  preserve the stored value. Edit disables it with “Chosen when this Genie was
+  created.” Existing logs remain unchanged. Every warm node a Genie has used is
+  listed in its `nodes` (oldest first), so Find can group saved history;
+  deleting the Genie moves all of them into
   `retired_nodes`, so Activities still hides those logs while Find can index
   them. No Genie name, answer or context text is stored in browser
   storage, and the generic settings write refuses a `genies` key.
@@ -313,7 +317,7 @@ Claude lifecycle changes also require `docs/invariants/claude-hooks.md`.
   independently portable media. Historical records without a capture may use
   an exact-address, read-only live preview for display, but that is best-effort
   compatibility rather than retroactive durability.
-- **One session-log store, one schema.** Every transport writes its per-node
+- **One session-log store, one schema.** Every history-enabled transport writes its per-node
   history to `~/.scimux/sessions/<node-id>.jsonl` as `internal/sessionlog`
   events — plain JSONL, because the corpus must stay grep/sed/awk-able. The
   filename is the node's reusable title slug; identity lives in the file's
@@ -323,7 +327,14 @@ Claude lifecycle changes also require `docs/invariants/claude-hooks.md`.
   every transcript (re)bind as the dedupe watermark. New transports write the
   same records to the same directory: no per-transport formats or directories.
   `~/.scimux/sessions/` is user history and a multi-vendor output corpus.
-  Deterministic heuristics may read it. It must never be used to train,
+  With the choice off, new conversation records remain only in the owning
+  worker's RAM and are not searchable. No write-then-delete, hide-only, audit,
+  recovery or automatic asset copy is permitted. A surviving worker keeps RAM
+  across muxer/web restart; worker exit loses it without provider transcript
+  replay. Unsupported workers fail closed. Native provider records and explicit
+  note/file saves are outside this preference. Old binaries that ignore the
+  flag provide no privacy guarantee. Deterministic heuristics may read saved
+  logs. They must never be used to train,
   fine-tune, distill, or otherwise develop a model — do not turn it into a
   training dataset.
   - Ordinary disarmed Claude tool calls keep digest-only permission evidence.

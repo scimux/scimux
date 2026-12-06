@@ -1,5 +1,20 @@
 # Claude Code: the hook-owned agent
 
+## Save chat history
+
+The immutable Genie choice is selected before the Claude worker starts or
+recovers a pane. When disabled, the worker's session events and typed
+permission, interaction, standing-question, notification and elicitation
+payloads stay in worker memory; hook files may retain only content-free control
+envelopes and ownership/fence metadata. They must never contain the private
+question, answer, tool input, notification body or URL. Optional authenticated
+hook-to-worker capability failure is fail-closed. Existing classifiers,
+ownership fences and the validated clear seam remain authoritative; successful
+clear retires the private buffer, while refused clear preserves it. Worker exit
+loses the scimux buffer and recovery must not replay native provider history.
+Native provider records and explicit note/file saves are outside this choice.
+An older binary that ignores the flag is not a privacy guarantee.
+
 Part of the scimux invariant set (`AGENTS.md`), split out because it binds
 only once you are inside the code it governs. **Read this before editing
 `internal/app/claude_*.go`, the hook helper commands, `capabilities.json`

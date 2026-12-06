@@ -19,8 +19,10 @@ browser <-> web-child <-> muxer <-> one session-worker per chat <-> agent CLI
 - The muxer owns the public listener, node metadata, notes, and routing. It
   reads session logs but does not own live CLI connections.
 - A session worker owns exactly one CLI connection and is the sole writer for
-  that chat's `sessions/<node>.jsonl`. Claude uses the same boundary even
-  though the process it controls already lives in tmux.
+  that chat's `sessions/<node>.jsonl` when history is enabled. A Genie created
+  with Save chat history off routes new scimux conversation events to that
+  worker's memory instead. Claude uses the same boundary even though the
+  process it controls already lives in tmux.
 - No information-management daemon and no per-provider manager daemon exist.
   Durable plain files are the narrow Unix interface between workers and muxer.
 
@@ -70,6 +72,19 @@ Protocol major 1 freezes the operation meanings above. A major mismatch fails
 readiness. Minor versions and new capabilities are additive: future muxers must
 feature-gate an optional operation instead of requiring an old live worker to
 gain it. Unknown response fields are ignored by normal Go JSON decoding.
+
+`private-history-v1` and `claude-hook-memory-v1` are optional authenticated
+capabilities. They carry bounded cursor snapshots and typed Claude hook
+payloads to the owning worker. With Save chat history off, new scimux
+conversation content stays in worker RAM. Pages retain one epoch and end cursor,
+respect the existing frame limit, and never truncate an event. Clear changes
+the epoch and drops RAM only after existing clear validation succeeds.
+Permission, question, notification and elicitation envelopes may remain durable
+only without conversation excerpts. Missing capability/owner or failed reads
+fail closed instead of falling back to disk. A live worker can retain RAM over
+muxer/web restart; worker exit loses it, and recovery never replays provider
+transcripts into the private buffer. Older binaries that ignore this choice do
+not provide the privacy guarantee.
 
 `asset-backing-v1` advertises that `AppendSessionEvent` preserves an asset
 record's `backingId` content reference. A replacement muxer reconnecting to an
