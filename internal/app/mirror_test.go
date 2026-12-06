@@ -155,6 +155,46 @@ func TestPrivateMirrorWritesTranscriptProjectionOnlyToWorkerMemory(t *testing.T)
 	}
 }
 
+func TestPrivatePolicyBindsCanonicalMirrorToWorkerMemoryAndFailsClosedOnUncertainOwner(t *testing.T) {
+	a := mirrorTestApp(t)
+	a.geniesPath = filepath.Join(t.TempDir(), "genies.json")
+	a.genieDir = t.TempDir()
+	private := false
+	g, err := a.createGenie(genieInput{Name: "Quiet", Harness: "claude", SaveHistory: &private})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const nodeID = "private-bound-mirror"
+	if err := a.setGenieNodeID(g.ID, nodeID); err != nil {
+		t.Fatal(err)
+	}
+	memory := sessionlog.NewMemory()
+	unbind, err := sessionlog.BindMemoryWriter(a.sessionLogPath(nodeID), memory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unbind()
+	a.syncMirror(&Node{ID: nodeID, Agent: "claude"})
+	if mirror := a.mirrors[nodeID]; mirror == nil || !mirror.private || mirror.logw == nil || mirror.logw.Memory != memory {
+		t.Fatalf("private mirror did not bind canonical worker memory: %#v", mirror)
+	}
+	if _, err := os.Stat(a.sessionLogPath(nodeID)); !os.IsNotExist(err) {
+		t.Fatalf("binding private mirror created a durable conversation log: %v", err)
+	}
+
+	uncertain := mirrorTestApp(t)
+	uncertain.geniesPath = filepath.Join(t.TempDir(), "damaged-genies.json")
+	if err := os.WriteFile(uncertain.geniesPath, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	transcriptPath := filepath.Join(t.TempDir(), "synthetic-private.jsonl")
+	appendFile(t, transcriptPath, claudeTurn("assistant", "synthetic uncertain owner", "t1"))
+	uncertain.syncMirror(&Node{ID: "uncertain-private", Agent: "claude", Transcript: transcriptPath})
+	if _, err := os.Stat(uncertain.sessionLogPath("uncertain-private")); !os.IsNotExist(err) {
+		t.Fatalf("uncertain ownership replayed into durable history: %v", err)
+	}
+}
+
 func TestDeletedPrivateGenieNeverReplaysTranscriptToDisk(t *testing.T) {
 	a := mirrorTestApp(t)
 	a.geniesPath = filepath.Join(t.TempDir(), "genies.json")

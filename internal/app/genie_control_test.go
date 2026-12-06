@@ -26,6 +26,11 @@ func TestGenieWaitForTurnSettlementHandlesNilAndCanceledOwner(t *testing.T) {
 	if a.genieWaitForTurnSettlement(ctx, &Node{ID: "node"}) {
 		t.Fatal("canceled settlement wait reported the active turn complete")
 	}
+	ctx, cancel = context.WithTimeout(context.Background(), time.Millisecond)
+	defer cancel()
+	if a.genieWaitForTurnSettlement(ctx, &Node{ID: "node"}) {
+		t.Fatal("expired settlement wait reported the active turn complete")
+	}
 }
 
 // Stop interrupts the running turn through the existing interrupt path and
