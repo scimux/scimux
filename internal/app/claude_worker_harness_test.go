@@ -167,6 +167,10 @@ func TestClaudeSessionHarnessDeliveryResolutionAndAutoApprove(t *testing.T) {
 	a := newTestApp(t, f)
 	n, _ := seedPermClaude(t, a, "n1", hookSIDOwn)
 	h := testClaudeSessionHarness(a, n.ID)
+	h.memoryLog = sessionlog.NewMemory()
+	if err := h.memoryLog.Append(sessionlog.Event{T: "assistant", Text: "synthetic private answer"}); err != nil {
+		t.Fatal(err)
+	}
 	a.mu.Lock()
 	a.sendState[n.ID] = sendUnconfirmed
 	a.mu.Unlock()
@@ -184,6 +188,9 @@ func TestClaudeSessionHarnessDeliveryResolutionAndAutoApprove(t *testing.T) {
 	}
 	if _, err := h.Clear(context.Background()); !errors.Is(err, errClaudeWorkerConflict) {
 		t.Fatalf("Clear while submitting = %v", err)
+	}
+	if got := h.memoryLog.Events(); len(got) != 1 || got[0].Text != "synthetic private answer" {
+		t.Fatalf("refused Clear destroyed private history: %+v", got)
 	}
 	a.mu.Lock()
 	delete(a.sendState, n.ID)
