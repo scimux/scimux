@@ -33,6 +33,23 @@ func (h *privateHistoryHarness) ReadPrivateEvents(_ context.Context, after, limi
 		return nil, after - 1, 1, len(h.events), false, nil
 	case "oversized":
 		return make([]sessionlog.Event, 33), after + 33, 1, len(h.events) + 33, false, nil
+	case "done-short":
+		return []sessionlog.Event{{T: "assistant", Text: "synthetic"}}, 1, 1, 2, true, nil
+	case "epoch-change":
+		if after > 0 {
+			end := len(h.events)
+			next := after + limit
+			if next > end {
+				next = end
+			}
+			return append([]sessionlog.Event(nil), h.events[after:next]...), next, 2, end, next == end, nil
+		}
+	case "end-change":
+		if after > 0 {
+			end := len(h.events) + 1
+			next := after + limit
+			return append([]sessionlog.Event(nil), h.events[after:next]...), next, 1, end, false, nil
+		}
 	}
 	if epoch == 0 {
 		epoch, snapshotEnd = 1, len(h.events)
@@ -113,12 +130,25 @@ func TestWorkerManagerPrivateEventsRejectsBrokenPages(t *testing.T) {
 	if _, err := unsupported.PrivateEvents("node"); err == nil {
 		t.Fatal("unsupported worker served private history")
 	}
-	for _, mode := range []string{"stalled", "backward", "oversized"} {
+	for _, mode := range []string{"stalled", "backward", "oversized", "done-short"} {
 		t.Run(mode, func(t *testing.T) {
 			m, cleanup := privateHistoryWorker(t, &privateHistoryHarness{mode: mode}, true)
 			defer cleanup()
 			if _, err := m.PrivateEvents("node-private"); err == nil {
 				t.Fatalf("%s page was accepted", mode)
+			}
+		})
+	}
+	for _, mode := range []string{"epoch-change", "end-change"} {
+		t.Run(mode, func(t *testing.T) {
+			events := make([]sessionlog.Event, 40)
+			for i := range events {
+				events[i] = sessionlog.Event{T: "assistant", Text: "synthetic private page"}
+			}
+			m, cleanup := privateHistoryWorker(t, &privateHistoryHarness{mode: mode, events: events}, true)
+			defer cleanup()
+			if _, err := m.PrivateEvents("node-private"); err == nil {
+				t.Fatalf("%s snapshot was accepted", mode)
 			}
 		})
 	}

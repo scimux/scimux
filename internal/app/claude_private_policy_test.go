@@ -2,8 +2,10 @@ package app
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -60,6 +62,73 @@ func TestPrivateClaudeHookPolicyRequiresAnOwnerAndValidMarker(t *testing.T) {
 func TestPrivateClaudePayloadPutRejectsMissingBundleBeforeAllocatingMemory(t *testing.T) {
 	if err := privateClaudePayloadPutLocal("", "notification", "request-1", []byte(`{"synthetic":true}`)); err == nil {
 		t.Fatal("private hook payload accepted without a bundle owner")
+	}
+}
+
+func TestPrivateClaudePayloadMemoryEnforcesValidationAndLifecycleCaps(t *testing.T) {
+	bundle := t.TempDir()
+	if claudeHookPayloadRAMFor("", true) != nil {
+		t.Fatal("empty bundle allocated RAM")
+	}
+	for _, tc := range []struct {
+		kind, id string
+		payload  []byte
+	}{
+		{"unknown", "id", []byte(`{}`)}, {"notification", "../id", []byte(`{}`)}, {"notification", "id", nil}, {"notification", "id", []byte(`not-json`)},
+		{"notification", "large", []byte(`"` + strings.Repeat("x", 1<<20) + `"`)},
+	} {
+		if err := privateClaudePayloadPutLocal(bundle, tc.kind, tc.id, tc.payload); err == nil {
+			t.Fatalf("invalid payload accepted: kind=%q id=%q bytes=%d", tc.kind, tc.id, len(tc.payload))
+		}
+	}
+	if _, found := privateClaudePayloadReadLocal(bundle, "notification", "missing"); found {
+		t.Fatal("read from absent RAM found a payload")
+	}
+	privateClaudePayloadDeleteLocal(bundle, "notification", "missing")
+	privateClaudePayloadDeleteLocal(bundle, "bad", "../bad")
+	ram := claudeHookPayloadRAMFor(bundle, true)
+	ram.mu.Lock()
+	ram.values = make(map[string][]byte, claudeHookPayloadMaxItems)
+	for i := 0; i < claudeHookPayloadMaxItems; i++ {
+		ram.values[claudeHookPayloadKey("notification", fmt.Sprintf("id-%d", i))] = []byte(`{}`)
+	}
+	ram.mu.Unlock()
+	if err := privateClaudePayloadPutLocal(bundle, "notification", "overflow", []byte(`{}`)); err == nil {
+		t.Fatal("payload item cap was not enforced")
+	}
+	ram.mu.Lock()
+	ram.values = map[string][]byte{claudeHookPayloadKey("notification", "existing"): []byte(`{}`)}
+	ram.bytes = claudeHookPayloadMaxBytes
+	ram.mu.Unlock()
+	if err := privateClaudePayloadPutLocal(bundle, "notification", "existing", []byte(`{"larger":true}`)); err == nil {
+		t.Fatal("payload byte cap was not enforced")
+	}
+	if err := privateClaudePayloadPutLocal(bundle, "notification", "existing", []byte(`{"ok":true}`)); err == nil {
+		t.Fatal("inconsistent byte accounting was accepted")
+	}
+	ram.mu.Lock()
+	ram.values = map[string][]byte{claudeHookPayloadKey("notification", "existing"): []byte(`{}`)}
+	ram.bytes = 2
+	ram.mu.Unlock()
+	if err := privateClaudePayloadPutLocal(bundle, "notification", "existing", []byte(`{"ok":true}`)); err != nil {
+		t.Fatalf("same-key replacement below cap failed: %v", err)
+	}
+	got, found := privateClaudePayloadReadLocal(bundle, "notification", "existing")
+	if !found || string(got) != `{"ok":true}` {
+		t.Fatalf("local payload read = %s found=%v", got, found)
+	}
+	got[0] = 'x'
+	if copy, _ := privateClaudePayloadReadLocal(bundle, "notification", "existing"); string(copy) != `{"ok":true}` {
+		t.Fatal("local payload reader returned a mutable alias")
+	}
+	clearPrivateClaudePayloads(bundle)
+	if count := len(claudeHookPayloadRAMFor(bundle, false).values); count != 0 {
+		t.Fatalf("clear retained %d private payloads", count)
+	}
+	privateClaudePayloadDeleteLocal(bundle, "notification", "existing")
+	clearPrivateClaudePayloads(filepath.Join(bundle, "missing"))
+	if _, found := privateClaudePayloadReadLocal(bundle, "bad", "id"); found {
+		t.Fatal("invalid kind read succeeded")
 	}
 }
 
