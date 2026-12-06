@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/scimux/scimux/internal/asset"
 	"github.com/scimux/scimux/internal/sessionlog"
@@ -65,6 +66,27 @@ func TestProductionSessionHarnessUsesOnlyCurrentStructuredTransports(t *testing.
 	}
 	if matches, err := filepath.Glob(filepath.Join(dataDir, "sessions", "*.jsonl")); err != nil || len(matches) != 0 {
 		t.Fatalf("construction wrote session logs: %v, %v", matches, err)
+	}
+}
+
+func TestClaudeHarnessStopWithoutLaunchReturnsPromptly(t *testing.T) {
+	dataDir := t.TempDir()
+	harness, err := newProductionSessionHarness(sessionWorkerConfig{
+		DataDir: dataDir, Home: dataDir, Socket: "worker-claude-stop-before-launch", NodeID: "node-claude-stop-before-launch",
+		Identity: sessionworker.Identity{WorkerID: "worker-claude-stop-before-launch", Agent: "claude", Build: "test"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	finished := make(chan error, 1)
+	go func() { finished <- harness.Stop(context.Background(), false) }()
+	select {
+	case err := <-finished:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(250 * time.Millisecond):
+		t.Fatal("Stop waited for a supervision lane that was never started")
 	}
 }
 
