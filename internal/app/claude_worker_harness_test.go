@@ -404,6 +404,66 @@ func TestClaudeSessionHarnessLaunchesNewPaneWithRecoverableMetadata(t *testing.T
 	}
 }
 
+func TestClaudeSessionHarnessPrivateHistoryKeepsWriterEventsInWorkerMemory(t *testing.T) {
+	f := &fakeTmux{capture: "starting"}
+	a := newTestApp(t, f)
+	a.claudeReadyTimeout = 0
+	h := testClaudeSessionHarness(a, "private-worker")
+	private := false
+	request := sessionworker.LaunchRequest{
+		NodeID: "private-worker", Agent: "claude", Title: "Private", Prompt: "synthetic prompt",
+		Dir: a.home, SaveHistory: &private,
+	}
+	sid, err := h.Launch(context.Background(), request)
+	if err != nil || sid == "" {
+		t.Fatalf("Launch = %q, %v", sid, err)
+	}
+	if a.assetHook != nil {
+		t.Fatal("private Claude retained automatic asset capture")
+	}
+	canary := sessionlog.Event{T: "assistant", Text: "synthetic private canary"}
+	if err := (&sessionlog.Writer{Path: a.sessionLogPath(h.nodeID)}).Append(canary); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(a.sessionLogPath(h.nodeID)); !os.IsNotExist(err) {
+		t.Fatalf("private Claude event reached session log: %v", err)
+	}
+	var found bool
+	for cursor := 0; ; {
+		page, next, done, err := h.ReadPrivateEvents(context.Background(), cursor, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, event := range page {
+			if event.Text == canary.Text {
+				found = true
+			}
+		}
+		if done {
+			break
+		}
+		cursor = next
+	}
+	if !found {
+		t.Fatal("worker memory omitted the private Claude event")
+	}
+	if again, err := h.Launch(context.Background(), request); err != nil || again != sid {
+		t.Fatalf("idempotent private launch = %q, %v", again, err)
+	}
+	if err := h.Stop(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(a.sessionLogPath(h.nodeID)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := (&sessionlog.Writer{Path: a.sessionLogPath(h.nodeID)}).Append(sessionlog.Event{T: "assistant", Text: "worker stopped"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(sessionlog.ReadEvents(a.sessionLogPath(h.nodeID))) != 1 {
+		t.Fatal("stopped worker retained the private path binding")
+	}
+}
+
 func TestClaudeSessionHarnessRejectsExternalPaneWithoutRelaunch(t *testing.T) {
 	f := &fakeTmux{list: []string{"existing"}, alive: map[string]bool{"existing": true}, capture: "idle"}
 	a := newTestApp(t, f)

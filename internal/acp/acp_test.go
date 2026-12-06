@@ -15,8 +15,49 @@ import (
 
 	sdk "github.com/coder/acp-go-sdk"
 	"github.com/scimux/scimux/internal/agentperm"
+	"github.com/scimux/scimux/internal/asset"
 	"github.com/scimux/scimux/internal/sessionlog"
 )
+
+func TestManagerMemoryLogOwnsEveryHistoryProjection(t *testing.T) {
+	dir := t.TempDir()
+	m := NewManager(dir)
+	m.SetAssetHook(func(string, string, []asset.Candidate) {})
+	memory := sessionlog.NewMemory()
+	m.SetMemoryLog(memory)
+	for _, event := range []sessionlog.Event{
+		{T: "meta", Meta: &sessionlog.MetaEvent{Agent: "pi"}},
+		{T: "user", Text: "synthetic private question"},
+		{T: "assistant", Text: "synthetic private answer"},
+		{T: "usage", Usage: &sessionlog.UsageEvent{Used: 7, Size: 99}},
+	} {
+		if err := (m.newLogWriter("node")).Append(event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := m.Turns("node"); len(got) != 2 || got[1].Agent != "pi" {
+		t.Fatalf("turns = %+v", got)
+	}
+	if got := m.Peek("node"); !strings.Contains(got, "synthetic private answer") {
+		t.Fatalf("peek = %q", got)
+	}
+	if used, size := m.Usage("node"); used != 7 || size != 99 {
+		t.Fatalf("usage = %d/%d", used, size)
+	}
+	if err := m.RecordStartFailure("node", errors.New("synthetic failure")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "node.jsonl")); !os.IsNotExist(err) {
+		t.Fatalf("private writer created disk log: %v", err)
+	}
+	if m.assetHook != nil {
+		t.Fatal("private mode retained automatic asset capture")
+	}
+	m.SetMemoryLog(nil)
+	if writer := m.newLogWriter("node"); writer.Path != filepath.Join(dir, "node.jsonl") || writer.Memory != nil {
+		t.Fatalf("durable writer after reset = %#v", writer)
+	}
+}
 
 // fakeAgent is an in-process ACP agent driven over pipes by the SDK, so tests
 // exercise the real framing/unions with no agent CLI and no tokens.

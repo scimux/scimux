@@ -53,3 +53,30 @@ func TestGenieAskRefusesUnknownGenieAndEmptyText(t *testing.T) {
 		t.Fatalf("refused asks reached an agent: %q", prompts)
 	}
 }
+
+func TestGenieAskRefusesPrivateHistoryWithoutItsWorker(t *testing.T) {
+	a := newTestApp(t, &fakeTmux{})
+	proc := &genieCountingProc{stubProc: &stubProc{live: "quiet", hasSession: true}}
+	a.testProc = proc
+	private := false
+	g, err := a.createGenie(genieInput{Name: "Ada", Harness: "codex", SaveHistory: &private})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := &Node{ID: "private-answer-owner", Title: g.Name, Agent: g.Harness, Model: g.Model, Effort: g.Effort, Dir: g.ScratchDir}
+	if err := a.setGenieNodeID(g.ID, n.ID); err != nil {
+		t.Fatal(err)
+	}
+	a.mu.Lock()
+	a.byID[n.ID] = n
+	a.nodes = append(a.nodes, n)
+	a.mu.Unlock()
+	h := newTestHandler(t, a)
+	rec := routeRequest(h, http.MethodPost, "/api/genies/ada/ask", `{"text":"synthetic private question"}`, true)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("ask without private owner = %d %s", rec.Code, rec.Body)
+	}
+	if _, prompts := proc.counts(); len(prompts) != 0 {
+		t.Fatalf("refused private ask reached the agent: %q", prompts)
+	}
+}

@@ -21,22 +21,26 @@ import (
 // least one current scimux harness. This round trip is deliberately exhaustive:
 // a new wire action has to be added here and justified by a production caller.
 type protocolHarness struct {
-	launch    LaunchRequest
-	sent      string
-	decision  PermissionDecision
-	delivered string
-	recorded  string
-	appended  sessionlog.Event
-	peekMode  string
-	auto      bool
-	terminate bool
-	calls     []string
-	state     State
-	fail      map[string]error
-	private   []sessionlog.Event
+	launch     LaunchRequest
+	sent       string
+	decision   PermissionDecision
+	delivered  string
+	recorded   string
+	appended   sessionlog.Event
+	peekMode   string
+	auto       bool
+	terminate  bool
+	calls      []string
+	state      State
+	fail       map[string]error
+	private    []sessionlog.Event
+	privateErr error
 }
 
 func (h *protocolHarness) ReadPrivateEvents(_ context.Context, after, limit int) ([]sessionlog.Event, int, bool, error) {
+	if h.privateErr != nil {
+		return nil, after, true, h.privateErr
+	}
 	if after < 0 || after > len(h.private) {
 		return nil, after, true, errors.New("bad cursor")
 	}
@@ -260,6 +264,50 @@ func TestProtocolPrivateHistoryLaunchFailsClosedWithoutOwner(t *testing.T) {
 	_, err = client.Launch(context.Background(), LaunchRequest{NodeID: "node", Agent: "codex", Dir: "/synthetic", SaveHistory: &private})
 	if err == nil || !strings.Contains(err.Error(), "private history is unsupported") {
 		t.Fatalf("private launch error = %v; want fail-closed unsupported result", err)
+	}
+}
+
+func TestProtocolPrivateEventsRejectsUnsupportedInvalidAndUnavailableReads(t *testing.T) {
+	parent, err := os.MkdirTemp("/tmp", "sw-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(parent) })
+	unsupported := &protocolHarnessWithoutPrivateHistory{Harness: &protocolHarness{}}
+	server, err := Listen(parent, Identity{WorkerID: "worker-unsupported", Agent: "codex"}, unsupported)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := NewClient(server.Link())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.PrivateEvents(context.Background(), 0); err == nil || !strings.Contains(err.Error(), "private history is unsupported") {
+		t.Fatalf("unsupported read = %v", err)
+	}
+	_ = client.Close()
+	_ = server.Close()
+
+	failing := &protocolHarness{privateErr: errors.New("synthetic owner failure")}
+	server, err = Listen(parent, Identity{WorkerID: "worker-failing", Agent: "codex"}, failing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err = NewClient(server.Link())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, cursor := range []string{"bad", "-1"} {
+		resp := authenticatedRequest(t, client, http.MethodGet, "/v1/private-events?after="+cursor, "")
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("cursor %q status = %d", cursor, resp.StatusCode)
+		}
+	}
+	defer client.Close()
+	defer server.Close()
+	if _, err := client.PrivateEvents(context.Background(), 0); err == nil || !strings.Contains(err.Error(), "private history unavailable") {
+		t.Fatalf("owner failure read = %v", err)
 	}
 }
 

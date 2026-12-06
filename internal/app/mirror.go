@@ -93,6 +93,11 @@ func (a *app) syncMirror(n *Node) {
 		if m.logw == nil || m.logw.Memory == nil {
 			return
 		}
+		if len(m.logw.Memory.Events()) == 0 {
+			// This fixed-schema metadata event is always serializable into a
+			// live Memory buffer, unlike disk writes which can fail for capacity.
+			_ = m.logw.Append(sessionlog.NewMeta(n.ID, n.Agent, n.Model, n.Effort, n.Dir))
+		}
 	} else if m.logw == nil || m.logw.Path != logPath {
 		recovered = true
 		m.logw = &sessionlog.Writer{Path: logPath}

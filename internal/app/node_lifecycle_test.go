@@ -2118,3 +2118,13 @@ func TestMuseLaunchKeepsAnExplicitModelChoice(t *testing.T) {
 		t.Fatalf("store model = %q, want disc-1", got)
 	}
 }
+
+func TestLaunchNodeRefusesPrivateHistoryOnLegacyProcessManager(t *testing.T) {
+	a := newTestApp(t, &fakeTmux{})
+	private := false
+	n := &Node{ID: "legacy-private", Agent: "claude", Title: "Private", Prompt: "synthetic", Dir: a.home}
+	status, err := a.launchNodeFor(n, &stubProc{}, true, &private)
+	if status != 503 || err == nil || !strings.Contains(err.Error(), "refusing disk logging") {
+		t.Fatalf("legacy private launch = %d, %v", status, err)
+	}
+}

@@ -141,6 +141,14 @@ func (h *claudeSessionHarness) Launch(_ context.Context, req sessionworker.Launc
 		return "", errors.New("claude session worker: invalid launch request")
 	}
 	defer h.refreshState()
+	h.app.mu.Lock()
+	if existing := h.app.byID[h.nodeID]; existing != nil {
+		sid := existing.SessionID
+		h.app.mu.Unlock()
+		h.startLanes()
+		return sid, nil
+	}
+	h.app.mu.Unlock()
 	if req.SaveHistory != nil && !*req.SaveHistory {
 		h.memoryLog = sessionlog.NewMemory()
 		unbind, err := sessionlog.BindMemoryWriter(filepath.Join(h.app.sessionsDir, h.nodeID+".jsonl"), h.memoryLog)
@@ -166,15 +174,6 @@ func (h *claudeSessionHarness) Launch(_ context.Context, req sessionworker.Launc
 			h.memoryLog = nil
 		}
 	}()
-	h.app.mu.Lock()
-	if existing := h.app.byID[h.nodeID]; existing != nil {
-		sid := existing.SessionID
-		h.app.mu.Unlock()
-		h.startLanes()
-		launchOK = true
-		return sid, nil
-	}
-	h.app.mu.Unlock()
 	sid := req.SessionID
 	if sid == "" {
 		var err error

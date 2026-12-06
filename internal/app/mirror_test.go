@@ -127,6 +127,34 @@ func TestMirrorBackfillAndIncrement(t *testing.T) {
 	}
 }
 
+func TestPrivateMirrorWritesTranscriptProjectionOnlyToWorkerMemory(t *testing.T) {
+	a := mirrorTestApp(t)
+	tp := filepath.Join(t.TempDir(), "synthetic-private.jsonl")
+	appendFile(t, tp, claudeTurn("user", "synthetic private question", "t1")+claudeTurn("assistant", "synthetic private answer", "t2"))
+	n := &Node{ID: "private-mirror", Agent: "claude", Model: "sonnet", Dir: "/synthetic", Transcript: tp}
+	memory := sessionlog.NewMemory()
+	a.mirrors[n.ID] = &mirror{private: true, logw: &sessionlog.Writer{Memory: memory}}
+	a.syncMirror(n)
+	got := memory.Events()
+	if len(got) < 4 || got[0].T != "meta" || got[1].T != "source" || got[2].Text != "synthetic private question" || got[3].Text != "synthetic private answer" {
+		t.Fatalf("private mirror events = %+v", got)
+	}
+	if _, err := os.Stat(filepath.Join(a.sessionsDir, n.ID+".jsonl")); !os.IsNotExist(err) {
+		t.Fatalf("private mirror created durable history: %v", err)
+	}
+	before := len(got)
+	a.syncMirror(n)
+	if len(memory.Events()) != before {
+		t.Fatal("private mirror duplicated a settled transcript")
+	}
+	broken := &Node{ID: "private-without-writer", Agent: "claude", Transcript: tp}
+	a.mirrors[broken.ID] = &mirror{private: true}
+	a.syncMirror(broken)
+	if _, err := os.Stat(filepath.Join(a.sessionsDir, broken.ID+".jsonl")); !os.IsNotExist(err) {
+		t.Fatalf("private mirror without a writer created file: %v", err)
+	}
+}
+
 func TestMirrorRestartResumes(t *testing.T) {
 	a := mirrorTestApp(t)
 	tdir := t.TempDir()
