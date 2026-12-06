@@ -479,6 +479,24 @@ func TestClaudeHookHistoryPolicyConfigurationNeedsCapabilityProof(t *testing.T) 
 	if err := a.configureClaudeHookHistoryPolicy("node-1", "hook-1"); err != nil {
 		t.Fatalf("valid capability proof rejected: %v", err)
 	}
+	memory := sessionlog.NewMemory()
+	unbind, err := sessionlog.BindMemoryWriter(a.sessionLogPath("node-1"), memory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unbind()
+	if err := privateClaudePayloadPutLocal(bundle, "notification", "clear-test", []byte(`{"synthetic":true}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.configureClaudeHookHistoryPolicy("node-1", "hook-1"); err != nil {
+		t.Fatalf("policy refresh with bound worker memory: %v", err)
+	}
+	if err := memory.Append(sessionlog.NewClearSource("synthetic")); err != nil {
+		t.Fatal(err)
+	}
+	if _, found := privateClaudePayloadReadLocal(bundle, "notification", "clear-test"); found {
+		t.Fatal("validated private clear retained its paired Claude notification payload")
+	}
 	if _, private, err := privateClaudeHookPolicy(bundle); err != nil || !private {
 		t.Fatalf("published private policy = %v %v", private, err)
 	}

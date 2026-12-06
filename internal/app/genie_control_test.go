@@ -36,6 +36,20 @@ func TestGenieWaitForTurnSettlementHandlesNilAndCanceledOwner(t *testing.T) {
 	}
 }
 
+func TestGenieWaitForTurnSettlementStopsAtItsDeadline(t *testing.T) {
+	a := newTestApp(t, &fakeTmux{})
+	proc := &genieCountingProc{stubProc: &stubProc{}}
+	proc.setLive("active")
+	a.testProc = proc
+	started := time.Now()
+	if a.genieWaitForTurnSettlement(context.Background(), &Node{ID: "still-active"}) {
+		t.Fatal("an unsettled turn passed the settlement deadline")
+	}
+	if elapsed := time.Since(started); elapsed < genieInterruptSettleTimeout || elapsed > genieInterruptSettleTimeout+time.Second {
+		t.Fatalf("settlement returned after %v; want the configured deadline", elapsed)
+	}
+}
+
 type completedNativeTurnProc struct {
 	*genieCountingProc
 	settled bool
