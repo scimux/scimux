@@ -270,6 +270,12 @@ func TestClaudeSessionHarnessActionsFailClosed(t *testing.T) {
 	if got := private.memoryLog.Events(); len(got) != 1 || got[0].Text != "synthetic prior page" {
 		t.Fatalf("refused Clear without a node discarded private history: %+v", got)
 	}
+	if err := private.AppendSessionEvent(context.Background(), sessionlog.Event{T: "assistant", Text: "synthetic append through private writer"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := private.memoryLog.Events(); len(got) != 2 || got[1].Text != "synthetic append through private writer" {
+		t.Fatalf("private append did not use worker memory: %+v", got)
+	}
 	empty := testClaudeSessionHarness(newTestApp(t, &fakeTmux{}), "missing")
 	if _, err := empty.Send(context.Background(), "x"); err == nil {
 		t.Fatal("Send accepted a missing chat")
