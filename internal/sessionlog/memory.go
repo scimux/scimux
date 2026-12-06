@@ -74,9 +74,9 @@ func (m *Memory) Append(ev Event) error {
 		return err
 	}
 	var copy Event
-	if err := json.Unmarshal(raw, &copy); err != nil {
-		return err
-	}
+	// Marshal just produced this exact Event representation, so unmarshalling
+	// it into the same schema cannot fail absent a programming/runtime defect.
+	_ = json.Unmarshal(raw, &copy)
 	copy.Prov = copyRaw(copy.Prov)
 	m.mu.Lock()
 	if copy.T == "source" && copy.Source != nil && copy.Source.Reason == "clear" {

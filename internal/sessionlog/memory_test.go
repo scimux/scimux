@@ -1,6 +1,7 @@
 package sessionlog
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -14,16 +15,22 @@ func TestMemoryWriterKeepsEventsOnlyInRAMAndClearDropsPriorPage(t *testing.T) {
 	if err := writer.Append(Event{T: "user", Text: "synthetic private question"}); err != nil {
 		t.Fatal(err)
 	}
+	if err := writer.Append(Event{T: "tool", Time: "2026-01-02T03:04:05Z"}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("memory append created a session file: %v", err)
 	}
 	got := memory.Events()
-	if len(got) != 1 || got[0].T != "user" || got[0].Text != "synthetic private question" {
+	if len(got) != 2 || got[0].T != "user" || got[0].Text != "synthetic private question" || got[1].Time != "2026-01-02T03:04:05Z" {
 		t.Fatalf("private memory events = %+v", got)
 	}
 	got[0].Text = "mutated snapshot"
 	if memory.Events()[0].Text != "synthetic private question" {
 		t.Fatal("Events returned mutable aliases into the worker buffer")
+	}
+	if err := writer.Append(NewSource("synthetic-next-page", "session-next")); err != nil {
+		t.Fatal(err)
 	}
 	if err := writer.Append(NewClearSource("session-after-clear")); err != nil {
 		t.Fatal(err)
@@ -43,6 +50,12 @@ func TestMemoryWriterKeepsEventsOnlyInRAMAndClearDropsPriorPage(t *testing.T) {
 	if _, _, err := memory.EventsAfter(3); err == nil {
 		t.Fatal("cursor beyond end accepted")
 	}
+	if events, next, err := memory.EventsAfter(next); err != nil || len(events) != 0 || next != 2 {
+		t.Fatalf("cursor at end = %+v, %d, %v", events, next, err)
+	}
+	if _, _, err := memory.EventsAfter(-1); err == nil {
+		t.Fatal("negative cursor accepted")
+	}
 }
 
 func TestMemoryResetDropsEventsAndMemoryWriterWithoutBufferFails(t *testing.T) {
@@ -56,6 +69,14 @@ func TestMemoryResetDropsEventsAndMemoryWriterWithoutBufferFails(t *testing.T) {
 	}
 	if err := (&Writer{}).Append(Event{T: "user", Text: "not stored"}); err == nil {
 		t.Fatal("writer without disk or memory destination succeeded")
+	}
+	var nilWriter *Writer
+	if err := nilWriter.Append(Event{T: "user"}); err == nil {
+		t.Fatal("nil writer succeeded")
+	}
+	var nilMemory *Memory
+	if _, _, err := nilMemory.EventsAfter(0); err == nil {
+		t.Fatal("nil memory accepted a cursor")
 	}
 }
 
@@ -81,7 +102,9 @@ func TestBoundPathWriterUsesOnlyTheCurrentWorkerMemory(t *testing.T) {
 	if _, err := os.Stat(path); !os.IsNotExist(err) || len(first.Events()) != 1 {
 		t.Fatalf("bound writer reached disk or missed memory: stat=%v events=%+v", err, first.Events())
 	}
-	if err := (&Writer{Path: path}).Append(NewClearSource("session-after-clear")); err != nil { t.Fatal(err) }
+	if err := (&Writer{Path: path}).Append(NewClearSource("session-after-clear")); err != nil {
+		t.Fatal(err)
+	}
 	if got := first.Events(); len(got) != 1 || got[0].Source == nil || got[0].Source.Reason != "clear" {
 		t.Fatalf("bound clear seam did not replace the private page: %+v", got)
 	}
@@ -107,4 +130,41 @@ func TestBoundPathWriterUsesOnlyTheCurrentWorkerMemory(t *testing.T) {
 	if memoryWriterFor("") != nil {
 		t.Fatal("empty path resolved a memory writer")
 	}
+}
+
+func TestMemoryProjectionsReuseSavedHistoryViews(t *testing.T) {
+	events := []Event{
+		{T: "meta"},
+		{T: "meta", Meta: &MetaEvent{Agent: "claude"}},
+		{T: "user", Text: "  question  "},
+		{T: "assistant", Text: "   "},
+		{T: "assistant", Text: "answer"},
+		{T: "usage"},
+		{T: "usage", Usage: &UsageEvent{Used: 9, Size: 100}},
+		{T: "usage", Usage: &UsageEvent{Used: 0, Size: 0}},
+		{T: "source", Source: &SourceEvent{Path: "synthetic-session"}},
+		{T: "assistant", Text: "latest"},
+	}
+	turns := ReadTurnsFromEvents(events)
+	if len(turns) != 3 || turns[1].Agent != "claude" || turns[2].Text != "latest" {
+		t.Fatalf("turn projection = %+v", turns)
+	}
+	if used, size := LatestUsageFromEvents(events); used != 9 || size != 100 {
+		t.Fatalf("latest usage = %d/%d", used, size)
+	}
+	peek := PeekEvents(events, 2)
+	if peek != "— source synthetic-session\n« latest" {
+		t.Fatalf("peek projection = %q", peek)
+	}
+	if PeekEvents(nil, -1) != "(no session events yet)" || PeekEvents([]Event{{T: "user", Text: "x"}}, 0) != "(no session events yet)" {
+		t.Fatal("empty and zero-line projections must use the existing empty marker")
+	}
+	if err := NewMemory().Append(Event{T: "user", Prov: json.RawMessage("not-json")}); err == nil {
+		t.Fatal("invalid event JSON was accepted")
+	}
+	var nilMemory *Memory
+	if err := nilMemory.Append(Event{T: "user"}); err == nil || nilMemory.Events() != nil {
+		t.Fatal("nil memory accepted an append or returned events")
+	}
+	nilMemory.Reset()
 }
