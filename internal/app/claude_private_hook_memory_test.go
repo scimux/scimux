@@ -212,6 +212,9 @@ func TestPrivateClaudeNotificationAndElicitationPayloadsUseWorkerRAM(t *testing.
 	if ep, ok := readClaudeVisibleEpoch(filepath.Join(notify, "perm")); !ok || ep.Title != notifyCanary {
 		t.Fatalf("worker-memory notification did not hydrate through the existing inbox reader: %#v %v", ep, ok)
 	}
+	if _, found := privateClaudePayloadReadLocal(notify, "notification", envelope.PayloadID); found {
+		t.Fatal("consumed notification retained its worker-memory payload")
+	}
 	missingEnvelope, _ := json.Marshal(claudeNotifyEnvelope{PayloadID: "missing-payload"})
 	if err := os.WriteFile(filepath.Join(notify, "notify", "missing.json"), missingEnvelope, 0o600); err != nil {
 		t.Fatal(err)
@@ -219,6 +222,20 @@ func TestPrivateClaudeNotificationAndElicitationPayloadsUseWorkerRAM(t *testing.
 	a.drainClaudeNotifyInbox(nodeID, filepath.Base(notify))
 	if _, err := os.Stat(filepath.Join(notify, "notify", "missing.json")); err == nil {
 		t.Fatal("notification envelope without worker payload was retained as readable")
+	}
+	for name, content := range map[string][]byte{
+		"malformed.json":   []byte("{"),
+		"wrong-event.json": []byte(`{"hook_event_name":"Stop","notification_type":"idle_prompt"}`),
+	} {
+		if err := os.WriteFile(filepath.Join(notify, "notify", name), content, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a.drainClaudeNotifyInbox(nodeID, filepath.Base(notify))
+	for _, name := range []string{"malformed.json", "wrong-event.json"} {
+		if _, err := os.Stat(filepath.Join(notify, "notify", name)); err == nil {
+			t.Fatalf("invalid notification %s remained in the inbox", name)
+		}
 	}
 
 	const elicitationCanary = "PRIVATE_ELICITATION_CANARY_3b2e"
