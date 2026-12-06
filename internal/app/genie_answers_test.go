@@ -207,6 +207,9 @@ func TestGenieAnswersRefusesPrivateHistoryWithoutWorker(t *testing.T) {
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("answers without private owner = %d %s", rec.Code, rec.Body)
 	}
+	if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("private answers Cache-Control = %q; want no-store", got)
+	}
 }
 
 func TestGenieAnswersStaleSameOwnerCursorCannotReleaseLaterQuestion(t *testing.T) {
