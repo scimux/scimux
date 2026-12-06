@@ -163,6 +163,13 @@ func TestEnsurePrivateSessionLogIdentityRejectsUncertainAndContentLogs(t *testin
 	}
 	canonical := filepath.Join(parent, "canonical.jsonl")
 	node := &Node{ID: "node-2", Agent: "claude", Model: "synthetic", Dir: "/synthetic"}
+	empty := filepath.Join(parent, "empty.jsonl")
+	if err := os.WriteFile(empty, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensurePrivateSessionLogIdentity(empty, node); err != nil {
+		t.Fatalf("empty canonical path rejected: %v", err)
+	}
 	if err := ensurePrivateSessionLogIdentity(canonical, node); err != nil {
 		t.Fatal(err)
 	}
@@ -171,6 +178,18 @@ func TestEnsurePrivateSessionLogIdentityRejectsUncertainAndContentLogs(t *testin
 	}
 	if err := ensurePrivateSessionLogIdentity(canonical, node); err != nil {
 		t.Fatalf("valid existing canonical header rejected: %v", err)
+	}
+	denied := filepath.Join(parent, "denied")
+	if err := os.Mkdir(denied, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(denied, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	statErr := ensurePrivateSessionLogIdentity(filepath.Join(denied, "log.jsonl"), node)
+	_ = os.Chmod(denied, 0o700)
+	if statErr == nil {
+		t.Fatal("unreadable canonical path did not fail closed")
 	}
 }
 
@@ -213,6 +232,27 @@ func TestClaudeHookHistoryPolicyConfigurationNeedsCapabilityProof(t *testing.T) 
 	}
 	if _, private, err := privateClaudeHookPolicy(bundle); err != nil || !private {
 		t.Fatalf("published private policy = %v %v", private, err)
+	}
+	if err := a.configureClaudeHookHistoryPolicy("node-1", "hook-1"); err != nil {
+		t.Fatalf("valid existing marker/capability rejected: %v", err)
+	}
+	marker := filepath.Join(bundle, "private-history")
+	if err := os.WriteFile(marker, []byte("not-empty"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.configureClaudeHookHistoryPolicy("node-1", "hook-1"); err == nil {
+		t.Fatal("non-empty private marker accepted")
+	}
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(bundle, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	markerErr := a.configureClaudeHookHistoryPolicy("node-1", "hook-1")
+	_ = os.Chmod(bundle, 0o700)
+	if markerErr == nil {
+		t.Fatal("unreadable marker path did not fail closed")
 	}
 }
 
