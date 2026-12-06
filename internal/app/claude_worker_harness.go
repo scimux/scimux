@@ -1127,7 +1127,7 @@ func clearPrivateClaudePayloads(bundle string) {
 }
 
 func (h *claudeSessionHarness) PutClaudeHookPayload(_ context.Context, kind, id string, payload json.RawMessage) error {
-	if h.memoryLog == nil {
+	if h == nil || h.memoryLog == nil {
 		return errors.New("private Claude hook memory unavailable")
 	}
 	bundle := h.hookBundlePath()
@@ -1138,7 +1138,7 @@ func (h *claudeSessionHarness) PutClaudeHookPayload(_ context.Context, kind, id 
 }
 
 func (h *claudeSessionHarness) ReadClaudeHookPayload(_ context.Context, kind, id string) (json.RawMessage, bool, error) {
-	if h.memoryLog == nil {
+	if h == nil || h.memoryLog == nil {
 		return nil, false, errors.New("private Claude hook memory unavailable")
 	}
 	if !validClaudeHookPayloadKind(kind) || !safePathComponent(id) {
@@ -1153,7 +1153,7 @@ func (h *claudeSessionHarness) ReadClaudeHookPayload(_ context.Context, kind, id
 }
 
 func (h *claudeSessionHarness) DeleteClaudeHookPayload(_ context.Context, kind, id string) error {
-	if h.memoryLog == nil {
+	if h == nil || h.memoryLog == nil {
 		return errors.New("private Claude hook memory unavailable")
 	}
 	bundle := h.hookBundlePath()
@@ -1165,7 +1165,7 @@ func (h *claudeSessionHarness) DeleteClaudeHookPayload(_ context.Context, kind, 
 }
 
 func (h *claudeSessionHarness) ReadPrivateEvents(_ context.Context, after, limit int, epoch uint64, end int) ([]sessionlog.Event, int, uint64, int, bool, error) {
-	if h.memoryLog == nil {
+	if h == nil || h.memoryLog == nil {
 		return nil, after, epoch, end, true, errors.New("private history unavailable")
 	}
 	return h.memoryLog.EventsPage(after, limit, epoch, end)

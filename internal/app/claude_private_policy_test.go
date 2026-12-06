@@ -147,6 +147,9 @@ func TestClaudeHarnessTypedPayloadAPIRequiresMemoryAndHookOwner(t *testing.T) {
 	if err := nilHarness.DeleteClaudeHookPayload(context.Background(), "notification", "id"); err == nil {
 		t.Fatal("nil harness deleted a private payload")
 	}
+	if _, _, _, _, _, err := nilHarness.ReadPrivateEvents(context.Background(), 0, 1, 0, 0); err == nil {
+		t.Fatal("nil harness read private events")
+	}
 	h := &claudeSessionHarness{memoryLog: sessionlog.NewMemory()}
 	if err := h.PutClaudeHookPayload(context.Background(), "notification", "id", json.RawMessage(`{}`)); err == nil {
 		t.Fatal("harness without a node accepted a private payload")
