@@ -12,6 +12,7 @@ import (
 	"github.com/scimux/scimux/internal/acp"
 	"github.com/scimux/scimux/internal/acp/codex"
 	"github.com/scimux/scimux/internal/acp/muse"
+	"github.com/scimux/scimux/internal/asset"
 	"github.com/scimux/scimux/internal/sessionlog"
 	"github.com/scimux/scimux/internal/sessionworker"
 )
@@ -112,6 +113,11 @@ func (h *oneSessionHarness) Launch(_ context.Context, req sessionworker.LaunchRe
 	} else if h.memoryLog != nil {
 		h.memoryLog = nil
 		return "", errors.New("private history unsupported by session manager; refusing disk logging")
+	}
+	if h.memoryLog != nil {
+		if owner, ok := h.manager.(interface{ SetAssetHook(asset.IngestFunc) }); ok {
+			owner.SetAssetHook(nil)
+		}
 	}
 	if h.memoryLog != nil {
 		h.logw = &sessionlog.Writer{Memory: h.memoryLog}

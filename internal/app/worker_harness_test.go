@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/scimux/scimux/internal/asset"
 	"github.com/scimux/scimux/internal/sessionlog"
 	"github.com/scimux/scimux/internal/sessionworker"
 	"github.com/scimux/scimux/internal/transcript"
@@ -247,11 +248,15 @@ func TestOneSessionHarnessIsSoleTypedSessionEventWriter(t *testing.T) {
 
 func TestOneSessionHarnessPrivateHistoryStaysInWorkerMemory(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "session.jsonl")
-	h := newOneSessionHarness("node", &privateMemoryProc{contractProc: &contractProc{}})
+	p := &privateMemoryProc{contractProc: &contractProc{}, assetHook: func(string, string, []asset.Candidate) {}}
+	h := newOneSessionHarness("node", p)
 	h.logw = &sessionlog.Writer{Path: path}
 	private := false
 	if _, err := h.Launch(context.Background(), sessionworker.LaunchRequest{NodeID: "node", Agent: "opencode", Dir: "/synthetic", SaveHistory: &private}); err != nil {
 		t.Fatal(err)
+	}
+	if p.assetHook != nil {
+		t.Fatal("private structured worker retained automatic asset capture")
 	}
 	want := sessionlog.Event{T: "assistant", Text: "synthetic private canary"}
 	if err := h.AppendSessionEvent(context.Background(), want); err != nil {
@@ -333,10 +338,12 @@ func TestOneSessionPrivatePermissionEvidenceStaysInWorker(t *testing.T) {
 
 type privateMemoryProc struct {
 	*contractProc
-	memory *sessionlog.Memory
+	memory    *sessionlog.Memory
+	assetHook asset.IngestFunc
 }
 
 func (p *privateMemoryProc) SetMemoryLog(memory *sessionlog.Memory) { p.memory = memory }
+func (p *privateMemoryProc) SetAssetHook(hook asset.IngestFunc)     { p.assetHook = hook }
 
 func TestOneSessionHarnessRejectsWrongLaunchIdentity(t *testing.T) {
 	p := &contractProc{}

@@ -226,6 +226,26 @@ test("Genie settings reports list and catalog outages with explicit retry", asyn
   h.feature.destroy();
 });
 
+test("private history remains unchecked and disabled after sheet activation and catalog refresh", async () => {
+  const saved = [{ id: "private-one", name: "Quiet", harness: "opencode", model: "local", effort: "", save_history: false }];
+  const h = makeSettingsHarness(async path => {
+    if (path === "/api/genies") return { genies: saved };
+    if (path === "/api/agents") return { opencode: { models: ["local"], efforts: {} } };
+    throw new Error(`unexpected API call ${path}`);
+  });
+  h.feature.bind(); await flush();
+  h.roots.save_history.dataset.sheetDisabledByClose = "1";
+  h.feature.openEdit("private-one"); await flush();
+  assert.equal(h.roots.save_history.checked, false);
+  assert.equal(h.roots.save_history.disabled, true);
+  assert.equal(h.roots.save_history_hint.hidden, false);
+  h.feature.openAdd(); await flush();
+  assert.equal(h.roots.save_history.checked, true);
+  assert.equal(h.roots.save_history.disabled, false);
+  assert.equal(h.roots.save_history_hint.hidden, true);
+  h.feature.destroy();
+});
+
 test("Genie trust and delete controls use the saved Genie routes and preserve failures", async () => {
   let saved = [{ id: "genie-one", name: "Ada", harness: "claude", model: "haiku", effort: "low", trust_needed: true }];
   let failDelete = true;
@@ -265,6 +285,14 @@ test("Genie trust and delete controls use the saved Genie routes and preserve fa
   assert.ok(calls.some(([path, opts]) => path === "/api/genies/genie-one" && opts.method === "DELETE"));
   assert.match(h.roots.list_status.textContent, /scratch removal failed/);
   assert.match(h.roots.list.innerHTML, /Ada/);
+
+  saved[0] = { ...saved[0], save_history: false };
+  await h.feature.refreshList();
+  h.roots.list.dispatch("click", { target: { closest: () => remove } });
+  const privateConfirm = h.roots.menu.children.at(-1);
+  assert.match(privateConfirm.innerHTML, /its conversation history was not saved by scimux\./);
+  const no = new FakeElement("no"); no.dataset.genieConfirm = "cancel";
+  privateConfirm.dispatch("click", { target: { closest: () => no } }); await flush();
 
   failDelete = false;
   saved.push({ id: "genie-two", name: "Ben", harness: "pi", model: "", effort: "" });
