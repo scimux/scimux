@@ -1467,15 +1467,32 @@ func TestRequiresPrivateHistoryChoice(t *testing.T) {
 	}
 }
 
+type privateCapabilitySyntheticHarness struct{ *syntheticSessionHarness }
+
+func (h *privateCapabilitySyntheticHarness) ReadPrivateEvents(context.Context, int, int, uint64, int) ([]sessionlog.Event, int, uint64, int, bool, error) {
+	return nil, 0, 1, 0, true, nil
+}
+
 func TestWorkerManagerStopsUnsupportedPrivateHistoryWorker(t *testing.T) {
 	old := startSessionWorkerForManager
 	t.Cleanup(func() { startSessionWorkerForManager = old })
+	var servers []*sessionworker.Server
+	var advertisePrivate bool
+	t.Cleanup(func() {
+		for _, server := range servers {
+			_ = server.Close()
+		}
+	})
 	startSessionWorkerForManager = func(_ context.Context, _ string, config sessionWorkerConfig, _ sessionWorkerStartOptions) (*sessionWorkerProcess, error) {
-		h := &syntheticSessionHarness{}
+		var h sessionworker.Harness = &syntheticSessionHarness{}
+		if advertisePrivate {
+			h = &privateCapabilitySyntheticHarness{syntheticSessionHarness: &syntheticSessionHarness{}}
+		}
 		server, err := sessionworker.Listen("/tmp", config.Identity, h)
 		if err != nil {
 			return nil, err
 		}
+		servers = append(servers, server)
 		client, err := sessionworker.NewClient(server.Link())
 		if err != nil {
 			_ = server.Close()
@@ -1483,7 +1500,11 @@ func TestWorkerManagerStopsUnsupportedPrivateHistoryWorker(t *testing.T) {
 		}
 		wait := make(chan struct{})
 		go func() { <-server.Stopped(); _ = server.Close(); close(wait) }()
-		return &sessionWorkerProcess{pid: 123, client: client, wait: wait, capabilities: map[string]bool{}}, nil
+		caps := map[string]bool{}
+		if advertisePrivate {
+			caps[sessionworker.CapabilityPrivateHistoryV1] = true
+		}
+		return &sessionWorkerProcess{pid: 123, client: client, wait: wait, capabilities: caps}, nil
 	}
 	m := newWorkerManager("synthetic", t.TempDir(), "test")
 	m.catalog = func() map[string]agentInfo { return map[string]agentInfo{"codex": {Models: []string{"cheap"}}} }
@@ -1494,5 +1515,16 @@ func TestWorkerManagerStopsUnsupportedPrivateHistoryWorker(t *testing.T) {
 	}
 	if m.entry(n.ID) != nil {
 		t.Fatal("unsupported worker was retained")
+	}
+	advertisePrivate = true
+	accepted := &Node{ID: "supported-private", Agent: "codex", Title: "synthetic", Prompt: "synthetic", Dir: t.TempDir(), Model: "cheap", Effort: "low"}
+	if _, err := m.launchNodeRequest(accepted, "cheap", false, &private); err != nil {
+		t.Fatalf("worker advertising the immutable private-history capability was refused: %v", err)
+	}
+	if m.entry(accepted.ID) == nil {
+		t.Fatal("supported private worker was not retained")
+	}
+	if err := m.Kill(accepted.ID); err != nil {
+		t.Fatalf("supported private worker cleanup: %v", err)
 	}
 }

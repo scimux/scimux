@@ -132,7 +132,7 @@ func TestMirrorUsesExplicitSavedWorkerPolicyWithoutPrivateFallback(t *testing.T)
 			defer cleanup()
 			a := mirrorTestApp(t)
 			a.workers = workers
-			n := &Node{ID: "saved-mirror-node", Agent: "claude"}
+			n := &Node{ID: "node-private", Agent: "claude"}
 			a.syncMirror(n)
 			got := a.mirrors[n.ID]
 			if got == nil || got.private || got.logw != nil {

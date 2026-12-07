@@ -229,6 +229,7 @@ func TestWorkerManagerGenieTurnSettlementUsesTransportCompletionState(t *testing
 		{"non-active worker is settled", sessionworker.State{Launch: &sessionworker.LaunchRequest{Agent: "claude"}, Live: "quiet", TurnInFlight: true}, true},
 		{"structured turn completion edge", sessionworker.State{Launch: &sessionworker.LaunchRequest{Agent: "codex"}, Live: "active", TurnDone: true}, true},
 		{"structured turn remains active", sessionworker.State{Launch: &sessionworker.LaunchRequest{Agent: "codex"}, Live: "active", TurnDone: false}, false},
+		{"missing launch metadata uses completion latch", sessionworker.State{Live: "active", TurnDone: true}, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
