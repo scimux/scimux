@@ -58,6 +58,15 @@ func TestMemoryWriterKeepsEventsOnlyInRAMAndClearDropsPriorPage(t *testing.T) {
 	if _, _, _, _, _, err := memory.EventsPage(-1, 1, epoch, end); err == nil {
 		t.Fatal("negative cursor accepted")
 	}
+	if _, _, _, _, _, err := memory.EventsPage(0, 257, epoch, end); err == nil {
+		t.Fatal("page larger than the public bound accepted")
+	}
+	if _, _, _, _, _, err := memory.EventsPage(0, 1, 0, 1); err == nil {
+		t.Fatal("initial cursor with a caller-supplied end accepted")
+	}
+	if _, _, _, _, _, err := memory.EventsPage(0, 1, epoch, end+1); err == nil {
+		t.Fatal("snapshot end beyond current buffer accepted")
+	}
 }
 
 func TestMemoryHandlesZeroAndWrappedEpochsAndNilCleanupHook(t *testing.T) {
@@ -190,6 +199,10 @@ func TestBoundPathWriterUsesOnlyTheCurrentWorkerMemory(t *testing.T) {
 	if got := BoundMemoryWriter(path); got != first {
 		t.Fatalf("bound memory lookup = %p, want current worker buffer %p", got, first)
 	}
+	releaseSame, err := BindMemoryWriter(path, first)
+	if err != nil || BoundMemoryWriter(path) != first {
+		t.Fatalf("same-owner rebinding = %p, %v; want idempotent binding to %p", BoundMemoryWriter(path), err, first)
+	}
 	if _, err := BindMemoryWriter(path, second); err == nil {
 		t.Fatal("conflicting live worker binding succeeded")
 	}
@@ -211,6 +224,10 @@ func TestBoundPathWriterUsesOnlyTheCurrentWorkerMemory(t *testing.T) {
 		t.Fatal(err)
 	}
 	releaseFirst() // a stale release must not remove the replacement binding
+	releaseSame()  // nor may an older same-owner release remove its replacement
+	if BoundMemoryWriter(path) != second {
+		t.Fatal("stale release removed the replacement memory owner")
+	}
 	if err := (&Writer{Path: path}).Append(Event{T: "assistant", Text: "second private"}); err != nil {
 		t.Fatal(err)
 	}
@@ -229,6 +246,17 @@ func TestBoundPathWriterUsesOnlyTheCurrentWorkerMemory(t *testing.T) {
 	}
 	if memoryWriterFor("") != nil {
 		t.Fatal("empty path resolved a memory writer")
+	}
+}
+
+func TestMemoryAppendKeepsNonClearSourceOnCurrentPage(t *testing.T) {
+	m := NewMemory()
+	if err := m.Append(Event{T: "source", Source: &SourceEvent{Reason: "synthetic-relink"}}); err != nil {
+		t.Fatal(err)
+	}
+	events := m.Events()
+	if len(events) != 1 || events[0].Source == nil || events[0].Source.Reason != "synthetic-relink" {
+		t.Fatalf("non-clear source event = %+v", events)
 	}
 }
 

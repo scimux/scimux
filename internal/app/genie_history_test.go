@@ -37,6 +37,12 @@ func (h *privateHistoryHarness) ReadPrivateEvents(_ context.Context, after, limi
 		return nil, after - 1, 1, len(h.events), false, nil
 	case "oversized":
 		return make([]sessionlog.Event, 33), after + 33, 1, len(h.events) + 33, false, nil
+	case "zero-epoch":
+		return []sessionlog.Event{{T: "assistant"}}, 1, 0, 1, true, nil
+	case "end-before-next":
+		return []sessionlog.Event{{T: "assistant"}}, 1, 1, 0, false, nil
+	case "page-count-mismatch":
+		return []sessionlog.Event{{T: "assistant"}}, 2, 1, 2, false, nil
 	case "done-short":
 		return []sessionlog.Event{{T: "assistant", Text: "synthetic"}}, 1, 1, 2, true, nil
 	case "epoch-change":
@@ -137,7 +143,7 @@ func TestWorkerManagerPrivateEventsRejectsBrokenPages(t *testing.T) {
 	if _, err := unsupported.PrivateEvents("node"); err == nil {
 		t.Fatal("unsupported worker served private history")
 	}
-	for _, mode := range []string{"stalled", "backward", "oversized", "done-short"} {
+	for _, mode := range []string{"stalled", "backward", "oversized", "zero-epoch", "end-before-next", "page-count-mismatch", "done-short"} {
 		t.Run(mode, func(t *testing.T) {
 			m, cleanup := privateHistoryWorker(t, &privateHistoryHarness{mode: mode}, true)
 			defer cleanup()

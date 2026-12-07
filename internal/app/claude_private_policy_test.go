@@ -363,6 +363,52 @@ func TestEnsurePrivateSessionLogIdentityRejectsUncertainAndContentLogs(t *testin
 	if err := ensurePrivateSessionLogIdentity(canonical, node); err != nil {
 		t.Fatalf("valid existing canonical header rejected: %v", err)
 	}
+	identityEvent := sessionlog.NewMeta(node.ID, node.Agent, node.Model, node.Effort, node.Dir)
+	for _, tc := range []struct {
+		name   string
+		mutate func(*sessionlog.Event)
+	}{
+		{"missing-time", func(e *sessionlog.Event) { e.Time = "" }},
+		{"text", func(e *sessionlog.Event) { e.Text = "synthetic body" }},
+		{"tool", func(e *sessionlog.Event) { e.Tool = &sessionlog.ToolEvent{Title: "synthetic tool"} }},
+		{"usage", func(e *sessionlog.Event) { e.Usage = &sessionlog.UsageEvent{Used: 1} }},
+		{"missing-meta", func(e *sessionlog.Event) { e.Meta = nil }},
+		{"foreign-node", func(e *sessionlog.Event) { e.Meta.Node = "other-node" }},
+		{"foreign-agent", func(e *sessionlog.Event) { e.Meta.Agent = "other-agent" }},
+		{"foreign-model", func(e *sessionlog.Event) { e.Meta.Model = "other-model" }},
+		{"foreign-effort", func(e *sessionlog.Event) { e.Meta.Effort = "other-effort" }},
+		{"foreign-dir", func(e *sessionlog.Event) { e.Meta.Dir = "/other" }},
+		{"missing-uid", func(e *sessionlog.Event) { e.Meta.UID = "" }},
+		{"missing-created", func(e *sessionlog.Event) { e.Meta.Created = "" }},
+		{"source", func(e *sessionlog.Event) { e.Source = &sessionlog.SourceEvent{SessionID: "synthetic"} }},
+		{"mark", func(e *sessionlog.Event) { e.Mark = &sessionlog.MarkEvent{Off: 1} }},
+		{"asset", func(e *sessionlog.Event) { e.Asset = &sessionlog.AssetEvent{ID: "synthetic"} }},
+		{"asset-import", func(e *sessionlog.Event) { e.AssetImport = &sessionlog.AssetImportEvent{Ref: "synthetic"} }},
+		{"station", func(e *sessionlog.Event) { e.Station = &sessionlog.StationEvent{Title: "synthetic"} }},
+		{"attention", func(e *sessionlog.Event) { e.Attention = &sessionlog.AttentionEvent{Status: "start"} }},
+		{"decision", func(e *sessionlog.Event) { e.Decision = &sessionlog.DecisionEvent{Title: "synthetic"} }},
+		{"stop-reason", func(e *sessionlog.Event) { e.StopReason = "synthetic" }},
+		{"error", func(e *sessionlog.Event) { e.Error = "synthetic" }},
+		{"provenance", func(e *sessionlog.Event) { e.Prov = json.RawMessage(`{"synthetic":true}`) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			event := identityEvent
+			meta := *identityEvent.Meta
+			event.Meta = &meta
+			tc.mutate(&event)
+			path := filepath.Join(t.TempDir(), "candidate.jsonl")
+			raw, err := json.Marshal(event)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, append(raw, '\n'), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := ensurePrivateSessionLogIdentity(path, node); err == nil {
+				t.Fatalf("noncanonical %s record was accepted", tc.name)
+			}
+		})
+	}
 	denied := filepath.Join(parent, "denied")
 	if err := os.Mkdir(denied, 0o700); err != nil {
 		t.Fatal(err)

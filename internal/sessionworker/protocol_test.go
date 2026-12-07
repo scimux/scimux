@@ -421,6 +421,19 @@ func TestProtocolClaudeHookPayloadRelayIsAuthenticatedBoundedAndFailClosed(t *te
 	if _, found, err = client.ClaudeHookPayload(ctx, "interaction-request", "request-1"); err != nil || found {
 		t.Fatalf("deleted relay read found=%v err=%v", found, err)
 	}
+	for i, kind := range []string{"permission-request", "permission-answer", "asked-notice", "interaction-request", "interaction-answer", "interaction-recorded", "standing-question", "notification", "elicitation"} {
+		id := fmt.Sprintf("enum-%d", i)
+		if err := client.PutClaudeHookPayload(ctx, kind, id, payload); err != nil {
+			t.Fatalf("fixed hook kind %q was refused: %v", kind, err)
+		}
+		got, found, err := client.ClaudeHookPayload(ctx, kind, id)
+		if err != nil || !found || !bytes.Equal(got, payload) {
+			t.Fatalf("fixed hook kind %q round trip = %s found=%v err=%v", kind, got, found, err)
+		}
+		if err := client.DeleteClaudeHookPayload(ctx, kind, id); err != nil {
+			t.Fatalf("fixed hook kind %q delete: %v", kind, err)
+		}
+	}
 	for _, tc := range []struct {
 		kind, id string
 		payload  json.RawMessage

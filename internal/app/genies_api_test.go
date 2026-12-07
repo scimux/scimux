@@ -320,6 +320,11 @@ func TestGenieHistoryChoiceIsImmutableAndLegacyOmissionPreservesIt(t *testing.T)
 		t.Fatalf("POST = %d %s, want 201", created.Code, created.Body)
 	}
 	g := decodeGenie(t, created.Body.Bytes())
+	unchanged := routeRequest(h, http.MethodPut, "/api/genies/"+g.ID,
+		`{"name":"Ada","harness":"codex","save_history":true}`, true)
+	if unchanged.Code != http.StatusOK || !decodeGenie(t, unchanged.Body.Bytes()).savesHistory() {
+		t.Fatalf("same-value immutable update = %d %s", unchanged.Code, unchanged.Body)
+	}
 	tampered := routeRequest(h, http.MethodPut, "/api/genies/"+g.ID,
 		`{"name":"Ada","harness":"codex","save_history":false}`, true)
 	if tampered.Code != http.StatusBadRequest {
