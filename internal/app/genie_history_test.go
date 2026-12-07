@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -51,6 +52,9 @@ func (h *privateHistoryHarness) ReadPrivateEvents(_ context.Context, after, limi
 		if after > 0 {
 			end := len(h.events) + 1
 			next := after + limit
+			if next > len(h.events) {
+				next = len(h.events)
+			}
 			return append([]sessionlog.Event(nil), h.events[after:next]...), next, 1, end, false, nil
 		}
 	}
@@ -162,11 +166,19 @@ func TestWorkerManagerPrivateEventsRejectsBrokenPages(t *testing.T) {
 			}
 		})
 	}
-	m, cleanup := privateHistoryWorker(t, &privateHistoryHarness{events: []sessionlog.Event{{T: "user"}, {T: "assistant"}}}, true)
+	events := make([]sessionlog.Event, 40)
+	for i := range events {
+		events[i] = sessionlog.Event{T: "assistant", Text: fmt.Sprintf("synthetic page %02d", i)}
+	}
+	h := &privateHistoryHarness{events: events}
+	m, cleanup := privateHistoryWorker(t, h, true)
 	defer cleanup()
 	got, err := m.PrivateEvents("node-private")
-	if err != nil || len(got) != 2 {
-		t.Fatalf("paged events = %+v, %v", got, err)
+	if err != nil || len(got) != len(events) || h.reads != 2 {
+		t.Fatalf("two-page events = %d reads=%d err=%v, want 40 events over two reads", len(got), h.reads, err)
+	}
+	if got[0].Text != "synthetic page 00" || got[39].Text != "synthetic page 39" {
+		t.Fatalf("two-page event order = first %q last %q", got[0].Text, got[39].Text)
 	}
 }
 

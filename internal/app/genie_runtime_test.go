@@ -70,6 +70,12 @@ func (p *genieCountingProc) setLive(state string) {
 	p.stubProc.live = state
 }
 
+func (p *genieCountingProc) Live(nodeID string) string {
+	p.stubProc.mu.Lock()
+	defer p.stubProc.mu.Unlock()
+	return p.stubProc.live
+}
+
 func (p *genieCountingProc) Launch(string, string, string, string, string) (string, error) {
 	p.pmu.Lock()
 	defer p.pmu.Unlock()
