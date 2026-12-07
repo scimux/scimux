@@ -150,7 +150,14 @@ func TestWorkerManagerPrivateEventsRejectsBrokenPages(t *testing.T) {
 			}
 			m, cleanup := privateHistoryWorker(t, &privateHistoryHarness{mode: mode, events: events}, true)
 			defer cleanup()
-			if _, err := m.PrivateEvents("node-private"); err == nil {
+			_, err := m.PrivateEvents("node-private")
+			if mode == "end-change" {
+				if err == nil || err.Error() != "private history snapshot changed" {
+					t.Fatalf("changed-end snapshot error = %v, want private history snapshot changed", err)
+				}
+				return
+			}
+			if err == nil {
 				t.Fatalf("%s snapshot was accepted", mode)
 			}
 		})
