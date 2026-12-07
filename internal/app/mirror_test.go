@@ -53,6 +53,28 @@ func TestPrivateWorkerLaunchPolicyBindsMirrorToCanonicalMemory(t *testing.T) {
 	}
 }
 
+func TestPrivateMirrorWithoutCurrentMemoryOwnerNeverFallsBackToDisk(t *testing.T) {
+	a := mirrorTestApp(t)
+	a.geniesPath = filepath.Join(t.TempDir(), "genies.json")
+	private := false
+	g, err := a.createGenie(genieInput{Name: "Quiet", Harness: "claude", SaveHistory: &private})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const nodeID = "private-unbound-mirror"
+	if err := a.setGenieNodeID(g.ID, nodeID); err != nil {
+		t.Fatal(err)
+	}
+	n := &Node{ID: nodeID, Agent: "claude", Transcript: filepath.Join(t.TempDir(), "synthetic-transcript.jsonl")}
+	a.syncMirror(n)
+	if got := a.mirrors[nodeID]; got == nil || !got.private || got.logw != nil {
+		t.Fatalf("unbound private mirror selected a durable writer: %#v", got)
+	}
+	if _, err := os.Stat(a.sessionLogPath(nodeID)); !os.IsNotExist(err) {
+		t.Fatalf("unbound private mirror created a session log: %v", err)
+	}
+}
+
 func TestPrivateMirrorBaselineWaitsForTranscriptAvailability(t *testing.T) {
 	a := mirrorTestApp(t)
 	const nodeID = "private-baseline-wait"
