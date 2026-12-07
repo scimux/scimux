@@ -613,6 +613,23 @@ func TestPrivateClaudeTypedReadersFailClosedWithoutLiveOwner(t *testing.T) {
 	if _, ok := readClaudePermAnswer(filepath.Join(bundle, "perm", "ans", id+".json")); !ok {
 		t.Fatal("private answer did not hydrate while worker was live")
 	}
+	for _, tc := range []struct {
+		kind string
+		path string
+		read func(string) bool
+	}{
+		{"permission-request", filepath.Join(bundle, "perm", "req", id+".json"), func(path string) bool { _, ok := readClaudePermRequestFile(path); return ok }},
+		{"permission-answer", filepath.Join(bundle, "perm", "ans", id+".json"), func(path string) bool { _, ok := readClaudePermAnswer(path); return ok }},
+	} {
+		for _, payload := range []string{"[]", `{"id":"foreign-request"}`} {
+			if err := privateClaudePayloadPutLocal(bundle, tc.kind, id, []byte(payload)); err != nil {
+				t.Fatal(err)
+			}
+			if tc.read(tc.path) {
+				t.Fatalf("private %s accepted malformed or foreign-owner RAM payload %s", tc.kind, payload)
+			}
+		}
+	}
 	standing := claudeStandingQuestion{ID: id, SessionID: hookSIDOwn, BundleID: filepath.Base(bundle), Tool: "AskUserQuestion", Digest: "synthetic-digest", Status: standingOutstanding}
 	if err := writeClaudePermFile(filepath.Join(bundle, "perm", "interact", "standing", id+".json"), standing); err != nil {
 		t.Fatal(err)
