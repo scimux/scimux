@@ -63,6 +63,87 @@ func assertTreeOmitsCanary(t *testing.T, root, canary string) {
 	}
 }
 
+func TestPrivateClaudeEnvelopeReadersRejectMissingOrTamperedPayloads(t *testing.T) {
+	bundle := elicitationHookBundle(t)
+	enablePrivateHookMemoryFixture(t, bundle)
+	active := filepath.Join(bundle, "elicitation", "active")
+	for name, raw := range map[string][]byte{
+		"malformed.json": []byte("{"),
+		"unsafe-id.json": []byte(`{"nonce":"unsafe-id","payload_id":"../outside"}`),
+	} {
+		if err := os.WriteFile(filepath.Join(active, name), raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	missingID := "missing-payload"
+	missingEnvelope, _ := json.Marshal(claudeElicitationEnvelope{Nonce: missingID, SessionID: hookSIDOwn, PayloadID: missingID})
+	if err := os.WriteFile(filepath.Join(active, missingID+".json"), missingEnvelope, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	badPayloadID := "wrong-shape"
+	badEnvelope, _ := json.Marshal(claudeElicitationEnvelope{Nonce: badPayloadID, SessionID: hookSIDOwn, PayloadID: badPayloadID})
+	if err := os.WriteFile(filepath.Join(active, badPayloadID+".json"), badEnvelope, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := privateClaudePayloadPutLocal(bundle, "elicitation", badPayloadID, []byte(`[]`)); err != nil {
+		t.Fatal(err)
+	}
+	if got := readClaudeElicitationFiles(bundle, time.Now()); len(got) != 0 {
+		t.Fatalf("private elicitation reader accepted incomplete or tampered envelopes: %+v", got)
+	}
+
+	logged := elicitationHookBundle(t)
+	loggedID := "logged-envelope"
+	loggedEnvelope, _ := json.Marshal(claudeElicitationEnvelope{Nonce: loggedID, SessionID: hookSIDOwn, PayloadID: loggedID})
+	if err := os.WriteFile(filepath.Join(logged, "elicitation", "active", loggedID+".json"), loggedEnvelope, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := readClaudeElicitationFiles(logged, time.Now()); len(got) != 0 {
+		t.Fatalf("logged policy hydrated an envelope without its owner: %+v", got)
+	}
+}
+
+func TestPrivateClaudeVisibleEpochReaderFailsClosedAndClearRejectsUnsafeIdentity(t *testing.T) {
+	bundle := interactionBundle(t)
+	if err := os.MkdirAll(filepath.Join(bundle, "perm"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	enablePrivateHookMemoryFixture(t, bundle)
+	perm := filepath.Join(bundle, "perm")
+	for name, payload := range map[string][]byte{
+		"missing": nil,
+		"shape":   []byte(`[]`),
+		"empty":   []byte(`{"epoch":""}`),
+	} {
+		epoch := "epoch-" + name
+		if payload != nil {
+			if err := privateClaudePayloadPutLocal(bundle, "notification", epoch, payload); err != nil {
+				t.Fatal(err)
+			}
+		}
+		envelope, _ := json.Marshal(struct {
+			Epoch string `json:"epoch"`
+		}{Epoch: epoch})
+		if err := os.WriteFile(claudeVisibleEpochPath(perm), envelope, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := readClaudeVisibleEpoch(perm); ok {
+			t.Fatalf("visible epoch with %s private payload was accepted", name)
+		}
+	}
+	const unsafe = "../synthetic-outside"
+	if err := privateClaudePayloadPutLocal(bundle, "notification", unsafe, []byte(`{"epoch":"../synthetic-outside"}`)); err == nil {
+		t.Fatal("unsafe notification key unexpectedly entered worker memory")
+	}
+	if err := os.WriteFile(claudeVisibleEpochPath(perm), []byte(`{"epoch":"../synthetic-outside"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	clearClaudeVisibleEpoch(perm)
+	if _, err := os.Stat(claudeVisibleEpochPath(perm)); !os.IsNotExist(err) {
+		t.Fatalf("unsafe visible epoch control file was not removed: %v", err)
+	}
+}
+
 func TestPrivateClaudePermissionRequestAndAnswerUseWorkerRAM(t *testing.T) {
 	bundle := permBundle(t)
 	if err := os.MkdirAll(filepath.Join(bundle, "perm", claudeAskedDirName), 0o700); err != nil {
@@ -309,6 +390,46 @@ func TestPrivateClaudeNotificationAndElicitationPayloadsUseWorkerRAM(t *testing.
 	if _, found := privateClaudePayloadReadLocal(notify, "notification", envelope.PayloadID); found {
 		t.Fatal("consumed notification retained its worker-memory payload")
 	}
+	perm := filepath.Join(notify, "perm")
+	clearClaudeVisibleEpoch(perm)
+	for name, payload := range map[string][]byte{
+		"missing": nil,
+		"shape":   []byte(`[]`),
+		"empty":   []byte(`{"epoch":""}`),
+	} {
+		epoch := "read-" + name
+		if payload != nil {
+			if err := privateClaudePayloadPutLocal(notify, "notification", epoch, payload); err != nil {
+				t.Fatal(err)
+			}
+		}
+		control, _ := json.Marshal(struct {
+			Epoch string `json:"epoch"`
+		}{Epoch: epoch})
+		if err := os.WriteFile(claudeVisibleEpochPath(perm), control, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := readClaudeVisibleEpoch(perm); ok {
+			t.Fatalf("visible epoch with %s private payload was accepted", name)
+		}
+	}
+	labelEpoch := claudeVisibleEpoch{Epoch: "label-only", Session: hookSIDOwn, HintTool: "Bash"}
+	labelPayload, _ := json.Marshal(labelEpoch)
+	if err := privateClaudePayloadPutLocal(notify, "notification", labelEpoch.Epoch, labelPayload); err != nil {
+		t.Fatal(err)
+	}
+	labelControl, _ := json.Marshal(struct {
+		Epoch   string `json:"epoch"`
+		Session string `json:"session"`
+	}{labelEpoch.Epoch, labelEpoch.Session})
+	if err := os.WriteFile(claudeVisibleEpochPath(perm), labelControl, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := readClaudeVisibleEpoch(perm); !ok || got.HintTool != "Bash" {
+		t.Fatalf("private label-only epoch = %#v %v", got, ok)
+	}
+	clearClaudeVisibleEpoch(perm)
+
 	missingEnvelope, _ := json.Marshal(claudeNotifyEnvelope{PayloadID: "missing-payload"})
 	if err := os.WriteFile(filepath.Join(notify, "notify", "missing.json"), missingEnvelope, 0o600); err != nil {
 		t.Fatal(err)
@@ -316,6 +437,32 @@ func TestPrivateClaudeNotificationAndElicitationPayloadsUseWorkerRAM(t *testing.
 	a.drainClaudeNotifyInbox(nodeID, filepath.Base(notify))
 	if _, err := os.Stat(filepath.Join(notify, "notify", "missing.json")); err == nil {
 		t.Fatal("notification envelope without worker payload was retained as readable")
+	}
+	wrongType, _ := json.Marshal(claudeNotifyEvent{HookEventName: "Notification", NotificationType: "idle_prompt", SessionID: hookSIDOwn})
+	for id, payload := range map[string][]byte{
+		"wrong-shape": []byte(`[]`),
+		"wrong-type":  wrongType,
+	} {
+		if err := privateClaudePayloadPutLocal(notify, "notification", id, payload); err != nil {
+			t.Fatal(err)
+		}
+		control, _ := json.Marshal(claudeNotifyEnvelope{PayloadID: id})
+		if err := os.WriteFile(filepath.Join(notify, "notify", id+".json"), control, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	unsafeControl, _ := json.Marshal(claudeNotifyEnvelope{PayloadID: "../outside"})
+	if err := os.WriteFile(filepath.Join(notify, "notify", "unsafe.json"), unsafeControl, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a.drainClaudeNotifyInbox(nodeID, filepath.Base(notify))
+	if _, ok := readClaudeVisibleEpoch(perm); ok {
+		t.Fatal("invalid private notification payload minted a visible epoch")
+	}
+	for _, id := range []string{"wrong-shape", "wrong-type", "unsafe"} {
+		if _, err := os.Stat(filepath.Join(notify, "notify", id+".json")); err == nil {
+			t.Fatalf("invalid private notification %s remained ready for replay", id)
+		}
 	}
 	for name, content := range map[string][]byte{
 		"malformed.json":   []byte("{"),
