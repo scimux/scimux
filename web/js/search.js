@@ -35,7 +35,8 @@
  *
  * Reuses: format.js esc; find-query.js (lexer, tokens, chooser, intervals,
  * corrections); find-nav.js (zones, selection, paging, the visit); asset-preview.js
- * (assetInlineHTML, isImageName). Does not import sheets.js, polling.js or app.js.
+ * (assetInlineHTML, isImageName); chat.js nearBottom for the shared scroll tolerance.
+ * Does not import sheets.js, polling.js or app.js.
  */
 
 import { esc as escDefault, fmtWhen } from "./format.js";
@@ -48,6 +49,7 @@ import { parseGenieCommand, genieNameCompletion, genieBarAction, genieFeedHTML,
   captureGenieContext, plainSearchSeed, addContextToVisit, genieAskContext } from "./genie-bar.js";
 import { assetInlineHTML, isImageName, isTextName, fileFormatLabel } from "./asset-preview.js";
 import { sha256Hex } from "./people-preparation.js";
+import { nearBottom } from "./chat.js";
 
 /* ---------- public constants ---------- */
 
@@ -1074,6 +1076,8 @@ export function createSearchFeature(deps){
   function renderGenieFeed(){
     const feed = root("searchfeed");
     if (!feed) return;
+    const savedScrollTop = feed.scrollTop || 0;
+    const followBottom = nearBottom(feed.scrollHeight || 0, savedScrollTop, feed.clientHeight || 0);
     const stepsOpen = feed.querySelector(".geniesteps")?.open === true;
     const keepFocusedRow = fnav.zone === nav.ZONE_LIST && activeEl()?.dataset?.genieRow !== undefined;
     const rows = genieRows();
@@ -1111,7 +1115,8 @@ export function createSearchFeature(deps){
     genieRenderedHTML = html;
     const steps = feed.querySelector(".geniesteps");
     if (steps) steps.open = stepsOpen;
-    if (genieState.answers.length && feed.scrollHeight !== undefined) feed.scrollTop = feed.scrollHeight;
+    if (!unchanged && feed.scrollHeight !== undefined)
+      feed.scrollTop = followBottom ? feed.scrollHeight : savedScrollTop;
     root("searchpanel").dataset.zone = fnav.zone;
     if (keepFocusedRow) focusZone();
   }

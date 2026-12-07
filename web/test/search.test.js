@@ -42,7 +42,7 @@ test("search.js exports factory and pure helpers; no later-feature imports", () 
   assert.doesNotMatch(searchSrc, /from "\.\/polling\.js"/);
   assert.doesNotMatch(searchSrc, /from "\.\/app\.js"/);
   assert.doesNotMatch(searchSrc, /from "\.\/notes\.js"/);
-  assert.doesNotMatch(searchSrc, /from "\.\/chat\.js"/);
+  assert.match(searchSrc, /import \{ nearBottom \} from "\.\/chat\.js"/);
   assert.doesNotMatch(searchSrc, /from "\.\/composer\.js"/);
   assert.doesNotMatch(searchSrc, /from "\.\/cards\.js"/);
   assert.doesNotMatch(searchSrc, /from "\.\/map\.js"/);
@@ -5597,6 +5597,8 @@ test("answer polling appends follow-ups in memory and keyboard, shortcut, and ta
     },
   } });
   h.roots.searchfeed.scrollHeight = 100;
+  h.roots.searchfeed.clientHeight = 100;
+  h.roots.searchfeed.scrollTop = 0;
   h.feature.bind();
   h.feature.open();
   await settle();
@@ -5628,6 +5630,126 @@ test("answer polling appends follow-ups in memory and keyboard, shortcut, and ta
   assert.deepEqual(copies, ["First answer", "First answer", "Follow-up answer"], "tapping a row copies it");
   assert.deepEqual([...h.storage._map.keys()], [], "questions and answers never enter browser storage");
   assert.equal(calls.filter(([path]) => path.endsWith("/ask")).length, 2);
+});
+
+test("Genie feed polls preserve reader position and follow new content only near the bottom", async () => {
+  let askCount = 0;
+  let answerReads = 0;
+  const firstAskDeltas = [
+    { answers: [{ seq: 1, text: "First long answer" }], next: 1, busy: false },
+    { answers: [], next: 1, busy: false },
+    { answers: [], next: 1, busy: false },
+    { answers: [{ seq: 2, text: "Second long answer" }], next: 2, busy: false },
+    { answers: [{ seq: 3, text: "Third long answer" }], next: 3, busy: false },
+    { answers: [{ seq: 4, text: "Fourth long answer" }], next: 4, busy: false },
+  ];
+  const h = createFeature({ extraDeps: { api: async path => {
+    if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+    if (path.endsWith("/warm")) return {};
+    if (path.endsWith("/ask")) { askCount++; return {}; }
+    if (path.includes("/answers?")) {
+      answerReads++;
+      if (askCount === 0) return { answers: [], next: 0, busy: false };
+      return firstAskDeltas.shift();
+    }
+    return {};
+  } } });
+  const feed = h.roots.searchfeed;
+  let height = 200;
+  let top = 0;
+  Object.defineProperties(feed, {
+    clientHeight: { configurable: true, value: 200 },
+    scrollHeight: { configurable: true, get: () => height, set: value => {
+      height = value;
+      top = Math.min(top, Math.max(0, height - feed.clientHeight));
+    } },
+    scrollTop: { configurable: true, get: () => top, set: value => {
+      top = Math.max(0, Math.min(Number(value), Math.max(0, height - feed.clientHeight)));
+    } },
+  });
+  const innerHTML = Object.getOwnPropertyDescriptor(feed, "innerHTML");
+  Object.defineProperty(feed, "innerHTML", {
+    configurable: true,
+    get: innerHTML.get,
+    set(value){
+      innerHTML.set.call(feed, value);
+      const count = (String(value).match(/class="genieanswer(?:\s|")/g) || []).length;
+      feed.scrollHeight = count ? 200 + count * 700 : 0;
+    },
+  });
+  const insertAdjacentHTML = feed.insertAdjacentHTML;
+  feed.insertAdjacentHTML = function(position, value){
+    insertAdjacentHTML.call(feed, position, value);
+    feed.scrollHeight = feed.scrollHeight + 700;
+  };
+
+  h.feature.bind(); h.feature.open(); await settle();
+  await inputSearch(h, "Ada: explain the archive");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  await settle();
+  assert.match(feed.innerHTML, /First long answer/);
+  assert.equal(feed.scrollTop, feed.scrollHeight - feed.clientHeight,
+    "the first overflow answer is initially visible at the bottom");
+
+  feed.scrollTop = 90;
+  const priorReads = answerReads;
+  h.flush(1000); await settle();
+  assert.equal(answerReads, priorReads + 1, "one completed idle answer read ran after 1000ms");
+  assert.equal(feed.scrollTop, 90, "an unchanged poll leaves the reader's position alone");
+
+  // Even within the shared 80px tolerance, an unchanged idle read must not
+  // snap a reader who has moved slightly up from the bottom.
+  feed.scrollTop = feed.scrollHeight - feed.clientHeight - 40;
+  const nearBottomTop = feed.scrollTop;
+  const beforeNearBottomRead = answerReads;
+  h.flush(1000); await settle();
+  assert.equal(answerReads, beforeNearBottomRead + 1, "a second completed idle answer read ran after 1000ms");
+  assert.equal(feed.scrollTop, nearBottomTop,
+    "an unchanged poll preserves a small upward scroll inside the near-bottom tolerance");
+
+  // A changed answer is appended while the reader is looking at older content.
+  feed.scrollTop = 90;
+  h.flush(1000); await settle();
+  assert.match(feed.innerHTML, /Second long answer/);
+  assert.equal(feed.scrollTop, 90, "content growth preserves an older reading position");
+
+  // 79 px is inside chat.js's shared near-bottom tolerance; 80 px is outside it.
+  feed.scrollTop = feed.scrollHeight - feed.clientHeight - 79;
+  h.flush(1000); await settle();
+  assert.match(feed.innerHTML, /Third long answer/);
+  assert.equal(feed.scrollTop, feed.scrollHeight - feed.clientHeight,
+    "a reader inside the near-bottom tolerance follows appended content");
+
+  const boundaryTop = feed.scrollHeight - feed.clientHeight - 80;
+  feed.scrollTop = boundaryTop;
+  h.flush(1000); await settle();
+  assert.equal(feed.scrollTop, boundaryTop,
+    "the exact tolerance boundary remains with the reader");
+  h.feature.close(); await settle();
+  assert.equal(h.roots.searchoverlay.hidden, true, "closing the visit resets its lifecycle");
+});
+
+test("first Genie answer with no feed overflow remains visible without scroll movement", async () => {
+  const h = createFeature({ extraDeps: { api: async path => {
+    if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+    if (path.includes("/answers?")) return { answers: [{ seq: 1, text: "Short answer" }], next: 1, busy: false };
+    return {};
+  } } });
+  const feed = h.roots.searchfeed;
+  let top = 0;
+  Object.defineProperties(feed, {
+    clientHeight: { configurable: true, value: 200 },
+    scrollHeight: { configurable: true, value: 200 },
+    scrollTop: { configurable: true, get: () => top, set: value => {
+      top = Math.max(0, Math.min(Number(value), Math.max(0, feed.scrollHeight - feed.clientHeight)));
+    } },
+  });
+  h.feature.bind(); h.feature.open(); await settle();
+  await inputSearch(h, "Ada: say hi");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  await settle();
+  assert.match(feed.innerHTML, /Short answer/);
+  assert.equal(feed.scrollTop, 0, "clamped non-scrollable content stays at its only position");
 });
 
 test("Show steps retains tool records across an empty answer delta", async () => {
