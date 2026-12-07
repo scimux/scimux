@@ -97,6 +97,9 @@ func TestClaudeHarnessDoesNotStartLanesAfterStop(t *testing.T) {
 	if err := h.Stop(context.Background(), false); err != nil {
 		t.Fatal(err)
 	}
+	if err := h.Stop(context.Background(), false); err != nil {
+		t.Fatalf("idempotent stop after releasing the binding: %v", err)
+	}
 	h.startLanes()
 	h.pollMu.Lock()
 	started := h.laneStarted
@@ -385,6 +388,12 @@ func TestOneSessionOmittedRetryKeepsPrivatePolicyAndBuffer(t *testing.T) {
 	if err := h.AppendSessionEvent(context.Background(), sessionlog.Event{T: "assistant", Text: "synthetic private retry canary"}); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := h.Launch(context.Background(), request); err != nil {
+		t.Fatalf("same explicit private policy retry = %v", err)
+	}
+	if h.memoryLog == nil || p.memory != h.memoryLog {
+		t.Fatal("same-value retry replaced the selected worker memory owner")
+	}
 	request.SaveHistory = nil // an older reconnecting caller omits the immutable field
 	if _, err := h.Launch(context.Background(), request); err != nil {
 		t.Fatal(err)
@@ -402,6 +411,28 @@ func TestOneSessionOmittedRetryKeepsPrivatePolicyAndBuffer(t *testing.T) {
 	}
 	if h.memoryLog == nil || p.memory != h.memoryLog {
 		t.Fatal("rejected policy change replaced the live private buffer")
+	}
+}
+
+func TestOneSessionSavedHistoryKeepsTheDurableWriter(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "saved.jsonl")
+	h := newOneSessionHarness("saved-node", &contractProc{})
+	h.sessionLogPath = path
+	h.logw = &sessionlog.Writer{Path: path}
+	saved := true
+	if _, err := h.Launch(context.Background(), sessionworker.LaunchRequest{NodeID: "saved-node", Agent: "opencode", SaveHistory: &saved}); err != nil {
+		t.Fatal(err)
+	}
+	want := sessionlog.Event{T: "assistant", Text: "synthetic saved answer"}
+	if err := h.AppendSessionEvent(context.Background(), want); err != nil {
+		t.Fatal(err)
+	}
+	if h.memoryLog != nil {
+		t.Fatal("saved policy created a private memory buffer")
+	}
+	got := sessionlog.ReadEvents(path)
+	if len(got) != 1 || got[0].Text != want.Text {
+		t.Fatalf("saved policy events = %+v", got)
 	}
 }
 

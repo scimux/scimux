@@ -253,11 +253,18 @@ func TestPrivateClaudeHookDeleteFailsWhenWorkerOwnerIsUnavailable(t *testing.T) 
 }
 
 func TestClaudePrivateTypedPermissionReadersRejectUnidentifiedPaths(t *testing.T) {
-	if _, ok := readClaudePermAnswer(filepath.Join(t.TempDir(), "not-an-answer.json")); ok {
-		t.Fatal("answer reader accepted an unidentified file")
-	}
-	if _, ok := readClaudePermRequestFile(filepath.Join(t.TempDir(), "not-a-request.json")); ok {
-		t.Fatal("request reader accepted an unidentified file")
+	root := t.TempDir()
+	for _, path := range []string{
+		filepath.Join(root, "not-an-answer.json"),
+		filepath.Join(root, "perm", "ans", "not-json.txt"),
+		filepath.Join(root, "other", "req", "not-perm.json"),
+	} {
+		if _, ok := readClaudePermAnswer(path); ok {
+			t.Fatalf("answer reader accepted an unidentified path %q", path)
+		}
+		if _, ok := readClaudePermRequestFile(path); ok {
+			t.Fatalf("request reader accepted an unidentified path %q", path)
+		}
 	}
 }
 
@@ -265,6 +272,19 @@ func TestClaudeHarnessTypedPayloadAPIRequiresMemoryAndHookOwner(t *testing.T) {
 	var nilHarness *claudeSessionHarness
 	if nilHarness.hookBundlePath() != "" {
 		t.Fatal("nil harness returned a hook bundle")
+	}
+	emptyHarness := &claudeSessionHarness{}
+	if emptyHarness.hookBundlePath() != "" {
+		t.Fatal("harness without a node returned a hook bundle")
+	}
+	if err := emptyHarness.PutClaudeHookPayload(context.Background(), "notification", "id", json.RawMessage(`{}`)); err == nil {
+		t.Fatal("harness without private memory accepted a payload")
+	}
+	if _, _, err := emptyHarness.ReadClaudeHookPayload(context.Background(), "notification", "id"); err == nil {
+		t.Fatal("harness without private memory read a payload")
+	}
+	if err := emptyHarness.DeleteClaudeHookPayload(context.Background(), "notification", "id"); err == nil {
+		t.Fatal("harness without private memory deleted a payload")
 	}
 	if err := nilHarness.PutClaudeHookPayload(context.Background(), "notification", "id", json.RawMessage(`{}`)); err == nil {
 		t.Fatal("nil harness accepted a private payload")
@@ -314,6 +334,11 @@ func TestClaudeHarnessTypedPayloadAPIRequiresMemoryAndHookOwner(t *testing.T) {
 	if err := h.DeleteClaudeHookPayload(context.Background(), "notification", "id"); err != nil {
 		t.Fatal(err)
 	}
+	bundle := h.hookBundlePath()
+	if _, found := privateClaudePayloadReadLocal(bundle, "notification", "../unsafe"); found {
+		t.Fatal("local RAM reader accepted an unsafe payload identity")
+	}
+	privateClaudePayloadDeleteLocal(bundle, "notification", "../unsafe")
 }
 
 func TestEnsurePrivateSessionLogIdentityRejectsUncertainAndContentLogs(t *testing.T) {
