@@ -339,6 +339,10 @@ func TestProtocolPrivateHistoryLaunchFailsClosedWithoutOwner(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "private history is unsupported") {
 		t.Fatalf("private launch error = %v; want fail-closed unsupported result", err)
 	}
+	saved := true
+	if _, err := client.Launch(context.Background(), LaunchRequest{NodeID: "saved-node", Agent: "codex", Dir: "/synthetic", SaveHistory: &saved}); err != nil {
+		t.Fatalf("ordinary saved-history launch rejected by legacy worker: %v", err)
+	}
 }
 
 func TestProtocolPrivateEventsRejectsUnsupportedInvalidAndUnavailableReads(t *testing.T) {
@@ -460,8 +464,14 @@ func TestProtocolClaudeHookPayloadRelayIsAuthenticatedBoundedAndFailClosed(t *te
 	if _, _, err := client.ClaudeHookPayload(ctx, "unknown", "request-1"); err == nil {
 		t.Fatal("invalid read kind accepted")
 	}
+	if _, _, err := client.ClaudeHookPayload(ctx, "interaction-request", "bad/id"); err == nil {
+		t.Fatal("invalid read identity accepted")
+	}
 	if err := client.DeleteClaudeHookPayload(ctx, "interaction-request", "bad/id"); err == nil {
 		t.Fatal("invalid delete identity accepted")
+	}
+	if err := client.DeleteClaudeHookPayload(ctx, "unknown", "request-1"); err == nil {
+		t.Fatal("invalid delete kind accepted")
 	}
 	for _, raw := range []string{
 		`{"kind":"unknown","id":"request-1","payload":{"x":1}}`,

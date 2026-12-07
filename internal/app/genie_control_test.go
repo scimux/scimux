@@ -17,6 +17,9 @@ func TestGenieWaitForTurnSettlementHandlesNilAndCanceledOwner(t *testing.T) {
 	if !(*app)(nil).genieWaitForTurnSettlement(context.Background(), &Node{ID: "node"}) {
 		t.Fatal("nil app retained an unowned turn")
 	}
+	if !newTestApp(t, &fakeTmux{}).genieWaitForTurnSettlement(context.Background(), nil) {
+		t.Fatal("nil node retained an unowned turn")
+	}
 	if !newTestApp(t, &fakeTmux{}).genieWaitForTurnSettlement(context.Background(), &Node{ID: "native", Agent: "claude"}) {
 		t.Fatal("native Claude without a worker manager retained an unowned turn")
 	}

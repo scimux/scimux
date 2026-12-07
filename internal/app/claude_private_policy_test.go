@@ -76,6 +76,143 @@ func TestPrivateClaudeHookPolicyRequiresAnOwnerAndValidMarker(t *testing.T) {
 	}
 }
 
+func TestPrivateClaudeHookPolicyRejectsPermissiveNonemptyAndIncompleteOwners(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		markerMode os.FileMode
+		marker     string
+		nodeID     string
+		dataDir    string
+	}{
+		{name: "permissive marker", markerMode: 0o644, nodeID: "synthetic-node", dataDir: t.TempDir()},
+		{name: "nonempty marker", markerMode: 0o600, marker: "synthetic marker text", nodeID: "synthetic-node", dataDir: t.TempDir()},
+		{name: "missing node", markerMode: 0o600, dataDir: t.TempDir()},
+		{name: "missing data directory", markerMode: 0o600, nodeID: "synthetic-node"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bundle := t.TempDir()
+			if err := os.WriteFile(filepath.Join(bundle, "private-history"), []byte(tc.marker), tc.markerMode); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(filepath.Join(bundle, "private-history"), tc.markerMode); err != nil {
+				t.Fatal(err)
+			}
+			writePrivateHookCaps(t, bundle, claudeHookCapabilities{
+				PrivateHistory: true, Exec: "/synthetic/hook", NodeID: tc.nodeID, DataDir: tc.dataDir,
+			})
+			if _, private, err := privateClaudeHookPolicy(bundle); err == nil || !private {
+				t.Fatalf("invalid marker/owner accepted: private=%v err=%v", private, err)
+			}
+		})
+	}
+	bundle := t.TempDir()
+	if err := os.Mkdir(filepath.Join(bundle, "private-history"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writePrivateHookCaps(t, bundle, claudeHookCapabilities{PrivateHistory: true, Exec: "/synthetic/hook", NodeID: "synthetic-node", DataDir: t.TempDir()})
+	if _, private, err := privateClaudeHookPolicy(bundle); err == nil || !private {
+		t.Fatalf("nonregular private marker accepted: private=%v err=%v", private, err)
+	}
+}
+
+func TestConfigurePrivateClaudeHistoryRequiresHookExecutableCapability(t *testing.T) {
+	a := newTestApp(t, &fakeTmux{})
+	a.geniesPath = filepath.Join(t.TempDir(), "genies.json")
+	a.claudeHooksRoot = t.TempDir()
+	private := false
+	g, err := a.createGenie(genieInput{Name: "Quiet", Harness: "claude", SaveHistory: &private})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const nodeID, hookID = "synthetic-private-node", "synthetic-hook"
+	if err := a.setGenieNodeID(g.ID, nodeID); err != nil {
+		t.Fatal(err)
+	}
+	a.mu.Lock()
+	if a.claudeHooks == nil {
+		a.claudeHooks = make(map[string]string)
+	}
+	a.claudeHooks[nodeID] = hookID
+	a.mu.Unlock()
+	bundle := filepath.Join(a.claudeHooksDir(), hookID)
+	if err := os.MkdirAll(bundle, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writePrivateHookCaps(t, bundle, claudeHookCapabilities{Permission: 1, PrivateHistory: false})
+	if err := a.configureClaudeHookHistoryPolicy(nodeID, hookID); err == nil {
+		t.Fatal("private hook policy accepted a capability record without an executable")
+	}
+}
+
+func TestPrivateClaudeHookClientAndPayloadHelpersFailClosedWithoutOwner(t *testing.T) {
+	data := t.TempDir()
+	bundle := filepath.Join(data, "bundle")
+	if err := os.Mkdir(bundle, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bundle, "private-history"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writePrivateHookCaps(t, bundle, claudeHookCapabilities{PrivateHistory: true, Exec: "/synthetic/hook", NodeID: "missing-worker", DataDir: data})
+	client, private, err := privateClaudeHookClient(bundle)
+	if client != nil {
+		_ = client.Close()
+	}
+	if err == nil || !private {
+		t.Fatalf("unavailable owner client = %v %v %v", client != nil, private, err)
+	}
+	canary := []byte(`{"message":"synthetic private refusal"}`)
+	if gotPrivate, err := privateClaudeHookPut(bundle, "notification", "request-1", canary); !gotPrivate || err == nil {
+		t.Fatalf("unavailable owner accepted private put: private=%v err=%v", gotPrivate, err)
+	}
+	if gotPrivate, payload, found, err := privateClaudeHookRead(bundle, "notification", "request-1"); !gotPrivate || found || err == nil || len(payload) != 0 {
+		t.Fatalf("unavailable owner read = private=%v payload=%s found=%v err=%v", gotPrivate, payload, found, err)
+	}
+	if gotPrivate, err := privateClaudeHookDelete(bundle, "notification", "request-1"); !gotPrivate || err == nil {
+		t.Fatalf("unavailable owner delete: private=%v err=%v", gotPrivate, err)
+	}
+	assertTreeOmitsCanary(t, bundle, "synthetic private refusal")
+}
+
+func TestClaudeHookPayloadHarnessRequiresLiveMemoryAndOwnedBundle(t *testing.T) {
+	var nilHarness *claudeSessionHarness
+	if got := nilHarness.hookBundlePath(); got != "" {
+		t.Fatalf("nil harness bundle = %q", got)
+	}
+	appWithoutNode := newTestApp(t, &fakeTmux{})
+	h := &claudeSessionHarness{app: appWithoutNode}
+	if got := h.hookBundlePath(); got != "" {
+		t.Fatalf("empty node bundle = %q", got)
+	}
+	h.nodeID = "synthetic-node"
+	if got := h.hookBundlePath(); got != "" {
+		t.Fatalf("unowned node bundle = %q", got)
+	}
+	for _, operation := range []struct {
+		name string
+		call func() error
+	}{
+		{"put", func() error {
+			return h.PutClaudeHookPayload(context.Background(), "notification", "request-1", json.RawMessage(`{}`))
+		}},
+		{"delete", func() error { return h.DeleteClaudeHookPayload(context.Background(), "notification", "request-1") }},
+	} {
+		if err := operation.call(); err == nil {
+			t.Fatalf("%s succeeded without a live memory owner", operation.name)
+		}
+	}
+	h.memoryLog = sessionlog.NewMemory()
+	if err := h.PutClaudeHookPayload(context.Background(), "notification", "request-1", json.RawMessage(`{}`)); err == nil {
+		t.Fatal("put succeeded without an owned hook bundle")
+	}
+	if _, _, err := h.ReadClaudeHookPayload(context.Background(), "notification", "request-1"); err == nil {
+		t.Fatal("read succeeded without an owned hook bundle")
+	}
+	if err := h.DeleteClaudeHookPayload(context.Background(), "notification", "request-1"); err == nil {
+		t.Fatal("delete succeeded without an owned hook bundle")
+	}
+}
+
 func TestPrivateClaudeHookClientRejectsWorkerIdentityMismatch(t *testing.T) {
 	data := t.TempDir()
 	if err := os.Chmod(data, 0o700); err != nil {

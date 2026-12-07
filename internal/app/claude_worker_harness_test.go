@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -468,6 +469,23 @@ func TestClaudeSessionHarnessPrivateHistoryKeepsWriterEventsInWorkerMemory(t *te
 	if a.assetHook != nil {
 		t.Fatal("private Claude retained automatic asset capture")
 	}
+	for i, kind := range []string{"permission-request", "permission-answer", "asked-notice", "interaction-request", "interaction-answer", "interaction-recorded", "standing-question", "notification", "elicitation"} {
+		id := fmt.Sprintf("hook-kind-%d", i)
+		payload := json.RawMessage(`{"synthetic":true}`)
+		if err := h.PutClaudeHookPayload(context.Background(), kind, id, payload); err != nil {
+			t.Fatalf("private hook kind %q put: %v", kind, err)
+		}
+		got, found, err := h.ReadClaudeHookPayload(context.Background(), kind, id)
+		if err != nil || !found || !bytes.Equal(got, payload) {
+			t.Fatalf("private hook kind %q read = %s found=%v err=%v", kind, got, found, err)
+		}
+		if err := h.DeleteClaudeHookPayload(context.Background(), kind, id); err != nil {
+			t.Fatalf("private hook kind %q delete: %v", kind, err)
+		}
+	}
+	if _, _, err := h.ReadClaudeHookPayload(context.Background(), "notification", "../unsafe"); err == nil {
+		t.Fatal("private hook read accepted an unsafe payload identity")
+	}
 	canary := sessionlog.Event{T: "assistant", Text: "synthetic private canary"}
 	if err := (&sessionlog.Writer{Path: a.sessionLogPath(h.nodeID)}).Append(canary); err != nil {
 		t.Fatal(err)
@@ -535,6 +553,27 @@ func TestClaudeSessionHarnessPrivateHistoryKeepsWriterEventsInWorkerMemory(t *te
 	stoppedEvents := sessionlog.ReadEvents(a.sessionLogPath(h.nodeID))
 	if len(stoppedEvents) != 2 || stoppedEvents[0].T != "meta" || stoppedEvents[1].Text != "worker stopped" {
 		t.Fatalf("worker exit persisted private content: %+v", stoppedEvents)
+	}
+}
+
+func TestClaudeSessionHarnessSavedExistingLaunchKeepsDurablePolicy(t *testing.T) {
+	f := &fakeTmux{list: []string{"saved-existing"}, alive: map[string]bool{"saved-existing": true}, capture: "idle"}
+	a := newTestApp(t, f)
+	n := &Node{ID: "saved-existing", Agent: "claude", Title: "Saved", Dir: a.home, SessionID: hookSIDOwn}
+	a.mu.Lock()
+	a.byID[n.ID] = n
+	a.mu.Unlock()
+	h := testClaudeSessionHarness(a, n.ID)
+	saved := true
+	request := sessionworker.LaunchRequest{NodeID: n.ID, Agent: "claude", Title: n.Title, Dir: n.Dir, SessionID: n.SessionID, Existing: true, SaveHistory: &saved}
+	if _, err := h.Launch(context.Background(), request); err != nil {
+		t.Fatalf("saved existing Launch: %v", err)
+	}
+	if h.memoryLog != nil {
+		t.Fatal("saved existing worker allocated private memory")
+	}
+	if err := h.Stop(context.Background(), true); err != nil {
+		t.Fatal(err)
 	}
 }
 
