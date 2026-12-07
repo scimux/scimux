@@ -1,15 +1,77 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/scimux/scimux/internal/sessionlog"
 )
+
+func TestGenieWaitForTurnSettlementHandlesNilAndCanceledOwner(t *testing.T) {
+	if !(*app)(nil).genieWaitForTurnSettlement(context.Background(), &Node{ID: "node"}) {
+		t.Fatal("nil app retained an unowned turn")
+	}
+	if !newTestApp(t, &fakeTmux{}).genieWaitForTurnSettlement(context.Background(), nil) {
+		t.Fatal("nil node retained an unowned turn")
+	}
+	if !newTestApp(t, &fakeTmux{}).genieWaitForTurnSettlement(context.Background(), &Node{ID: "native", Agent: "claude"}) {
+		t.Fatal("native Claude without a worker manager retained an unowned turn")
+	}
+	a := newTestApp(t, &fakeTmux{})
+	proc := &genieCountingProc{stubProc: &stubProc{}}
+	proc.setLive("active")
+	a.testProc = proc
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if a.genieWaitForTurnSettlement(ctx, &Node{ID: "node"}) {
+		t.Fatal("canceled settlement wait reported the active turn complete")
+	}
+	ctx, cancel = context.WithTimeout(context.Background(), time.Millisecond)
+	defer cancel()
+	if a.genieWaitForTurnSettlement(ctx, &Node{ID: "node"}) {
+		t.Fatal("expired settlement wait reported the active turn complete")
+	}
+}
+
+func TestGenieWaitForTurnSettlementStopsAtItsDeadline(t *testing.T) {
+	a := newTestApp(t, &fakeTmux{})
+	proc := &genieCountingProc{stubProc: &stubProc{}}
+	proc.setLive("active")
+	a.testProc = proc
+	started := time.Now()
+	if a.genieWaitForTurnSettlement(context.Background(), &Node{ID: "still-active"}) {
+		t.Fatal("an unsettled turn passed the settlement deadline")
+	}
+	if elapsed := time.Since(started); elapsed < genieInterruptSettleTimeout || elapsed > genieInterruptSettleTimeout+time.Second {
+		t.Fatalf("settlement returned after %v; want the configured deadline", elapsed)
+	}
+}
+
+type completedNativeTurnProc struct {
+	*genieCountingProc
+	settled bool
+}
+
+func (p *completedNativeTurnProc) GenieTurnSettled(string) bool { return p.settled }
+
+func TestGenieSettlementUsesTurnCompletionWhenNativePaneRemainsLive(t *testing.T) {
+	a := newTestApp(t, &fakeTmux{})
+	base := &genieCountingProc{stubProc: &stubProc{}}
+	base.setLive("active")
+	proc := &completedNativeTurnProc{genieCountingProc: base, settled: true}
+	a.testProc = proc
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Millisecond)
+	defer cancel()
+	if !a.genieWaitForTurnSettlement(ctx, &Node{ID: "native-pane-still-open", Agent: "claude"}) {
+		t.Fatal("turn completion was ignored while the native Claude pane remained live")
+	}
+}
 
 // Stop interrupts the running turn through the existing interrupt path and
 // releases the bar. Reset is the chat's /clear page turn: it is refused while
@@ -63,6 +125,85 @@ func TestGenieResetClearsOnlyWhenNoTurnRuns(t *testing.T) {
 	}
 	if rec := routeRequest(h, http.MethodPost, "/api/genies/ada/ask", `{"text":"fresh"}`, true); rec.Code/100 != 2 {
 		t.Fatalf("ask after reset = %d %s, want accepted", rec.Code, rec.Body)
+	}
+}
+
+type delayedSettlementGenieProc struct {
+	*genieCountingProc
+	settled chan struct{}
+}
+
+func (p *delayedSettlementGenieProc) Interrupt(nodeID string) error {
+	p.setLive("active")
+	go func() {
+		time.Sleep(120 * time.Millisecond) // synthetic provider ACK precedes turn/completed
+		p.setLive("quiet")
+		close(p.settled)
+	}()
+	return nil
+}
+
+func (p *delayedSettlementGenieProc) Clear(nodeID string) error {
+	if p.Live(nodeID) == "active" {
+		return errStubStale
+	}
+	return p.genieCountingProc.Clear(nodeID)
+}
+
+func TestGenieStopWaitsForTurnSettlementBeforeReset(t *testing.T) {
+	a := newTestApp(t, &fakeTmux{})
+	base := &genieCountingProc{stubProc: &stubProc{}}
+	base.stubProc.conflictErrors = []error{errStubStale}
+	proc := &delayedSettlementGenieProc{genieCountingProc: base, settled: make(chan struct{})}
+	a.testProc = proc
+	h := newTestHandler(t, a)
+	if _, err := a.createGenie(genieInput{Name: "Ada", Harness: "codex"}); err != nil {
+		t.Fatal(err)
+	}
+	if rec := routeRequest(h, http.MethodPost, "/api/genies/ada/ask", `{"text":"synthetic pending turn"}`, true); rec.Code/100 != 2 {
+		t.Fatalf("ask = %d %s", rec.Code, rec.Body)
+	}
+	if rec := routeRequest(h, http.MethodPost, "/api/genies/ada/stop", "", true); rec.Code/100 != 2 {
+		t.Fatalf("stop = %d %s", rec.Code, rec.Body)
+	}
+	if rec := routeRequest(h, http.MethodPost, "/api/genies/ada/reset", "", true); rec.Code/100 != 2 {
+		t.Fatalf("reset after interrupt acknowledgement = %d %s, want stop to wait for turn settlement", rec.Code, rec.Body)
+	}
+	select {
+	case <-proc.settled:
+	default:
+		t.Fatal("stop returned before the synthetic turn settled")
+	}
+	if clears, _ := proc.actions(); clears != 1 {
+		t.Fatalf("clear calls = %d, want one after settlement", clears)
+	}
+}
+
+func TestGenieStopKeepsBusyLeaseWhenTurnDoesNotSettle(t *testing.T) {
+	a := newTestApp(t, &fakeTmux{})
+	proc := &genieCountingProc{stubProc: &stubProc{}}
+	proc.setLive("active")
+	a.testProc = proc
+	g, err := a.createGenie(genieInput{Name: "Ada", Harness: "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := a.genieWarmStart(g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !a.genieBeginTurn(g.ID) {
+		t.Fatal("begin synthetic turn")
+	}
+	a.genieSetTurnStart(g.ID, n.ID, 0)
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Millisecond)
+	defer cancel()
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8787/api/genies/ada/stop", nil).WithContext(ctx)
+	req.Header.Set("X-Scimux-CSRF", csrfToken)
+	rec := httptest.NewRecorder()
+	newTestHandler(t, a).ServeHTTP(rec, req)
+	if rec.Code != http.StatusConflict || !a.genieIsBusy(g.ID) {
+		t.Fatalf("unsettled stop = %d %s busy=%v; want 409 with lease retained", rec.Code, rec.Body, a.genieIsBusy(g.ID))
 	}
 }
 

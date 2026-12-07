@@ -13,8 +13,6 @@ import (
 	"net/url"
 	"strings"
 	"time"
-
-	"github.com/scimux/scimux/internal/sessionlog"
 )
 
 // genieAskInput is the question body and optional ephemeral context. Context is
@@ -71,7 +69,13 @@ func (a *app) sendGenieAsk(w http.ResponseWriter, r *http.Request, in genieAskIn
 	}
 	// The log can still end in the previous answer until this dispatch writes
 	// its own events. Do not let that old answer release the new turn lock.
-	a.genieSetTurnStart(g.ID, n.ID, len(sessionlog.ReadEvents(a.sessionLogPath(n.ID))))
+	events, err := a.genieSessionEvents(g, n.ID)
+	if err != nil {
+		a.genieEndTurn(g.ID)
+		http.Error(w, "private history owner is unavailable; refusing disk logging", http.StatusServiceUnavailable)
+		return
+	}
+	a.genieSetTurnStart(g.ID, n.ID, len(events))
 	// One primed lease per question (GN-6): read-only unless Auto-approve is on.
 	// The send arms it; a refused send leaves nothing primed behind.
 	a.enableAutoApproveLease(n.ID, a.proc(n), !g.AutoApprove)

@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -2116,5 +2117,28 @@ func TestMuseLaunchKeepsAnExplicitModelChoice(t *testing.T) {
 	}
 	if got := durableNodeModel(t, a, n.ID); got != "disc-1" {
 		t.Fatalf("store model = %q, want disc-1", got)
+	}
+}
+
+func TestLaunchNodeRefusesPrivateHistoryOnLegacyProcessManager(t *testing.T) {
+	a := newTestApp(t, &fakeTmux{})
+	private := false
+	n := &Node{ID: "legacy-private", Agent: "claude", Title: "Private", Prompt: "synthetic", Dir: a.home}
+	status, err := a.launchNodeFor(n, &stubProc{}, true, &private)
+	if status != 503 || err == nil || !strings.Contains(err.Error(), "refusing disk logging") {
+		t.Fatalf("legacy private launch = %d, %v", status, err)
+	}
+}
+
+func TestLaunchNodeFailsClosedWhenClaudeHistoryPolicyCannotBeRead(t *testing.T) {
+	a := newTestApp(t, &fakeTmux{})
+	a.geniesPath = filepath.Join(t.TempDir(), "malformed-genies.json")
+	if err := os.WriteFile(a.geniesPath, []byte("not-json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	n := &Node{ID: "policy-unavailable", Agent: "claude", Title: "Synthetic", Prompt: "synthetic", Dir: a.home}
+	status, err := a.launchNodeFor(n, nil, true, nil)
+	if status != http.StatusInternalServerError || err == nil || !strings.Contains(err.Error(), "configure Claude history policy") {
+		t.Fatalf("Claude launch with unreadable history policy = %d, %v", status, err)
 	}
 }

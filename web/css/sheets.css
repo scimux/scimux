@@ -96,6 +96,8 @@
 #m_check { color: var(--work); font-size: 16px; line-height: 1; }
 #genie_sheet > label:not(.genie-check) { display: block; margin-top: 14px; font-size: 13px; color: var(--dim); }
 #genie_sheet .genie-check { display: flex; align-items: flex-start; gap: 9px; min-height: 44px; margin-top: 13px; font-size: 14px; }
+#genie_sheet .genie-policy-checks { display: flex; flex-wrap: wrap; gap: 0 12px; }
+#genie_sheet .genie-policy-checks .genie-check { flex: 1 1 150px; margin-top: 9px; }
 #genie_sheet .genie-check input { width: 18px; height: 18px; flex: 0 0 18px; margin: 2px 0 0; padding: 0; accent-color: var(--work); }
 #genie_name.invalid { border-color: var(--bad); box-shadow: 0 0 0 1px var(--bad); }
 .genie-name-error, .genie-form-status[data-kind="error"], .genie-list-status[data-kind="error"] { color: var(--bad); font-size: 12px; line-height: 1.4; margin-top: 4px; }

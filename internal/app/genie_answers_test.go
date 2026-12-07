@@ -187,6 +187,31 @@ func TestGenieAnswersDoesNotPairOldOwnerProjectionWithNewTurnLease(t *testing.T)
 	}
 }
 
+func TestGenieAnswersRefusesPrivateHistoryWithoutWorker(t *testing.T) {
+	a := newTestApp(t, &fakeTmux{})
+	a.testProc = &genieCountingProc{stubProc: &stubProc{live: "quiet", hasSession: true}}
+	private := false
+	g, err := a.createGenie(genieInput{Name: "Private", Harness: "codex", SaveHistory: &private})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := &Node{ID: "private-answer-owner", Title: g.Name, Agent: g.Harness, Model: g.Model, Effort: g.Effort, Dir: g.ScratchDir}
+	if err := a.setGenieNodeID(g.ID, n.ID); err != nil {
+		t.Fatal(err)
+	}
+	a.mu.Lock()
+	a.byID[n.ID] = n
+	a.nodes = append(a.nodes, n)
+	a.mu.Unlock()
+	rec := routeRequest(newTestHandler(t, a), http.MethodGet, "/api/genies/private/answers?after=0", "", false)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("answers without private owner = %d %s", rec.Code, rec.Body)
+	}
+	if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("private answers Cache-Control = %q; want no-store", got)
+	}
+}
+
 func TestGenieAnswersStaleSameOwnerCursorCannotReleaseLaterQuestion(t *testing.T) {
 	a := newTestApp(t, &fakeTmux{})
 	base := &genieCountingProc{stubProc: &stubProc{}}
@@ -505,6 +530,46 @@ func TestGenieAnswersReleaseOnlyCanonicalTerminalRateLimitError(t *testing.T) {
 	repeated := routeRequest(newTestHandler(t, a), http.MethodGet, "/api/genies/ada/answers?after=0", "", false)
 	if repeated.Code != http.StatusOK || !strings.Contains(repeated.Body.String(), `"terminal_error":"rate_limit"`) || strings.Contains(repeated.Body.String(), `"answers":[{"seq"`) {
 		t.Fatalf("repeated poll lost the retained owner/cursor lease or exposed its error row: %d %s", repeated.Code, repeated.Body)
+	}
+}
+
+func TestGenieAnswersFailsClosedIfPrivateTerminalRecheckLosesOwner(t *testing.T) {
+	f := &fakeTmux{list: []string{"node-private"}, alive: map[string]bool{"node-private": true}}
+	a := newTestApp(t, f)
+	n, bundle := seedPermClaude(t, a, "node-private", hookSIDOwn)
+	n.Adopted = true // keep terminal transcript in the existing node while events stay worker-owned
+	transcriptPath := filepath.Join(bundle, "synthetic-private-terminal.jsonl")
+	transcriptText := "{\"type\":\"user\",\"timestamp\":\"2026-12-04T20:00:00Z\",\"message\":{\"role\":\"user\",\"content\":\"Synthetic marked question\"}}\n" +
+		"{\"type\":\"assistant\",\"timestamp\":\"2026-12-04T20:00:01Z\",\"isApiErrorMessage\":true,\"error\":\"rate_limit\",\"message\":{\"role\":\"assistant\",\"stop_reason\":\"stop_sequence\",\"content\":\"Synthetic provider limit\"}}\n"
+	if err := os.WriteFile(transcriptPath, []byte(transcriptText), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	n.Transcript = transcriptPath
+	a.mu.Lock()
+	a.tailers[n.ID] = &transcript.Tailer{Path: transcriptPath}
+	a.mu.Unlock()
+	private := false
+	g, err := a.createGenie(genieInput{Name: "Ada", Harness: "claude", SaveHistory: &private})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.setGenieNodeID(g.ID, n.ID); err != nil {
+		t.Fatal(err)
+	}
+	h := &privateHistoryHarness{mode: "error-second", events: []sessionlog.Event{
+		{T: "user", Time: "2026-12-04T20:00:00Z", Text: "Synthetic marked question"},
+		{T: "assistant", Time: "2026-12-04T20:00:01Z", Text: "Synthetic provider limit"},
+	}}
+	m, cleanup := privateHistoryWorker(t, h, true)
+	defer cleanup()
+	a.workers = m
+	if !a.genieBeginTurn(g.ID) {
+		t.Fatal("begin terminal-error turn")
+	}
+	a.genieSetTurnStart(g.ID, n.ID, 0)
+	rec := routeRequest(newTestHandler(t, a), http.MethodGet, "/api/genies/ada/answers?after=0", "", false)
+	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "private history owner is unavailable") {
+		t.Fatalf("answers after owner loss = %d %s; want fail-closed 503", rec.Code, rec.Body)
 	}
 }
 

@@ -32,7 +32,9 @@ import (
 // retireTranscript and removeNodeLocked deliberately delete map entries;
 // nothing here needs a lock beyond the app-level map access.
 type mirror struct {
-	logw *sessionlog.Writer
+	logw            *sessionlog.Writer
+	private         bool
+	privateBaseline bool // skip provider transcript content after a private worker restart
 	// path is the transcript file the current source segment mirrors from;
 	// mirrored counts the turns of that segment already in the log. Both are
 	// recovered from the log itself on the first sync after a restart, so a
@@ -65,6 +67,16 @@ func (a *app) syncMirror(n *Node) {
 	if a.sessionsDir == "" {
 		return // no session store configured (bare test apps)
 	}
+	privatePolicy, policyErr := a.privateHistoryNode(n.ID)
+	if policyErr != nil {
+		return // uncertain ownership must never select durable transcript replay
+	}
+	if !privatePolicy && a.workers != nil && a.workers.manages(n.ID) {
+		state := a.workers.State(n.ID)
+		if state.Launch != nil && state.Launch.SaveHistory != nil && !*state.Launch.SaveHistory {
+			privatePolicy = true
+		}
+	}
 	a.mu.Lock()
 	if a.mirrors == nil {
 		a.mirrors = map[string]*mirror{}
@@ -75,6 +87,18 @@ func (a *app) syncMirror(n *Node) {
 		a.mirrors[n.ID] = m
 	}
 	logPath := a.sessionLogPath(n.ID)
+	ownedPrivate := m.private && m.logw != nil && m.logw.Memory != nil
+	if !ownedPrivate && privatePolicy {
+		if memory := sessionlog.BoundMemoryWriter(logPath); memory != nil {
+			m.private = true
+			m.logw = &sessionlog.Writer{Memory: memory}
+		} else {
+			m.private = true
+			m.logw = nil
+			a.mu.Unlock()
+			return
+		}
+	}
 	tpath := n.Transcript
 	a.mu.Unlock()
 
@@ -88,7 +112,20 @@ func (a *app) syncMirror(n *Node) {
 	// transcript skip the far more expensive tailer parse on restart. Re-run
 	// when the log path changes (a retitled node's slug moves the file).
 	recovered := false
-	if m.logw == nil || m.logw.Path != logPath {
+	if m.private {
+		if m.logw == nil || m.logw.Memory == nil {
+			return
+		}
+		if len(m.logw.Memory.Events()) == 0 {
+			// This fixed-schema metadata event is always serializable into a
+			// live Memory buffer, unlike disk writes which can fail for capacity.
+			_ = m.logw.Append(sessionlog.NewMeta(n.ID, n.Agent, n.Model, n.Effort, n.Dir))
+		}
+		if m.privateBaseline {
+			_ = a.initializePrivateMirrorBaseline(n, m, tpath)
+			return
+		}
+	} else if m.logw == nil || m.logw.Path != logPath {
 		recovered = true
 		m.logw = &sessionlog.Writer{Path: logPath}
 		st := replayMirrorState(logPath)
@@ -144,6 +181,28 @@ func (a *app) syncMirror(n *Node) {
 	used, win := tl.Usage()
 	bd := tl.UsageBreakdown()
 	m.sync(a, n, tl.Path, turns, tools, used, win, bd, forceRemirror)
+}
+
+// initializePrivateMirrorBaseline records the provider transcript watermark
+// before a recovered worker is exposed as ready. It never writes transcript
+// content: only subsequent worker-owned events enter the private buffer.
+func (a *app) initializePrivateMirrorBaseline(n *Node, m *mirror, tpath string) bool {
+	tl := a.tailerFor(n)
+	if tl == nil {
+		return false
+	}
+	turns := tl.Poll()
+	tools := tl.ToolStamps()
+	used, win := tl.Usage()
+	info, err := os.Stat(tpath)
+	if err != nil {
+		return false
+	}
+	m.path, m.tsize = tpath, info.Size()
+	m.mirrored, m.mirroredTools = len(turns), len(tools)
+	m.lastUsed, m.lastWin = used, win
+	m.privateBaseline = false
+	return true
 }
 
 // sync appends any new turns/tools/usage to the log and re-persists the

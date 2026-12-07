@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	cryptorand "crypto/rand"
 	"encoding/json"
 	"io"
 	"os"
@@ -221,6 +222,59 @@ func TestClaudeElicitationHookWritesActiveRecord(t *testing.T) {
 	if nonce == "" || nonce+".json" != files[0] {
 		t.Fatalf("nonce %q does not match filename %s", nonce, files[0])
 	}
+}
+
+func TestRemoveClaudeElicitationFileReadsEnvelopeBeforeRemoving(t *testing.T) {
+	bundle := elicitationHookBundle(t)
+	path := filepath.Join(bundle, "elicitation", "active", "synthetic-id.json")
+	envelope := claudeElicitationEnvelope{Nonce: "synthetic-id", SessionID: hookSIDOwn, PayloadID: "synthetic-id"}
+	if err := writeClaudePermFile(path, envelope); err != nil {
+		t.Fatal(err)
+	}
+	if err := removeClaudeElicitationFile(path); err != nil {
+		t.Fatalf("remove content-free envelope: %v", err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("elicitation envelope remains: %v", err)
+	}
+	if err := removeClaudeElicitationFile(filepath.Join(bundle, "elicitation", "active", "missing.json")); err != nil {
+		t.Fatalf("remove missing elicitation envelope: %v", err)
+	}
+	for name, raw := range map[string][]byte{
+		"malformed": []byte("{"),
+		"unsafe":    []byte(`{"nonce":"unsafe","payload_id":"../outside"}`),
+	} {
+		path := filepath.Join(bundle, "elicitation", "active", name+".json")
+		if err := os.WriteFile(path, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := removeClaudeElicitationFile(path); err != nil {
+			t.Fatalf("remove %s control envelope: %v", name, err)
+		}
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("%s control envelope remained after removal: %v", name, err)
+		}
+	}
+}
+
+func TestPrivateElicitationEnvelopeWriteFailureStaysFailClosed(t *testing.T) {
+	bundle := elicitationHookBundle(t)
+	enablePrivateHookMemoryFixture(t, bundle)
+	const nonce = "abababababababababababababababab"
+	tmpPath := filepath.Join(bundle, "elicitation", "active", nonce+".json.tmp")
+	if err := os.WriteFile(tmpPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oldReader := cryptorand.Reader
+	cryptorand.Reader = bytes.NewReader(bytes.Repeat([]byte{0xab}, 16))
+	defer func() { cryptorand.Reader = oldReader }()
+	err := publishClaudeElicitation(bundle, claudeElicitationEvent{
+		SessionID: hookSIDOwn, Server: "synthetic-server", Message: "PRIVATE_ELICITATION_WRITE_FAILURE", Mode: "form",
+	})
+	if err == nil || err != errClaudeHookRejected {
+		t.Fatalf("private envelope write failure = %v", err)
+	}
+	assertTreeOmitsCanary(t, bundle, "PRIVATE_ELICITATION_WRITE_FAILURE")
 }
 
 func TestClaudeElicitationHookURLModePersistsValidatedURLOnly(t *testing.T) {

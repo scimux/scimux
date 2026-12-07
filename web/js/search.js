@@ -877,6 +877,8 @@ export function createSearchFeature(deps){
   let geniesSeq = 0;
   let genieState = null;
   let genieProgressNode = null;
+  let genieRenderedMode = null;
+  let genieRenderedHTML = null;
   let contextState = null;
   let contextSeed = "";
   let contextUndo = null;
@@ -1064,9 +1066,15 @@ export function createSearchFeature(deps){
     genieProgressNode = null;
   }
 
+  function invalidateGenieFeedRender(){
+    genieRenderedMode = null;
+    genieRenderedHTML = null;
+  }
+
   function renderGenieFeed(){
     const feed = root("searchfeed");
     if (!feed) return;
+    const stepsOpen = feed.querySelector(".geniesteps")?.open === true;
     const keepFocusedRow = fnav.zone === nav.ZONE_LIST && activeEl()?.dataset?.genieRow !== undefined;
     const rows = genieRows();
     const priorZone = fnav.zone;
@@ -1075,25 +1083,34 @@ export function createSearchFeature(deps){
     const working = genieState.busy || genieState.warming;
     const html = genieFeedHTML({ ...genieState, busy: false, warming: false,
       rows, selected: fnav.selected, zone: fnav.zone }, esc);
+    const unchanged = genieRenderedMode === genieState && genieRenderedHTML === html;
     if (!working) {
       clearGenieProgress();
-      feed.innerHTML = genieFeedHTML({ ...genieState, rows, selected: fnav.selected, zone: fnav.zone }, esc);
+      if (!unchanged) feed.innerHTML = html;
     } else {
       if (!genieProgressNode) {
         genieProgressNode = doc.createElement("div");
         genieProgressNode.className = "genieprogress";
         genieProgressNode.setAttribute("aria-label", "Working");
       }
-      if (genieProgressNode.parentNode === feed) {
-        for (const child of Array.from(feed.childNodes)) {
-          if (child !== genieProgressNode) feed.removeChild(child);
+      if (!unchanged) {
+        if (genieProgressNode.parentNode === feed) {
+          for (const child of Array.from(feed.childNodes)) {
+            if (child !== genieProgressNode) feed.removeChild(child);
+          }
+          feed.insertAdjacentHTML("beforeend", html);
+        } else {
+          feed.innerHTML = html;
         }
-        feed.insertAdjacentHTML("beforeend", html);
-      } else {
-        feed.innerHTML = html;
+      }
+      if (genieProgressNode.parentNode !== feed) {
         feed.prepend(genieProgressNode);
       }
     }
+    genieRenderedMode = genieState;
+    genieRenderedHTML = html;
+    const steps = feed.querySelector(".geniesteps");
+    if (steps) steps.open = stepsOpen;
     if (genieState.answers.length && feed.scrollHeight !== undefined) feed.scrollTop = feed.scrollHeight;
     root("searchpanel").dataset.zone = fnav.zone;
     if (keepFocusedRow) focusZone();
@@ -1522,11 +1539,13 @@ export function createSearchFeature(deps){
   }
 
   function searchBlank(){
+    invalidateGenieFeedRender();
     const feed = root("searchfeed");
     if (feed) feed.innerHTML = searchBlankHTML(storage, esc);
   }
 
   function renderSearchFeed(resp){
+    invalidateGenieFeedRender();
     const feed = root("searchfeed");
     if (!feed) return;
     feed.innerHTML = searchFeedHTML(resp, htmlDeps());
@@ -1724,6 +1743,7 @@ export function createSearchFeature(deps){
   }
 
   function unavailable(){
+    invalidateGenieFeedRender();
     const feed = root("searchfeed");
     if (feed) feed.innerHTML = `<div class="empty">Search is unavailable right now.</div>`;
   }
@@ -2199,6 +2219,7 @@ export function createSearchFeature(deps){
       renderPreview();
       return;
     }
+    invalidateGenieFeedRender();
     if (panel) panel.dataset.mode = "";
     if (input) {
       input.disabled = false;

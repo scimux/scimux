@@ -285,3 +285,61 @@ func TestGenieAskAfterConfigurationEditWarmsTheSavedConfig(t *testing.T) {
 		t.Fatalf("launches/prompts = %d/%q, want two launches and only the explicit ask", launches, prompts)
 	}
 }
+
+func TestGenieSaveHistoryPreferenceIsReturnedAndPersisted(t *testing.T) {
+	h, a := genieHandler(t)
+	rec := routeRequest(h, http.MethodPost, "/api/genies",
+		`{"name":"Private","harness":"codex","save_history":false}`, true)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST = %d %s, want 201", rec.Code, rec.Body)
+	}
+	var created map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := created["save_history"].(bool); !ok || got {
+		t.Fatalf("created save_history = %#v, want explicit false", created["save_history"])
+	}
+	var disk struct {
+		Genies []map[string]any `json:"genies"`
+	}
+	b, err := os.ReadFile(a.geniesPath)
+	if err != nil || json.Unmarshal(b, &disk) != nil || len(disk.Genies) != 1 {
+		t.Fatalf("stored Genie = %s, read error %v", b, err)
+	}
+	if got, ok := disk.Genies[0]["save_history"].(bool); !ok || got {
+		t.Fatalf("stored save_history = %#v, want explicit false", disk.Genies[0]["save_history"])
+	}
+}
+
+func TestGenieHistoryChoiceIsImmutableAndLegacyOmissionPreservesIt(t *testing.T) {
+	h, _ := genieHandler(t)
+	created := routeRequest(h, http.MethodPost, "/api/genies",
+		`{"name":"Ada","harness":"codex","save_history":true}`, true)
+	if created.Code != http.StatusCreated {
+		t.Fatalf("POST = %d %s, want 201", created.Code, created.Body)
+	}
+	g := decodeGenie(t, created.Body.Bytes())
+	unchanged := routeRequest(h, http.MethodPut, "/api/genies/"+g.ID,
+		`{"name":"Ada","harness":"codex","save_history":true}`, true)
+	if unchanged.Code != http.StatusOK || !decodeGenie(t, unchanged.Body.Bytes()).savesHistory() {
+		t.Fatalf("same-value immutable update = %d %s", unchanged.Code, unchanged.Body)
+	}
+	tampered := routeRequest(h, http.MethodPut, "/api/genies/"+g.ID,
+		`{"name":"Ada","harness":"codex","save_history":false}`, true)
+	if tampered.Code != http.StatusBadRequest {
+		t.Fatalf("tampered PUT = %d %s, want immutable-choice refusal 400", tampered.Code, tampered.Body)
+	}
+	legacy := routeRequest(h, http.MethodPut, "/api/genies/"+g.ID,
+		`{"name":"Renamed","harness":"codex"}`, true)
+	if legacy.Code != http.StatusOK {
+		t.Fatalf("legacy PUT without save_history = %d %s, want 200", legacy.Code, legacy.Body)
+	}
+	if got := decodeGenie(t, legacy.Body.Bytes()); got.Name != "Renamed" {
+		t.Fatalf("legacy update = %+v, want renamed", got)
+	}
+	var updated map[string]any
+	if err := json.Unmarshal(legacy.Body.Bytes(), &updated); err != nil || updated["save_history"] != true {
+		t.Fatalf("legacy update save_history = %#v, want preserved true", updated["save_history"])
+	}
+}

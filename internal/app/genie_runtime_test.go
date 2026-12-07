@@ -5,9 +5,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/scimux/scimux/internal/sessionworker"
 )
 
 type restartAwareGenieProc struct{ *genieCountingProc }
@@ -67,6 +70,12 @@ func (p *genieCountingProc) setLive(state string) {
 	p.stubProc.mu.Lock()
 	defer p.stubProc.mu.Unlock()
 	p.stubProc.live = state
+}
+
+func (p *genieCountingProc) Live(nodeID string) string {
+	p.stubProc.mu.Lock()
+	defer p.stubProc.mu.Unlock()
+	return p.stubProc.live
 }
 
 func (p *genieCountingProc) Launch(string, string, string, string, string) (string, error) {
@@ -569,5 +578,58 @@ func TestGenieEvictedNodesStayListedUnderTheGenie(t *testing.T) {
 	ids = a.genieNodeIDs()
 	if !ids[first.ID] || !ids[second.ID] {
 		t.Fatalf("after delete Activities hides %v; want both of Ada's nodes still hidden", ids)
+	}
+}
+
+func TestGenieWarmStartRefusesUncapableExistingPrivateWorker(t *testing.T) {
+	a := newTestApp(t, &fakeTmux{})
+	a.testProc = &genieCountingProc{stubProc: &stubProc{live: "quiet", hasSession: true}}
+	private := false
+	g, err := a.createGenie(genieInput{Name: "Private", Harness: "codex", SaveHistory: &private})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := &Node{ID: "existing-private-node", Title: g.Name, Agent: g.Harness, Model: g.Model, Effort: g.Effort, Dir: g.ScratchDir}
+	if err := a.setGenieNodeID(g.ID, n.ID); err != nil {
+		t.Fatal(err)
+	}
+	a.mu.Lock()
+	a.byID[n.ID] = n
+	a.nodes = append(a.nodes, n)
+	a.mu.Unlock()
+	a.workers = &workerManager{entries: map[string]*workerEntry{n.ID: {capabilities: map[string]bool{}}}}
+	if _, err := a.genieWarmStartForTurn(g, false); err == nil || !strings.Contains(err.Error(), "private history unsupported") {
+		t.Fatalf("uncapable existing worker was reused: %v", err)
+	}
+	a.workers = &workerManager{entries: map[string]*workerEntry{n.ID: {capabilities: map[string]bool{sessionworker.CapabilityPrivateHistoryV1: true}}}}
+	if got, err := a.genieWarmStartForTurn(g, false); err != nil || got == nil || got.ID != n.ID {
+		t.Fatalf("capable existing private worker was not reused: node=%#v err=%v", got, err)
+	}
+}
+
+func TestGenieWarmStartReusesUnmanagedLiveNodeWithoutCapabilityProbe(t *testing.T) {
+	a := newTestApp(t, &fakeTmux{})
+	p := &genieCountingProc{stubProc: &stubProc{live: "quiet", hasSession: true}}
+	a.testProc = p
+	private := false
+	g, err := a.createGenie(genieInput{Name: "Private", Harness: "codex", SaveHistory: &private})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := &Node{ID: "unmanaged-live-private", Title: g.Name, Agent: g.Harness, Model: g.Model, Effort: g.Effort, Dir: g.ScratchDir}
+	if err := a.setGenieNodeID(g.ID, n.ID); err != nil {
+		t.Fatal(err)
+	}
+	a.mu.Lock()
+	a.byID[n.ID] = n
+	a.nodes = append(a.nodes, n)
+	a.mu.Unlock()
+	a.workers = &workerManager{entries: map[string]*workerEntry{}}
+	got, err := a.genieWarmStartForTurn(g, false)
+	if err != nil || got != n {
+		t.Fatalf("unmanaged but live existing node was not reused: node=%#v err=%v", got, err)
+	}
+	if launches, _ := p.counts(); launches != 0 {
+		t.Fatalf("existing node policy probe launched a replacement: %d launches", launches)
 	}
 }

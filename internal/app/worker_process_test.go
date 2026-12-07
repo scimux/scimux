@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -160,6 +161,95 @@ func TestProductionSessionWorkerHelperProcess(t *testing.T) {
 	}
 	if err := serveSessionWorker(config, ready, harness); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestPrivateStandingWorkerHelperProcess(t *testing.T) {
+	if os.Getenv("SCIMUX_PRIVATE_STANDING_HELPER") != "1" {
+		return
+	}
+	config, ready, err := readSessionWorkerStartup()
+	if err != nil {
+		t.Fatal(err)
+	}
+	harness, err := newClaudeSessionHarness(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := harness
+	h.memoryLog = sessionlog.NewMemory()
+	h.app.mu.Lock()
+	h.app.byID[h.nodeID] = &Node{ID: h.nodeID, Agent: "claude"}
+	h.app.claudeHooks = map[string]string{h.nodeID: "hook-standing"}
+	h.app.mu.Unlock()
+	bundle := filepath.Join(config.DataDir, "claude-hooks", "hook-standing")
+	standingDir := filepath.Join(bundle, "perm", "interact", "standing")
+	if err := os.MkdirAll(standingDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	execPath, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	caps, _ := json.Marshal(claudeHookCapabilities{Exec: execPath, PrivateHistory: true, NodeID: h.nodeID, DataDir: config.DataDir})
+	if err := os.WriteFile(filepath.Join(bundle, "capabilities.json"), caps, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bundle, "private-history"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	standing := claudeStandingQuestion{ID: "standing-1", SessionID: "session-1", Tool: "AskUserQuestion", Digest: "synthetic-digest", Status: standingOutstanding, Questions: []claudeStandingQuestionItem{{ID: "question-1", Text: "synthetic cross-process question", Options: []claudeStandingOption{{ID: "choice-1", Label: "synthetic choice"}}}}}
+	payload, _ := json.Marshal(standing)
+	if err := h.PutClaudeHookPayload(context.Background(), "standing-question", standing.ID, payload); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(standingDir, standing.ID+".json"), []byte(`{"id":"standing-1","session_id":"session-1","status":"outstanding"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := serveSessionWorker(config, ready, h); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPrivateStandingQuestionHydratesFromAuthenticatedWorker(t *testing.T) {
+	data := t.TempDir()
+	if err := os.Chmod(data, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	config := sessionWorkerConfig{DataDir: data, Home: data, Socket: filepath.Join(data, "worker.sock"), NodeID: "private-standing", Identity: sessionworker.Identity{WorkerID: "private-standing", Agent: "claude", Build: "test"}}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	process, err := startSessionWorker(context.Background(), exe, config, sessionWorkerStartOptions{args: []string{"-test.v", "-test.run=^TestPrivateStandingWorkerHelperProcess$"}, env: []string{"SCIMUX_PRIVATE_STANDING_HELPER=1"}, stdout: os.Stdout, stderr: os.Stderr})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if process.client != nil {
+			_ = process.client.Stop(context.Background(), true)
+		}
+		_ = process.waitForExit(3 * time.Second)
+	})
+	bundle := filepath.Join(data, "claude-hooks", "hook-standing")
+	standing, ok := readStandingQuestion(bundle, "standing-1")
+	if !ok || len(standing.Questions) != 1 || standing.Questions[0].Text != "synthetic cross-process question" {
+		t.Fatalf("standing question projection = %#v, %v", standing, ok)
+	}
+	const canary = "SYNTHETIC_CROSS_PROCESS_HOOK_PAYLOAD"
+	if private, err := privateClaudeHookPut(bundle, "notification", "round-trip", []byte(`{"content":"`+canary+`"}`)); err != nil || !private {
+		t.Fatalf("worker-memory put private=%v err=%v", private, err)
+	}
+	private, payload, found, err := privateClaudeHookRead(bundle, "notification", "round-trip")
+	if err != nil || !private || !found || !bytes.Contains(payload, []byte(canary)) {
+		t.Fatalf("worker-memory read private=%v found=%v err=%v payload=%s", private, found, err, payload)
+	}
+	assertTreeOmitsCanary(t, bundle, canary)
+	if private, err := privateClaudeHookDelete(bundle, "notification", "round-trip"); err != nil || !private {
+		t.Fatalf("worker-memory delete private=%v err=%v", private, err)
+	}
+	if _, _, found, err := privateClaudeHookRead(bundle, "notification", "round-trip"); err != nil || found {
+		t.Fatalf("deleted worker-memory payload found=%v err=%v", found, err)
 	}
 }
 

@@ -21,6 +21,9 @@ type genieFile struct {
 	// Retired lists the warm node ids of deleted Genies. Their logs stay
 	// searchable, but Activities keeps them hidden (GN-3, GN-15).
 	Retired []string `json:"retired_nodes,omitempty"`
+	// PrivateNodes retains the creation-time no-history ownership policy after
+	// a Genie is evicted or deleted, so transcript recovery cannot replay it.
+	PrivateNodes []string `json:"private_history_nodes,omitempty"`
 }
 
 // listGenies returns every saved Genie. A missing file is an empty list and is
@@ -40,7 +43,8 @@ func (a *app) createGenie(in genieInput) (genie, error) {
 	if err != nil {
 		return genie{}, err
 	}
-	g := genie{ID: "genie-" + mustToken()[:16]}
+	saveHistory := true
+	g := genie{ID: "genie-" + mustToken()[:16], SaveHistory: &saveHistory}
 	if err := applyGenieInput(&g, in, list); err != nil {
 		return genie{}, err
 	}
@@ -72,6 +76,9 @@ func (a *app) updateGenie(id string, in genieInput) (genie, error) {
 		return genie{}, errGenieNotFound
 	}
 	g := list[at]
+	if in.SaveHistory != nil && *in.SaveHistory != g.savesHistory() {
+		return genie{}, genieRefusal{Reason: genieReasonImmutable, Field: "save_history"}
+	}
 	if err := applyGenieInput(&g, in, list); err != nil {
 		return genie{}, err
 	}
@@ -117,20 +124,37 @@ func (a *app) genieNodeIDs() map[string]bool {
 func (a *app) setGenieNodeID(id, nodeID string) error {
 	a.genieMu.Lock()
 	defer a.genieMu.Unlock()
-	list, err := a.readGenies()
+	f, err := a.readGenieFile()
 	if err != nil {
 		return err
 	}
-	at := indexGenie(list, id)
+	at := indexGenie(f.Genies, id)
 	if at < 0 {
 		return errGenieNotFound
 	}
-	next := append([]genie(nil), list...)
+	next := append([]genie(nil), f.Genies...)
 	next[at].NodeID = nodeID
 	if nodeID != "" && !containsString(next[at].Nodes, nodeID) {
 		next[at].Nodes = append(next[at].Nodes, nodeID)
 	}
-	return a.writeGenies(next)
+	if nodeID != "" && !next[at].savesHistory() && !containsString(f.PrivateNodes, nodeID) {
+		f.PrivateNodes = append(f.PrivateNodes, nodeID)
+	}
+	f.Genies = next
+	return a.writeGenieFile(f)
+}
+
+func (a *app) privateHistoryNode(nodeID string) (bool, error) {
+	if nodeID == "" {
+		return false, nil
+	}
+	a.genieMu.Lock()
+	f, err := a.readGenieFile()
+	a.genieMu.Unlock()
+	if err != nil {
+		return false, err
+	}
+	return containsString(f.PrivateNodes, nodeID), nil
 }
 
 // deleteGenie removes the record and the Genie's scratch folder, which scimux
@@ -177,6 +201,10 @@ func applyGenieInput(g *genie, in genieInput, list []genie) error {
 	g.Model = in.Model
 	g.Effort = in.Effort
 	g.AutoApprove = in.AutoApprove
+	if in.SaveHistory != nil {
+		value := *in.SaveHistory
+		g.SaveHistory = &value
+	}
 	g.Default = in.Default
 	return nil
 }

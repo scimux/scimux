@@ -1333,7 +1333,8 @@ saved: Genies have their own endpoints below.
 
 ### `GET /api/genies` / `POST /api/genies` / `PUT /api/genies/{id}` / `DELETE /api/genies/{id}`
 
-Named Genies: one word, one harness, a model, an effort, Auto-approve, and at
+Named Genies: one word, one harness, a model, an effort, Auto-approve, a
+creation-time Save chat history choice, and at
 most one default for `ask:`. The list is server-owned in `~/.scimux/genies.json`
 (written atomically, owner-only) and never in browser storage. Every Genie has
 a private scratch folder at `~/.scimux/genies/<id>/scratch`, created when the
@@ -1344,6 +1345,7 @@ folder; the Genie session log is retained.
 {"genies": [
   {"id": "genie-0f3a9c21d4b7e610", "name": "Ada", "harness": "claude",
    "model": "haiku", "effort": "low", "auto_approve": false, "default": true,
+   "save_history": true,
    "scratch_dir": "/home/ada/.scimux/genies/genie-0f3a9c21d4b7e610/scratch",
    "node_id": "", "nodes": ["node-0c1d2e3f4a5b6c7d"], "trust_needed": false}
 ]}
@@ -1353,9 +1355,26 @@ folder; the Genie session log is retained.
 folder's workspace trust (GN-2); `nodes` lists every warm node the Genie has
 used, oldest first.
 
-`POST` takes `{"name","harness","model","effort","auto_approve","default"}`
-and answers `201` with the record. `PUT /api/genies/{id}` takes the same body
-and answers `200` with the record; its `id` and scratch folder never change.
+New Genie records include `save_history`; older stored records may omit it,
+which means history saving is enabled. `POST` takes
+`{"name","harness","model","effort","auto_approve","default","save_history"}`
+and answers `201` with the record. `save_history` defaults to `true` when
+omitted or null. `PUT /api/genies/{id}` may omit or send null for this field,
+which preserves the saved choice; explicitly changing it is refused with
+`400 {"reason":"immutable","field":"save_history"}`. Other Genie settings
+remain editable. Edit forms show the stored value disabled with the hint
+“Chosen when this Genie was created.” Existing logs are unchanged.
+
+With `save_history:false`, new conversation events are available through the
+existing answers API while the owning worker lives, but are not written to
+`sessions/` or indexed by Find. A surviving worker keeps them across a muxer or
+web restart; worker exit loses them, with no transcript replay into scimux
+history. Private answers responses carry `Cache-Control: no-store`. Unsupported
+workers fail closed rather than falling back to disk. Older clients that omit
+the field preserve the choice; an older binary that ignores it is not a privacy
+guarantee.
+
+`PUT /api/genies/{id}` otherwise answers `200` with the record; its `id` and scratch folder never change.
 `DELETE` answers `204`. `node_id` is empty until the runtime binds the warm
 session.
 
@@ -1375,8 +1394,9 @@ Rules, in this order, each refused with `400` and one reason in
 means the harness default. A `default` of `true` clears the default on every
 other Genie. An unknown `id` is `404`; a body that is not a JSON object is `400`.
 A `genies.json` that cannot be read is `500` and is never overwritten.
-`DELETE` stops the Genie's warm session, removes its record and its scratch
-folder, and keeps its session log (searchable in Find, hidden from Activities).
+`DELETE` stops the Genie's warm session, removes its record and scratch folder,
+and keeps its existing session log. Saved log content remains searchable in
+Find; events from an opted-out Genie were never indexed or added to that log.
 
 ### `POST /api/genies/{name}/warm`
 

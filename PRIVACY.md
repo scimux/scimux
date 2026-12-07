@@ -12,7 +12,16 @@ their own privacy policies and terms.
 ## Information stored on your devices
 
 scimux stores information needed to display, supervise, and preserve
-your work. This includes:
+your work. Ordinary chats and Genies created with **Save chat history** enabled
+store new conversation events in the session log. A Genie created with that
+setting disabled keeps new scimux conversation events in its live worker's
+memory instead of writing them to saved conversation history or Find. The
+setting is enabled by default and is immutable after creation; recreate the
+Genie to choose differently. This mode does not rewrite, delete, or reindex
+existing logs. The stored configuration and ownership metadata may still name
+the Genie and its worker.
+
+For saved chats and other stored records, this includes:
 
 - Conversation prompts and responses, tool activity, approval decisions, timestamps, and available usage information.
 - Chat titles, working-directory paths, model choices, and other chat metadata.
@@ -22,7 +31,9 @@ your work. This includes:
 
 Application records are stored in your configured data directory,
 which defaults to `~/.scimux`. Your browser also stores information
-such as unsent drafts, preferences, and cached interface state.
+such as unsent drafts, preferences, and cached interface state. Private Genie
+conversation responses use `Cache-Control: no-store`; the application does not
+put those conversation bodies in browser storage.
 
 Your agent tools may keep their own records outside scimux's data
 directory.
@@ -147,10 +158,24 @@ erase information already copied to that device.
 
 ## Retention and deletion
 
-scimux preserves history until you remove the stored data. Deleting a
-chat or note in the interface archives its records rather than securely
-erasing them. Clearing a conversation starts a new page and preserves
-earlier history. Notes may retain earlier versions.
+Saved history is preserved until you remove the stored data. For a Genie with
+history saving disabled, the live worker may retain its RAM history across a
+browser, web-child, or muxer restart. When that worker exits or is replaced,
+that unsaved scimux history is lost and is not replayed from the agent's
+transcript. Clear, close, deletion, and warm-session eviction follow their
+existing lifecycle boundaries; a surviving worker keeps its buffer until a
+validated clear or worker exit.
+
+Native agent/provider records are outside this preference and may follow their
+own retention rules. Deliberate note and file saves are also outside it.
+Automatic scimux asset capture is suppressed for private Genies. An older
+scimux binary that ignores the preference is not a privacy guarantee; use a
+version that supports and enforces the setting.
+
+Saved conversation history is preserved until you remove the stored data.
+Deleting a chat or note in the interface archives its records rather than
+securely erasing them. Clearing a saved conversation starts a new page and
+preserves earlier history. Notes may retain earlier versions.
 
 Storage limits prevent additional writes; they do not automatically
 erase older records.

@@ -313,12 +313,14 @@ func runClaudePermissionHook(dir string, r io.Reader, stdout, stderr io.Writer, 
 		Event: ev,
 	}
 	reqPath := filepath.Join(perm, "req", id+".json")
+	defer func() { _, _ = privateClaudeHookDelete(dir, "permission-request", id) }()
 	if err := writeClaudePermFile(reqPath, req); err != nil {
 		return nil
 	}
 	defer os.Remove(reqPath)
 
 	ansPath := filepath.Join(perm, "ans", id+".json")
+	defer func() { _, _ = privateClaudeHookDelete(dir, "permission-answer", id) }()
 	defer os.Remove(ansPath)
 	stop := time.Now().Add(deadline)
 	for {
@@ -414,6 +416,19 @@ func claudePermLeaseRemaining(perm string, now time.Time) (lease string, remaini
 }
 
 func readClaudePermAnswer(path string) (claudePermAnswer, bool) {
+	if bundle, id, ok := permissionPayloadIdentity(path, "ans"); ok {
+		private, payload, found, err := privateClaudeHookRead(bundle, "permission-answer", id)
+		if private {
+			if err != nil || !found {
+				return claudePermAnswer{}, false
+			}
+			var ans claudePermAnswer
+			if json.Unmarshal(payload, &ans) != nil || ans.ID != id {
+				return claudePermAnswer{}, false
+			}
+			return ans, true
+		}
+	}
 	b, err := os.ReadFile(path)
 	if err != nil || len(b) == 0 || len(b) > claudeHookStdinLimit {
 		return claudePermAnswer{}, false
@@ -440,6 +455,76 @@ func writeClaudePermFile(path string, v any) error {
 	if err != nil {
 		return err
 	}
+	if bundle, id, kind, ok := permissionPayloadKind(path, v); ok {
+		private, relayErr := privateClaudeHookPut(bundle, kind, id, raw)
+		if relayErr != nil {
+			return relayErr
+		}
+		if private {
+			switch value := v.(type) {
+			case claudePermRequest:
+				raw, _ = json.Marshal(struct {
+					Lease string `json:"lease"`
+					ID    string `json:"id"`
+					At    string `json:"at"`
+				}{value.Lease, value.ID, value.At})
+			case claudePermAnswer:
+				raw, _ = json.Marshal(struct {
+					Lease string `json:"lease"`
+					ID    string `json:"id"`
+				}{value.Lease, value.ID})
+			}
+		}
+	}
+	if bundle, _, ok := permissionPayloadIdentity(path, claudeAskedDirName); ok {
+		if notice, valid := v.(claudeAskedNotice); valid {
+			// claudeAskedNotice is already a bounded, content-free control
+			// projection: it contains only fixed classifier metadata and a
+			// digest, never ToolInput or question text. Preserve this schema in
+			// private mode because claude_asked.go owns its TTL and attention
+			// ordering through the existing typed reader.
+			raw, _ = json.Marshal(notice)
+		} else {
+			_, private, policyErr := privateClaudeHookPolicy(bundle)
+			if policyErr != nil {
+				return policyErr
+			}
+			if private {
+				return fmt.Errorf("private history: untyped Claude asked notice refused")
+			}
+		}
+	}
+	if epoch, valid := v.(claudeVisibleEpoch); valid && filepath.Base(path) == "visible.json" && filepath.Base(filepath.Dir(path)) == "perm" {
+		bundle := filepath.Dir(filepath.Dir(path))
+		private, relayErr := privateClaudeHookPut(bundle, "notification", epoch.Epoch, raw)
+		if relayErr != nil {
+			return relayErr
+		}
+		if private {
+			raw, _ = json.Marshal(struct {
+				Epoch   string `json:"epoch"`
+				Session string `json:"session,omitempty"`
+			}{epoch.Epoch, epoch.Session})
+		}
+	}
+	if standing, valid := v.(claudeStandingQuestion); valid && filepath.Base(filepath.Dir(path)) == "standing" && filepath.Base(filepath.Dir(filepath.Dir(path))) == "interact" {
+		bundle := filepath.Dir(filepath.Dir(filepath.Dir(filepath.Dir(path))))
+		private, relayErr := privateClaudeHookPut(bundle, "standing-question", standing.ID, raw)
+		if relayErr != nil {
+			return relayErr
+		}
+		if private {
+			raw, _ = json.Marshal(struct {
+				ID        string `json:"id"`
+				SessionID string `json:"session_id"`
+				Status    string `json:"status"`
+			}{standing.ID, standing.SessionID, standing.Status})
+		}
+	}
+	return writeClaudePermFileBytes(path, raw)
+}
+
+func writeClaudePermFileBytes(path string, raw []byte) error {
 	tmp := path + ".tmp"
 	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
@@ -461,6 +546,30 @@ func writeClaudePermFile(path string, v any) error {
 		return err
 	}
 	return sessionlog.SyncParentDir(path)
+}
+
+func permissionPayloadIdentity(path, subdir string) (bundle, id string, ok bool) {
+	clean := filepath.Clean(path)
+	if filepath.Base(filepath.Dir(clean)) != subdir || filepath.Base(filepath.Dir(filepath.Dir(clean))) != "perm" || filepath.Ext(clean) != ".json" {
+		return "", "", false
+	}
+	id = strings.TrimSuffix(filepath.Base(clean), ".json")
+	if !safePathComponent(id) {
+		return "", "", false
+	}
+	return filepath.Dir(filepath.Dir(filepath.Dir(clean))), id, true
+}
+
+func permissionPayloadKind(path string, value any) (bundle, id, kind string, ok bool) {
+	switch value.(type) {
+	case claudePermRequest:
+		bundle, id, ok = permissionPayloadIdentity(path, "req")
+		kind = "permission-request"
+	case claudePermAnswer:
+		bundle, id, ok = permissionPayloadIdentity(path, "ans")
+		kind = "permission-answer"
+	}
+	return
 }
 
 // bundleSupportsPermission reports whether a hook bundle on disk was prepared
@@ -491,7 +600,10 @@ type claudeHookCapabilities struct {
 	Exec        string `json:"exec,omitempty"`
 	// Interaction is present on every new bundle. An absent member identifies
 	// an older bundle whose helper does not support structured replies.
-	Interaction int `json:"interaction,omitempty"`
+	Interaction    int    `json:"interaction,omitempty"`
+	PrivateHistory bool   `json:"private_history,omitempty"`
+	NodeID         string `json:"node_id,omitempty"`
+	DataDir        string `json:"data_dir,omitempty"`
 }
 
 func readClaudeHookCapabilities(bundle string) (claudeHookCapabilities, bool) {
@@ -834,6 +946,19 @@ func (a *app) resolveClaudePermissionsFor(n *Node) int {
 }
 
 func readClaudePermRequestFile(path string) (claudePermRequest, bool) {
+	if bundle, id, ok := permissionPayloadIdentity(path, "req"); ok {
+		private, payload, found, err := privateClaudeHookRead(bundle, "permission-request", id)
+		if private {
+			if err != nil || !found {
+				return claudePermRequest{}, false
+			}
+			var req claudePermRequest
+			if json.Unmarshal(payload, &req) != nil || req.ID != id {
+				return claudePermRequest{}, false
+			}
+			return req, true
+		}
+	}
 	b, err := os.ReadFile(path)
 	if err != nil || len(b) == 0 || len(b) > 2*claudeHookStdinLimit {
 		return claudePermRequest{}, false

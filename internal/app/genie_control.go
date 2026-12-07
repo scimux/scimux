@@ -8,7 +8,10 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"time"
 )
+
+const genieInterruptSettleTimeout = 5 * time.Second
 
 // handleGenieStop interrupts the Genie's running turn and releases the bar.
 func (a *app) handleGenieStop(w http.ResponseWriter, r *http.Request) {
@@ -27,9 +30,52 @@ func (a *app) handleGenieStop(w http.ResponseWriter, r *http.Request) {
 	}
 	status, body := a.genieInterrupt(r.Context(), n)
 	if status >= 200 && status < 300 {
+		if !a.genieWaitForTurnSettlement(r.Context(), n) {
+			writeRawResponse(w, http.StatusConflict, []byte(`{"error":"turn is still settling"}`))
+			return
+		}
 		a.genieEndTurn(g.ID)
 	}
 	writeRawResponse(w, status, body)
+}
+
+// genieWaitForTurnSettlement keeps the turn lease until the existing manager
+// reports that an acknowledged interrupt has actually ended the active turn.
+// Reset therefore remains subject to its ordinary busy refusal until the
+// transport's completion edge is observed.
+func (a *app) genieWaitForTurnSettlement(ctx context.Context, n *Node) bool {
+	if a == nil || n == nil {
+		return true
+	}
+	manager := a.proc(n)
+	if manager == nil {
+		return true
+	}
+	settled := func() bool {
+		if state, ok := manager.(interface{ GenieTurnSettled(string) bool }); ok {
+			return state.GenieTurnSettled(n.ID)
+		}
+		return manager.Live(n.ID) != "active"
+	}
+	if settled() {
+		return true
+	}
+	timer := time.NewTimer(genieInterruptSettleTimeout)
+	defer timer.Stop()
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-timer.C:
+			return false
+		case <-ticker.C:
+			if settled() {
+				return true
+			}
+		}
+	}
 }
 
 // handleGenieReset starts the Genie's next answer on a fresh page: the chat's

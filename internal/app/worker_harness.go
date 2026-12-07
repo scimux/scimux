@@ -12,6 +12,7 @@ import (
 	"github.com/scimux/scimux/internal/acp"
 	"github.com/scimux/scimux/internal/acp/codex"
 	"github.com/scimux/scimux/internal/acp/muse"
+	"github.com/scimux/scimux/internal/asset"
 	"github.com/scimux/scimux/internal/sessionlog"
 	"github.com/scimux/scimux/internal/sessionworker"
 )
@@ -21,16 +22,21 @@ import (
 // machines remain in their existing managers; only reconnect-stable lifecycle
 // observations, such as the bounded completion latch, live at this boundary.
 type oneSessionHarness struct {
-	nodeID      string
-	manager     procManager
-	stateMu     sync.Mutex
-	afterLaunch func(sessionworker.LaunchRequest, string)
-	beforeState func()
-	logw        *sessionlog.Writer
-	launch      *sessionworker.LaunchRequest
-	lastLive    string
-	lastChg     time.Time
-	turnDone    bool
+	nodeID             string
+	sessionLogPath     string
+	manager            procManager
+	stateMu            sync.Mutex
+	afterLaunch        func(sessionworker.LaunchRequest, string)
+	beforeState        func()
+	logw               *sessionlog.Writer
+	memoryLog          *sessionlog.Memory
+	memoryUnbind       func()
+	historyPolicyKnown bool
+	saveHistory        bool
+	launch             *sessionworker.LaunchRequest
+	lastLive           string
+	lastChg            time.Time
+	turnDone           bool
 }
 
 func newOneSessionHarness(nodeID string, manager procManager) *oneSessionHarness {
@@ -74,7 +80,8 @@ func newProductionSessionHarness(config sessionWorkerConfig) (sessionworker.Harn
 		return nil, fmt.Errorf("session worker: unsupported agent %q", config.Identity.Agent)
 	}
 	harness := newOneSessionHarness(config.NodeID, manager)
-	harness.logw = &sessionlog.Writer{Path: filepath.Join(sessionsDir, config.NodeID+".jsonl")}
+	harness.sessionLogPath = filepath.Join(sessionsDir, config.NodeID+".jsonl")
+	harness.logw = &sessionlog.Writer{Path: harness.sessionLogPath}
 	if config.Identity.Agent == "pi" {
 		assetOwner.home, _ = os.UserHomeDir()
 		node := &Node{ID: config.NodeID, Agent: "pi", Transport: "acp"}
@@ -89,6 +96,40 @@ func newProductionSessionHarness(config sessionWorkerConfig) (sessionworker.Harn
 func (h *oneSessionHarness) Launch(_ context.Context, req sessionworker.LaunchRequest) (string, error) {
 	if req.NodeID != h.nodeID {
 		return "", errors.New("session worker launch is for another node")
+	}
+	if h.historyPolicyKnown {
+		if req.SaveHistory != nil && *req.SaveHistory != h.saveHistory {
+			return "", errors.New("session worker: history policy is immutable for this worker")
+		}
+	} else {
+		h.saveHistory = req.SaveHistory == nil || *req.SaveHistory
+		h.historyPolicyKnown = true
+	}
+	if !h.saveHistory && h.memoryLog == nil {
+		h.memoryLog = sessionlog.NewMemory()
+	} else if h.saveHistory {
+		h.memoryLog = nil
+	}
+	if owner, ok := h.manager.(interface{ SetMemoryLog(*sessionlog.Memory) }); ok {
+		owner.SetMemoryLog(h.memoryLog)
+	} else if h.memoryLog != nil {
+		h.memoryLog = nil
+		return "", errors.New("private history unsupported by session manager; refusing disk logging")
+	}
+	if h.memoryLog != nil {
+		if owner, ok := h.manager.(interface{ SetAssetHook(asset.IngestFunc) }); ok {
+			owner.SetAssetHook(nil)
+		}
+	}
+	if h.memoryLog != nil {
+		h.logw = &sessionlog.Writer{Path: h.sessionLogPath, Memory: h.memoryLog}
+		if h.sessionLogPath != "" && h.memoryUnbind == nil {
+			unbind, bindErr := sessionlog.BindMemoryWriter(h.sessionLogPath, h.memoryLog)
+			if bindErr != nil {
+				return "", fmt.Errorf("session worker: bind private history writer: %w", bindErr)
+			}
+			h.memoryUnbind = unbind
+		}
 	}
 	sid, err := h.manager.Launch(h.nodeID, req.Agent, req.Dir, req.Model, req.Effort)
 	if err == nil {
@@ -140,6 +181,9 @@ func (h *oneSessionHarness) Interrupt(context.Context) (sessionworker.ActionEvid
 
 func (h *oneSessionHarness) PreparePermission(_ context.Context, decision sessionworker.PermissionDecision) (sessionworker.PreparedPermission, error) {
 	token, evidence, err := h.manager.PrepareResolve(h.nodeID, decision.RequestID, decision.Key)
+	if err == nil && h.memoryLog != nil {
+		evidence = ""
+	}
 	return sessionworker.PreparedPermission{Token: token, Evidence: evidence}, err
 }
 
@@ -204,6 +248,13 @@ func (h *oneSessionHarness) RecordStartFailure(_ context.Context, message string
 	return h.manager.RecordStartFailure(h.nodeID, errors.New(message))
 }
 
+func (h *oneSessionHarness) ReadPrivateEvents(_ context.Context, cursor, limit int, epoch uint64, end int) ([]sessionlog.Event, int, uint64, int, bool, error) {
+	if h.memoryLog == nil {
+		return nil, cursor, epoch, end, true, errors.New("private history is not enabled")
+	}
+	return h.memoryLog.EventsPage(cursor, limit, epoch, end)
+}
+
 func (h *oneSessionHarness) AppendSessionEvent(_ context.Context, event sessionlog.Event) error {
 	if h.logw == nil {
 		return errors.New("session worker: session log writer unavailable")
@@ -212,7 +263,12 @@ func (h *oneSessionHarness) AppendSessionEvent(_ context.Context, event sessionl
 }
 
 func (h *oneSessionHarness) Stop(context.Context, bool) error {
-	return h.manager.Kill(h.nodeID)
+	err := h.manager.Kill(h.nodeID)
+	if err == nil && h.memoryUnbind != nil {
+		h.memoryUnbind()
+		h.memoryUnbind = nil
+	}
+	return err
 }
 
 func (h *oneSessionHarness) Conflict(err error) bool { return h.manager.Conflict(err) }

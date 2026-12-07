@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/scimux/scimux/internal/sessionlog"
+	"github.com/scimux/scimux/internal/sessionworker"
 	"github.com/scimux/scimux/internal/transcript"
 )
 
@@ -28,6 +29,162 @@ func mirrorTestApp(t *testing.T) *app {
 		chatMark:    map[string]chatMark{},
 		staleChat:   map[string]bool{},
 		sessionsDir: t.TempDir(),
+	}
+}
+
+func TestPrivateWorkerLaunchPolicyBindsMirrorToCanonicalMemory(t *testing.T) {
+	saveHistory := false
+	state := sessionworker.State{Launch: &sessionworker.LaunchRequest{SaveHistory: &saveHistory}}
+	harness := &privateHistoryHarness{state: state}
+	workers, cleanup := privateHistoryWorker(t, harness, true)
+	defer cleanup()
+	a := mirrorTestApp(t)
+	a.workers = workers
+	const nodeID = "node-private"
+	memory := sessionlog.NewMemory()
+	unbind, err := sessionlog.BindMemoryWriter(a.sessionLogPath(nodeID), memory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unbind()
+	a.syncMirror(&Node{ID: nodeID, Agent: "claude"})
+	if got := a.mirrors[nodeID]; got == nil || !got.private || got.logw == nil || got.logw.Memory != memory {
+		t.Fatalf("worker's immutable private launch policy was not selected: %#v", got)
+	}
+}
+
+func TestPrivateMirrorWithoutCurrentMemoryOwnerNeverFallsBackToDisk(t *testing.T) {
+	a := mirrorTestApp(t)
+	a.geniesPath = filepath.Join(t.TempDir(), "genies.json")
+	private := false
+	g, err := a.createGenie(genieInput{Name: "Quiet", Harness: "claude", SaveHistory: &private})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const nodeID = "private-unbound-mirror"
+	if err := a.setGenieNodeID(g.ID, nodeID); err != nil {
+		t.Fatal(err)
+	}
+	a.mirrors[nodeID] = &mirror{private: true, logw: &sessionlog.Writer{Path: a.sessionLogPath(nodeID)}}
+	n := &Node{ID: nodeID, Agent: "claude", Transcript: filepath.Join(t.TempDir(), "synthetic-transcript.jsonl")}
+	a.syncMirror(n)
+	if got := a.mirrors[nodeID]; got == nil || !got.private || got.logw != nil {
+		t.Fatalf("unbound private mirror selected a durable writer: %#v", got)
+	}
+	if _, err := os.Stat(a.sessionLogPath(nodeID)); !os.IsNotExist(err) {
+		t.Fatalf("unbound private mirror created a session log: %v", err)
+	}
+}
+
+func TestPrivateMirrorRequiresMemoryAndSavedMirrorRebindsChangedPath(t *testing.T) {
+	a := mirrorTestApp(t)
+	a.geniesPath = filepath.Join(t.TempDir(), "genies.json")
+	if err := a.writeGenieFile(genieFile{}); err != nil {
+		t.Fatal(err)
+	}
+	transcriptPath := filepath.Join(t.TempDir(), "synthetic-transcript.jsonl")
+	appendFile(t, transcriptPath, claudeTurn("assistant", "synthetic answer", "t1"))
+	privateID := "private-no-memory"
+	a.mirrors[privateID] = &mirror{private: true, logw: &sessionlog.Writer{Path: filepath.Join(a.sessionsDir, "wrong.jsonl")}}
+	a.syncMirror(&Node{ID: privateID, Agent: "claude", Transcript: transcriptPath})
+	if got := a.mirrors[privateID]; got == nil || !got.private || got.logw == nil || got.logw.Memory != nil {
+		t.Fatalf("private mirror without a RAM owner changed policy: %#v", got)
+	}
+	if _, err := os.Stat(a.sessionLogPath(privateID)); !os.IsNotExist(err) {
+		t.Fatalf("private mirror without RAM wrote durable history: %v", err)
+	}
+
+	savedID := "saved-rebound"
+	stale := filepath.Join(a.sessionsDir, "stale.jsonl")
+	savedTranscript := filepath.Join(t.TempDir(), "synthetic-saved.jsonl")
+	appendFile(t, savedTranscript, claudeTurn("assistant", "synthetic saved answer", "t2"))
+	a.mirrors[savedID] = &mirror{logw: &sessionlog.Writer{Path: stale}}
+	a.syncMirror(&Node{ID: savedID, Agent: "claude", Transcript: savedTranscript})
+	got := a.mirrors[savedID]
+	if got == nil || got.private || got.logw == nil || got.logw.Path != a.sessionLogPath(savedID) {
+		t.Fatalf("saved mirror did not bind canonical path after slug/path change: %#v", got)
+	}
+	events := sessionlog.ReadEvents(a.sessionLogPath(savedID))
+	if len(events) < 3 || events[0].T != "meta" {
+		t.Fatalf("saved mirror canonical log header = %+v", events)
+	}
+	foundAnswer := false
+	for _, event := range events {
+		foundAnswer = foundAnswer || event.Text == "synthetic saved answer"
+	}
+	if !foundAnswer {
+		t.Fatalf("saved mirror lost transcript content after canonical rebind: %+v", events)
+	}
+}
+
+func TestMirrorUsesExplicitSavedWorkerPolicyWithoutPrivateFallback(t *testing.T) {
+	saved := true
+	for _, tc := range []struct {
+		name   string
+		launch *sessionworker.LaunchRequest
+	}{
+		{name: "saved", launch: &sessionworker.LaunchRequest{SaveHistory: &saved}},
+		{name: "legacy omitted", launch: nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := &privateHistoryHarness{state: sessionworker.State{Launch: tc.launch}}
+			workers, cleanup := privateHistoryWorker(t, h, true)
+			defer cleanup()
+			a := mirrorTestApp(t)
+			a.workers = workers
+			n := &Node{ID: "node-private", Agent: "claude"}
+			a.syncMirror(n)
+			got := a.mirrors[n.ID]
+			if got == nil || got.private || got.logw != nil {
+				t.Fatalf("saved/legacy worker policy selected a private writer without a transcript: %#v", got)
+			}
+		})
+	}
+}
+
+func TestMirrorFallsThroughForAnUnmanagedNodeWithAWorkerManager(t *testing.T) {
+	a := mirrorTestApp(t)
+	a.workers = &workerManager{entries: map[string]*workerEntry{}}
+	transcriptPath := filepath.Join(t.TempDir(), "synthetic-unmanaged.jsonl")
+	appendFile(t, transcriptPath, claudeTurn("assistant", "synthetic saved answer", "unmanaged-turn"))
+	n := &Node{ID: "unmanaged-mirror", Agent: "claude", Transcript: transcriptPath}
+	a.syncMirror(n)
+	if a.workers.manages(n.ID) {
+		t.Fatal("fixture unexpectedly owns the node")
+	}
+	got := sessionlog.ReadEvents(a.sessionLogPath(n.ID))
+	for _, event := range got {
+		if event.Text == "synthetic saved answer" {
+			return
+		}
+	}
+	t.Fatalf("unmanaged saved node was not mirrored to the canonical log: %+v", got)
+}
+
+func TestPrivateMirrorBaselineWaitsForTranscriptAvailability(t *testing.T) {
+	a := mirrorTestApp(t)
+	const nodeID = "private-baseline-wait"
+	memory := sessionlog.NewMemory()
+	a.mirrors[nodeID] = &mirror{private: true, privateBaseline: true, logw: &sessionlog.Writer{Memory: memory}}
+	n := &Node{ID: nodeID, Agent: "claude", Transcript: filepath.Join(t.TempDir(), "not-yet-created.jsonl")}
+	a.syncMirror(n)
+	if got := a.mirrors[nodeID]; got == nil || !got.private || !got.privateBaseline || got.logw == nil || got.logw.Memory != memory {
+		t.Fatalf("private baseline advanced without its transcript: %#v", got)
+	}
+	if _, err := os.Stat(a.sessionLogPath(nodeID)); !os.IsNotExist(err) {
+		t.Fatalf("private baseline failure created durable log: %v", err)
+	}
+}
+
+func TestPrivateMirrorBaselineDoesNotAdvanceWithoutTranscriptBinding(t *testing.T) {
+	a := mirrorTestApp(t)
+	memory := sessionlog.NewMemory()
+	m := &mirror{private: true, privateBaseline: true, logw: &sessionlog.Writer{Memory: memory}}
+	if a.initializePrivateMirrorBaseline(&Node{ID: "baseline-unbound"}, m, "/synthetic/transcript.jsonl") {
+		t.Fatal("private baseline advanced without a transcript binding")
+	}
+	if !m.privateBaseline || m.path != "" || m.mirrored != 0 {
+		t.Fatalf("unbound baseline changed mirror state: %#v", m)
 	}
 }
 
@@ -124,6 +281,128 @@ func TestMirrorBackfillAndIncrement(t *testing.T) {
 	evs = contentEvents(logEvents(t, a, "n1"))
 	if len(evs) != 5 || evs[4].T != "user" || evs[4].Text != "follow-up" {
 		t.Fatalf("incremental turn missing: %v", kinds(evs))
+	}
+}
+
+func TestPrivateMirrorWritesTranscriptProjectionOnlyToWorkerMemory(t *testing.T) {
+	a := mirrorTestApp(t)
+	tp := filepath.Join(t.TempDir(), "synthetic-private.jsonl")
+	appendFile(t, tp, claudeTurn("user", "synthetic private question", "t1")+claudeTurn("assistant", "synthetic private answer", "t2"))
+	n := &Node{ID: "private-mirror", Agent: "claude", Model: "sonnet", Dir: "/synthetic", Transcript: tp}
+	memory := sessionlog.NewMemory()
+	a.mirrors[n.ID] = &mirror{private: true, logw: &sessionlog.Writer{Memory: memory}}
+	a.syncMirror(n)
+	got := memory.Events()
+	if len(got) < 4 || got[0].T != "meta" || got[1].T != "source" || got[2].Text != "synthetic private question" || got[3].Text != "synthetic private answer" {
+		t.Fatalf("private mirror events = %+v", got)
+	}
+	if _, err := os.Stat(filepath.Join(a.sessionsDir, n.ID+".jsonl")); !os.IsNotExist(err) {
+		t.Fatalf("private mirror created durable history: %v", err)
+	}
+	before := len(got)
+	a.syncMirror(n)
+	if len(memory.Events()) != before {
+		t.Fatal("private mirror duplicated a settled transcript")
+	}
+	broken := &Node{ID: "private-without-writer", Agent: "claude", Transcript: tp}
+	a.mirrors[broken.ID] = &mirror{private: true}
+	a.syncMirror(broken)
+	if _, err := os.Stat(filepath.Join(a.sessionsDir, broken.ID+".jsonl")); !os.IsNotExist(err) {
+		t.Fatalf("private mirror without a writer created file: %v", err)
+	}
+}
+
+func TestPrivatePolicyBindsCanonicalMirrorToWorkerMemoryAndFailsClosedOnUncertainOwner(t *testing.T) {
+	a := mirrorTestApp(t)
+	a.geniesPath = filepath.Join(t.TempDir(), "genies.json")
+	a.genieDir = t.TempDir()
+	private := false
+	g, err := a.createGenie(genieInput{Name: "Quiet", Harness: "claude", SaveHistory: &private})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const nodeID = "private-bound-mirror"
+	if err := a.setGenieNodeID(g.ID, nodeID); err != nil {
+		t.Fatal(err)
+	}
+	memory := sessionlog.NewMemory()
+	unbind, err := sessionlog.BindMemoryWriter(a.sessionLogPath(nodeID), memory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unbind()
+	a.syncMirror(&Node{ID: nodeID, Agent: "claude"})
+	if mirror := a.mirrors[nodeID]; mirror == nil || !mirror.private || mirror.logw == nil || mirror.logw.Memory != memory {
+		t.Fatalf("private mirror did not bind canonical worker memory: %#v", mirror)
+	}
+	if _, err := os.Stat(a.sessionLogPath(nodeID)); !os.IsNotExist(err) {
+		t.Fatalf("binding private mirror created a durable conversation log: %v", err)
+	}
+
+	uncertain := mirrorTestApp(t)
+	uncertain.geniesPath = filepath.Join(t.TempDir(), "damaged-genies.json")
+	if err := os.WriteFile(uncertain.geniesPath, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	transcriptPath := filepath.Join(t.TempDir(), "synthetic-private.jsonl")
+	appendFile(t, transcriptPath, claudeTurn("assistant", "synthetic uncertain owner", "t1"))
+	uncertain.syncMirror(&Node{ID: "uncertain-private", Agent: "claude", Transcript: transcriptPath})
+	if _, err := os.Stat(uncertain.sessionLogPath("uncertain-private")); !os.IsNotExist(err) {
+		t.Fatalf("uncertain ownership replayed into durable history: %v", err)
+	}
+}
+
+func TestDeletedPrivateGenieNeverReplaysTranscriptToDisk(t *testing.T) {
+	a := mirrorTestApp(t)
+	a.geniesPath = filepath.Join(t.TempDir(), "genies.json")
+	a.genieDir = filepath.Join(t.TempDir(), "genies")
+	private := false
+	g, err := a.createGenie(genieInput{Name: "Quiet", Harness: "claude", SaveHistory: &private})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const nodeID = "retired-private-node"
+	if err := a.setGenieNodeID(g.ID, nodeID); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.deleteGenie(g.ID); err != nil {
+		t.Fatal(err)
+	}
+	transcriptPath := filepath.Join(t.TempDir(), "synthetic-private-transcript.jsonl")
+	appendFile(t, transcriptPath, claudeTurn("assistant", "synthetic private answer canary", "2026-12-06T00:00:00Z"))
+	n := &Node{ID: nodeID, Agent: "claude", Transcript: transcriptPath, Dir: "/synthetic"}
+	a.syncMirror(n)
+	if got := logEvents(t, a, nodeID); len(got) != 0 {
+		t.Fatalf("deleted private owner replayed into durable log: %+v", got)
+	}
+}
+
+func TestRecoveredPrivateWorkerSkipsOldProviderTranscriptButCapturesNewTurns(t *testing.T) {
+	a := mirrorTestApp(t)
+	path := filepath.Join(t.TempDir(), "synthetic-recovered-private.jsonl")
+	appendFile(t, path,
+		claudeTurn("user", "synthetic old private question", "2026-12-06T00:00:00Z")+
+			claudeTurn("assistant", "synthetic old private answer", "2026-12-06T00:00:01Z"))
+	mem := sessionlog.NewMemory()
+	const id = "recovered-private"
+	a.mirrors[id] = &mirror{private: true, privateBaseline: true, logw: &sessionlog.Writer{Memory: mem}}
+	n := &Node{ID: id, Agent: "claude", Transcript: path, Dir: "/synthetic"}
+	a.syncMirror(n)
+	for _, ev := range mem.Events() {
+		if ev.Text == "synthetic old private question" || ev.Text == "synthetic old private answer" {
+			t.Fatalf("worker recovery replayed old provider content: %+v", ev)
+		}
+	}
+	appendFile(t, path, claudeTurn("assistant", "synthetic new private answer", "2026-12-06T00:00:02Z"))
+	a.syncMirror(n)
+	var found bool
+	for _, ev := range mem.Events() {
+		if ev.Text == "synthetic new private answer" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("recovered private worker did not capture new turn content")
 	}
 }
 

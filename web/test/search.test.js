@@ -5655,6 +5655,48 @@ test("Show steps retains tool records across an empty answer delta", async () =>
   assert.doesNotMatch(h.roots.searchfeed.innerHTML, /<details class="geniesteps" open/);
 });
 
+test("Show steps preserves the user's expanded state across idle feed refreshes", async () => {
+  let asked = false;
+  let answerPolls = 0;
+  const h = createFeature({ extraDeps: { api: async path => {
+    if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+    if (path.endsWith("/ask")) { asked = true; return {}; }
+    if (path.includes("/answers?")) {
+      if (!asked) return { answers: [], steps: 0, step_list: [], next: 0, busy: false };
+      answerPolls++;
+      return { answers: [{ seq: 1, text: "Stable answer" }], steps: 1,
+        step_list: [{ seq: 1, title: "Read docs" }], next: 1, busy: false };
+    }
+    return {};
+  } } });
+  let disclosure = null;
+  let feedHTML = h.roots.searchfeed.innerHTML;
+  Object.defineProperty(h.roots.searchfeed, "innerHTML", {
+    configurable: true,
+    get(){ return feedHTML; },
+    set(value){
+      feedHTML = value;
+      disclosure = /<details class="geniesteps/.test(value)
+        ? { open: /<details class="geniesteps" open/.test(value) } : null;
+    },
+  });
+  const originalQuerySelector = h.roots.searchfeed.querySelector.bind(h.roots.searchfeed);
+  h.roots.searchfeed.querySelector = selector => selector === ".geniesteps"
+    ? disclosure : originalQuerySelector(selector);
+  h.feature.bind(); h.feature.open(); await settle();
+  await inputSearch(h, "Ada: count docs");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  await settle();
+  disclosure.open = true; // equivalent to the native summary activation
+  h.flush(1000); await settle();
+  assert.ok(answerPolls >= 2, "an idle poll refreshed the answer feed");
+  assert.equal(disclosure.open, true, "refresh must preserve the user's expanded disclosure");
+  disclosure.open = false; // equivalent to the native summary collapsing
+  h.flush(1000); await settle();
+  assert.ok(answerPolls >= 3, "a second idle poll refreshed the answer feed");
+  assert.equal(disclosure.open, false, "refresh must preserve the user's collapsed disclosure");
+});
+
 test("Show steps deduplicates and orders new tool records in later deltas", async () => {
   let asked = false;
   let answerPolls = 0;
@@ -5947,6 +5989,57 @@ test("the inline Deny button sends the offered reject key", async () => {
   const choices = calls.filter(([path]) => path.endsWith("/key"));
   assert.equal(choices.length, 2);
   assert.ok(choices.every(([, opts]) => JSON.parse(opts.body).key === "n"));
+});
+
+test("an unchanged pending permission poll retains the Deny control node", async () => {
+  let polls = 0;
+  const calls = [];
+  const h = createFeature({ extraDeps: { api: async (path, opts = {}) => {
+    calls.push([path, opts]);
+    if (path === "/api/genies") return { genies: [{ name: "Ada", node_id: "permission-owner", default: true }] };
+    if (path.endsWith("/ask")) return {};
+    if (path.includes("/answers?")) {
+      polls++;
+      return { answers: [], busy: true, next: 0, pending_permission: {
+        request_id: "stable-deny", title: "write files", options: [{ key: "reject-key", kind: "reject" }],
+      } };
+    }
+    return {};
+  } } });
+  const feed = h.roots.searchfeed;
+  const originalHTML = Object.getOwnPropertyDescriptor(feed, "innerHTML");
+  let denyControl = null;
+  const replaceControl = html => {
+    denyControl = /data-genie-deny="reject-key"/.test(html)
+      ? { closest(selector){ return selector === "[data-genie-deny]" ? this : null; } } : null;
+  };
+  Object.defineProperty(feed, "innerHTML", {
+    configurable: true,
+    get(){ return originalHTML.get.call(feed); },
+    set(value){ originalHTML.set.call(feed, value); replaceControl(String(value)); },
+  });
+  const originalInsert = feed.insertAdjacentHTML.bind(feed);
+  feed.insertAdjacentHTML = (position, value) => {
+    originalInsert(position, value);
+    replaceControl(String(value));
+  };
+  const originalQuery = feed.querySelector.bind(feed);
+  feed.querySelector = selector => selector === "[data-genie-deny]"
+    ? denyControl : originalQuery(selector);
+  h.feature.bind(); h.feature.open(); await settle();
+  await inputSearch(h, "Ada: inspect files");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  await settle();
+  assert.ok(denyControl, "the pending permission renders its Deny control");
+  const initialDenyControl = denyControl;
+  h.flush(450); await settle();
+  assert.ok(polls >= 2, "the unchanged permission response was polled");
+  assert.strictEqual(denyControl, initialDenyControl, "unchanged polling must retain the actionable control node");
+  feed.dispatch("click", { target: denyControl });
+  await settle();
+  const denials = calls.filter(([path]) => path.endsWith("/key"));
+  assert.equal(denials.length, 1);
+  assert.equal(JSON.parse(denials[0][1].body).key, "reject-key");
 });
 
 test("permission and trust refusals stay visible without sending an unavailable action", async () => {

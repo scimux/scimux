@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -29,19 +30,23 @@ type preparedClaudeAnswer struct {
 // journal is private to this worker; the shared session log remains the sole
 // conversation read path used by the muxer.
 type claudeSessionHarness struct {
-	nodeID   string
-	app      *app
-	stateDir string
+	nodeID       string
+	app          *app
+	stateDir     string
+	memoryLog    *sessionlog.Memory
+	memoryUnbind func()
 
-	pollMu   sync.Mutex
-	snapshot sessionworker.State
-	ready    bool
-	answerMu sync.Mutex
-	answers  map[string]preparedClaudeAnswer
-	start    sync.Once
-	stop     sync.Once
-	stopCh   chan struct{}
-	done     chan struct{}
+	pollMu      sync.Mutex
+	snapshot    sessionworker.State
+	ready       bool
+	answerMu    sync.Mutex
+	answers     map[string]preparedClaudeAnswer
+	start       sync.Once
+	stop        sync.Once
+	laneStarted bool // guarded by pollMu
+	stopping    bool // guarded by pollMu
+	stopCh      chan struct{}
+	done        chan struct{}
 }
 
 func newClaudeSessionHarness(config sessionWorkerConfig) (*claudeSessionHarness, error) {
@@ -70,12 +75,18 @@ func newClaudeSessionHarness(config sessionWorkerConfig) (*claudeSessionHarness,
 		nodeID: config.NodeID, app: controller, stateDir: stateDir,
 		answers: map[string]preparedClaudeAnswer{}, stopCh: make(chan struct{}), done: make(chan struct{}),
 	}
-	h.startLanes()
 	return h, nil
 }
 
 func (h *claudeSessionHarness) startLanes() {
 	h.start.Do(func() {
+		h.pollMu.Lock()
+		if h.stopping {
+			h.pollMu.Unlock()
+			return
+		}
+		h.laneStarted = true
+		h.pollMu.Unlock()
 		h.recoverInteractions(time.Now())
 		go func() {
 			defer close(h.done)
@@ -139,14 +150,85 @@ func (h *claudeSessionHarness) Launch(_ context.Context, req sessionworker.Launc
 		return "", errors.New("claude session worker: invalid launch request")
 	}
 	defer h.refreshState()
+	if req.SaveHistory == nil {
+		private, policyErr := h.app.privateHistoryNode(h.nodeID)
+		if policyErr != nil {
+			return "", fmt.Errorf("claude session worker: history policy unavailable: %w", policyErr)
+		}
+		if private {
+			choice := false
+			req.SaveHistory = &choice
+		}
+	}
 	h.app.mu.Lock()
 	if existing := h.app.byID[h.nodeID]; existing != nil {
 		sid := existing.SessionID
 		h.app.mu.Unlock()
+		if req.SaveHistory != nil && !*req.SaveHistory && h.memoryLog == nil {
+			if err := ensurePrivateSessionLogIdentity(h.app.sessionLogPath(h.nodeID), existing); err != nil {
+				return "", err
+			}
+			h.memoryLog = sessionlog.NewMemory()
+			unbind, err := sessionlog.BindMemoryWriter(filepath.Join(h.app.sessionsDir, h.nodeID+".jsonl"), h.memoryLog)
+			if err != nil {
+				return "", err
+			}
+			h.memoryUnbind = unbind
+			h.app.assetHook = nil
+			h.app.mu.Lock()
+			if h.app.mirrors == nil {
+				h.app.mirrors = map[string]*mirror{}
+			}
+			h.app.mirrors[h.nodeID] = &mirror{private: true, privateBaseline: true, logw: &sessionlog.Writer{Memory: h.memoryLog}}
+			h.app.mu.Unlock()
+		}
+		if h.memoryLog != nil {
+			if hookID := h.app.claudeHookID(h.nodeID); hookID != "" {
+				if err := h.app.configureClaudeHookHistoryPolicy(h.nodeID, hookID); err != nil {
+					return "", err
+				}
+			}
+			// Establish the recovered transcript watermark synchronously before
+			// the worker reports ready. Otherwise an immediate new turn can be
+			// mistaken for old provider history by the first poll lane.
+			if existing.Transcript != "" {
+				h.app.syncMirror(existing)
+			}
+		}
 		h.startLanes()
 		return sid, nil
 	}
 	h.app.mu.Unlock()
+	if req.SaveHistory != nil && !*req.SaveHistory {
+		if err := ensurePrivateSessionLogIdentity(h.app.sessionLogPath(h.nodeID), &Node{
+			ID: h.nodeID, Agent: "claude", Model: req.Model, Effort: req.Effort, Dir: req.Dir,
+		}); err != nil {
+			return "", err
+		}
+		h.memoryLog = sessionlog.NewMemory()
+		unbind, err := sessionlog.BindMemoryWriter(filepath.Join(h.app.sessionsDir, h.nodeID+".jsonl"), h.memoryLog)
+		if err != nil {
+			return "", err
+		}
+		h.memoryUnbind = unbind
+		h.app.assetHook = nil
+		h.app.mu.Lock()
+		if h.app.mirrors == nil {
+			h.app.mirrors = map[string]*mirror{}
+		}
+		h.app.mirrors[h.nodeID] = &mirror{private: true, logw: &sessionlog.Writer{Memory: h.memoryLog}}
+		h.app.mu.Unlock()
+	} else {
+		h.releasePrivateBufferBinding()
+		h.memoryLog = nil
+	}
+	launchOK := false
+	defer func() {
+		if !launchOK {
+			h.releasePrivateBufferBinding()
+			h.memoryLog = nil
+		}
+	}()
 	sid := req.SessionID
 	if sid == "" {
 		var err error
@@ -202,8 +284,14 @@ func (h *claudeSessionHarness) Launch(_ context.Context, req sessionworker.Launc
 		h.startLanes()
 		return sid, nil
 	}
-	if status, err := h.app.launchNode(n, nil); err != nil {
-		return "", fmt.Errorf("claude session worker: launch (%d): %w", status, err)
+	endPrivateLaunch := func() {}
+	if h.memoryLog != nil {
+		endPrivateLaunch = beginPrivateClaudeLaunch(h.app, n.ID)
+	}
+	status, launchErr := h.app.launchNode(n, nil)
+	endPrivateLaunch()
+	if launchErr != nil {
+		return "", fmt.Errorf("claude session worker: launch (%d): %w", status, launchErr)
 	}
 	h.app.mu.Lock()
 	h.app.nodes = append(h.app.nodes, n)
@@ -227,7 +315,43 @@ func (h *claudeSessionHarness) Launch(_ context.Context, req sessionworker.Launc
 	if claudeLaunchDeliversFirstPrompt(req) {
 		go h.app.runClaudeInitialDelivery(n)
 	}
+	launchOK = true
 	return sid, nil
+}
+
+func ensurePrivateSessionLogIdentity(path string, n *Node) error {
+	if path == "" || n == nil {
+		return errors.New("private history: canonical log identity unavailable")
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	if info, err := os.Stat(path); err == nil {
+		if !info.Mode().IsRegular() {
+			return errors.New("private history: canonical log is not a regular file")
+		}
+		events := sessionlog.ReadEvents(path)
+		for _, event := range events {
+			meta := event.Meta
+			if event.T != "meta" || event.Time == "" || event.Text != "" || event.Tool != nil || event.Usage != nil || meta == nil || meta.Node != n.ID || meta.Agent != n.Agent || meta.Model != n.Model || meta.Effort != n.Effort || meta.Dir != n.Dir || meta.UID == "" || meta.Created == "" || event.Source != nil || event.Mark != nil || event.Asset != nil || event.AssetImport != nil || event.Station != nil || event.Attention != nil || event.Decision != nil || event.StopReason != "" || event.Error != "" || len(event.Prov) != 0 {
+				return errors.New("private history: refusing to bind a log containing noncanonical content")
+			}
+		}
+		if len(events) == 0 {
+			return (&sessionlog.Writer{Path: path}).Append(sessionlog.NewMeta(n.ID, n.Agent, n.Model, n.Effort, n.Dir))
+		}
+		return nil
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	return (&sessionlog.Writer{Path: path}).Append(sessionlog.NewMeta(n.ID, n.Agent, n.Model, n.Effort, n.Dir))
+}
+
+func (h *claudeSessionHarness) releasePrivateBufferBinding() {
+	if h.memoryUnbind != nil {
+		h.memoryUnbind()
+		h.memoryUnbind = nil
+	}
 }
 
 func (h *claudeSessionHarness) Send(_ context.Context, text string) (sessionworker.Delivery, error) {
@@ -300,7 +424,11 @@ func (h *claudeSessionHarness) Interrupt(context.Context) (sessionworker.ActionE
 	}
 	h.app.mu.Unlock()
 	h.app.endClaudePermissionTurn(n)
-	return sessionworker.ActionEvidence{Evidence: "interrupt: " + lastLines(cap, 12), Keys: []string{"Escape"}}, nil
+	evidence := "interrupt: " + lastLines(cap, 12)
+	if h.memoryLog != nil {
+		evidence = ""
+	}
+	return sessionworker.ActionEvidence{Evidence: evidence, Keys: []string{"Escape"}}, nil
 }
 
 // claudeNativePreparePause and claudeNativeQuestionAfterValidation are nil in
@@ -375,10 +503,14 @@ func (h *claudeSessionHarness) PreparePermission(_ context.Context, decision ses
 		}
 	}
 	token := newWorkerInstanceID()
+	evidence := lastLines(cap, 12)
+	if h.memoryLog != nil {
+		evidence = ""
+	}
 	h.answerMu.Lock()
 	h.answers[token] = preparedClaudeAnswer{dialogID: dlg.DialogID, keys: keys, standingID: standingID}
 	h.answerMu.Unlock()
-	return sessionworker.PreparedPermission{Token: token, Evidence: lastLines(cap, 12), Keys: keys}, nil
+	return sessionworker.PreparedPermission{Token: token, Evidence: evidence, Keys: keys}, nil
 }
 
 // claudeNativeDeliveryPause is nil in production. Tests use it to publish
@@ -673,15 +805,361 @@ func (h *claudeSessionHarness) RecordStartFailure(_ context.Context, message str
 }
 
 func (h *claudeSessionHarness) AppendSessionEvent(_ context.Context, event sessionlog.Event) error {
+	if h.memoryLog != nil {
+		if err := (&sessionlog.Writer{Memory: h.memoryLog}).Append(event); err != nil {
+			return err
+		}
+		return nil
+	}
 	return (&sessionlog.Writer{Path: filepath.Join(h.app.sessionsDir, h.nodeID+".jsonl")}).Append(event)
+}
+
+func validClaudeHookPayloadKind(kind string) bool {
+	switch kind {
+	case "permission-request", "permission-answer", "asked-notice", "interaction-request", "interaction-answer", "interaction-recorded", "standing-question", "notification", "elicitation":
+		return true
+	default:
+		return false
+	}
+}
+
+func claudeHookPayloadKey(kind, id string) string { return kind + "\x00" + id }
+
+func (h *claudeSessionHarness) hookBundlePath() string {
+	if h == nil || h.app == nil || h.nodeID == "" {
+		return ""
+	}
+	h.app.mu.Lock()
+	hookID := h.app.claudeHooks[h.nodeID]
+	if hookID == "" {
+		hookID = h.app.pendingClaudeHooks[h.nodeID]
+	}
+	h.app.mu.Unlock()
+	if !safePathComponent(hookID) {
+		return ""
+	}
+	return filepath.Join(h.app.claudeHooksDir(), hookID)
+}
+
+type claudeHookPayloadRAM struct {
+	mu     sync.RWMutex
+	values map[string][]byte
+	bytes  int
+}
+
+const claudeHookPayloadMaxBytes = 8 << 20
+const claudeHookPayloadMaxItems = 1024
+
+type privateClaudeLaunchKey struct {
+	owner *app
+	node  string
+}
+
+var privateClaudeLaunches sync.Map
+
+func beginPrivateClaudeLaunch(owner *app, nodeID string) func() {
+	key := privateClaudeLaunchKey{owner: owner, node: nodeID}
+	privateClaudeLaunches.Store(key, struct{}{})
+	return func() { privateClaudeLaunches.Delete(key) }
+}
+
+func (a *app) configureClaudeHookHistoryPolicy(nodeID, hookID string) error {
+	if nodeID == "" || !safePathComponent(hookID) {
+		return errors.New("private history: invalid Claude hook owner")
+	}
+	_, launchingPrivate := privateClaudeLaunches.Load(privateClaudeLaunchKey{owner: a, node: nodeID})
+	private := launchingPrivate
+	if !private {
+		var err error
+		private, err = a.privateHistoryNode(nodeID)
+		if err != nil {
+			return fmt.Errorf("private history: hook policy unavailable: %w", err)
+		}
+	}
+	if !private {
+		return nil
+	}
+	bundle := filepath.Join(a.claudeHooksDir(), hookID)
+	marker := filepath.Join(bundle, "private-history")
+	if info, err := os.Lstat(marker); err == nil {
+		if !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 || info.Size() != 0 {
+			return errors.New("private history: Claude hook policy marker is not an empty owner-only file")
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	} else {
+		if err := writeClaudePermFileBytes(marker, nil); err != nil {
+			return err
+		}
+	}
+	caps, ok := readClaudeHookCapabilities(bundle)
+	if !ok || caps.Exec == "" {
+		return errors.New("private history: Claude hook capability record unavailable")
+	}
+	caps.PrivateHistory, caps.NodeID, caps.DataDir = true, nodeID, filepath.Dir(a.sessionsDir)
+	if memory := sessionlog.BoundMemoryWriter(a.sessionLogPath(nodeID)); memory != nil {
+		bundlePath := filepath.Clean(bundle)
+		memory.SetClearHook(func() { clearPrivateClaudePayloads(bundlePath) })
+	}
+	return writeClaudePermFile(filepath.Join(bundle, "capabilities.json"), caps)
+}
+
+func privateClaudeHookPolicy(bundle string) (claudeHookCapabilities, bool, error) {
+	marker := filepath.Join(bundle, "private-history")
+	private := false
+	if info, err := os.Lstat(marker); err == nil {
+		if !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 || info.Size() != 0 {
+			return claudeHookCapabilities{}, true, errors.New("private Claude hook policy marker is invalid")
+		}
+		private = true
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return claudeHookCapabilities{}, true, err
+	}
+	caps, ok := readClaudeHookCapabilities(bundle)
+	if !ok {
+		if private {
+			return claudeHookCapabilities{}, true, errors.New("private Claude hook capability record unavailable")
+		}
+		return claudeHookCapabilities{}, false, nil
+	}
+	private = private || caps.PrivateHistory
+	if !private {
+		return caps, false, nil
+	}
+	if caps.NodeID == "" || caps.DataDir == "" || !safePathComponent(caps.NodeID) {
+		return caps, true, errors.New("private Claude hook owner metadata unavailable")
+	}
+	return caps, true, nil
+}
+
+func privateClaudeHookClient(bundle string) (*sessionworker.Client, bool, error) {
+	caps, private, err := privateClaudeHookPolicy(bundle)
+	if err != nil || !private {
+		return nil, private, err
+	}
+	client, err := privateClaudeHookClientForPolicy(caps)
+	return client, true, err
+}
+
+// privateClaudeHookClientForPolicy carries the already-classified private
+// policy across the worker handshake. Re-reading the mutable bundle here
+// could downgrade an in-flight private operation after retirement races.
+func privateClaudeHookClientForPolicy(caps claudeHookCapabilities) (*sessionworker.Client, error) {
+	locator, err := sessionworker.Discover(caps.DataDir, caps.NodeID)
+	if err != nil {
+		return nil, fmt.Errorf("private Claude hook worker unavailable: %w", err)
+	}
+	client, have, err := connectWorker(locator)
+	if err != nil {
+		return nil, err
+	}
+	if !privateClaudeHookRelaySupported(have) {
+		_ = client.Close()
+		return nil, errors.New("private Claude hook relay unsupported by owner")
+	}
+	return client, nil
+}
+
+func privateClaudeHookRelaySupported(have map[string]bool) bool {
+	return have[sessionworker.CapabilityPrivateHistoryV1] && have[sessionworker.CapabilityClaudeHookMemoryV1]
+}
+
+func privateClaudeHookPut(bundle, kind, id string, payload []byte) (bool, error) {
+	caps, private, policyErr := privateClaudeHookPolicy(bundle)
+	if policyErr != nil || !private {
+		return private, policyErr
+	}
+	if ram := claudeHookPayloadRAMFor(bundle, false); ram != nil {
+		return true, privateClaudePayloadPutLocal(bundle, kind, id, payload)
+	}
+	client, err := privateClaudeHookClientForPolicy(caps)
+	if err != nil {
+		return true, err
+	}
+	defer client.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	return true, client.PutClaudeHookPayload(ctx, kind, id, json.RawMessage(payload))
+}
+
+func privateClaudeHookRead(bundle, kind, id string) (bool, []byte, bool, error) {
+	caps, private, policyErr := privateClaudeHookPolicy(bundle)
+	if policyErr != nil || !private {
+		return private, nil, false, policyErr
+	}
+	if ram := claudeHookPayloadRAMFor(bundle, false); ram != nil {
+		payload, found := privateClaudePayloadReadLocal(bundle, kind, id)
+		return true, payload, found, nil
+	}
+	client, err := privateClaudeHookClientForPolicy(caps)
+	if err != nil {
+		return true, nil, false, err
+	}
+	defer client.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	payload, found, err := client.ClaudeHookPayload(ctx, kind, id)
+	return true, payload, found, err
+}
+
+func privateClaudeHookDelete(bundle, kind, id string) (bool, error) {
+	caps, private, policyErr := privateClaudeHookPolicy(bundle)
+	if policyErr != nil || !private {
+		return private, policyErr
+	}
+	if ram := claudeHookPayloadRAMFor(bundle, false); ram != nil {
+		privateClaudePayloadDeleteLocal(bundle, kind, id)
+		return true, nil
+	}
+	client, err := privateClaudeHookClientForPolicy(caps)
+	if err != nil {
+		return true, err
+	}
+	defer client.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	return true, client.DeleteClaudeHookPayload(ctx, kind, id)
+}
+
+/*
+	if !private {
+		return false, nil
+	}
+*/
+
+var claudeHookPayloadRAMs sync.Map // canonical bundle path -> *claudeHookPayloadRAM
+
+func claudeHookPayloadRAMFor(bundle string, create bool) *claudeHookPayloadRAM {
+	if bundle == "" {
+		return nil
+	}
+	bundle = filepath.Clean(bundle)
+	if value, ok := claudeHookPayloadRAMs.Load(bundle); ok {
+		return value.(*claudeHookPayloadRAM)
+	}
+	if !create {
+		return nil
+	}
+	ram := &claudeHookPayloadRAM{values: make(map[string][]byte)}
+	actual, _ := claudeHookPayloadRAMs.LoadOrStore(bundle, ram)
+	return actual.(*claudeHookPayloadRAM)
+}
+
+func privateClaudePayloadPutLocal(bundle, kind, id string, payload []byte) error {
+	if bundle == "" || !validClaudeHookPayloadKind(kind) || !safePathComponent(id) || len(payload) == 0 || len(payload) > 1<<20 || !json.Valid(payload) {
+		return fmt.Errorf("invalid private Claude hook payload (kind=%q safe_id=%t bytes=%d valid_json=%t)", kind, safePathComponent(id), len(payload), json.Valid(payload))
+	}
+	ram := claudeHookPayloadRAMFor(bundle, true)
+	ram.mu.Lock()
+	key := claudeHookPayloadKey(kind, id)
+	old := len(ram.values[key])
+	if (old == 0 && len(ram.values) >= claudeHookPayloadMaxItems) || ram.bytes-old+len(payload) > claudeHookPayloadMaxBytes {
+		ram.mu.Unlock()
+		return errors.New("private Claude hook memory limit exceeded")
+	}
+	ram.values[key] = append([]byte(nil), payload...)
+	ram.bytes = ram.bytes - old + len(payload)
+	ram.mu.Unlock()
+	return nil
+}
+
+func privateClaudePayloadDeleteLocal(bundle, kind, id string) {
+	if !validClaudeHookPayloadKind(kind) || !safePathComponent(id) {
+		return
+	}
+	if ram := claudeHookPayloadRAMFor(bundle, false); ram != nil {
+		ram.mu.Lock()
+		key := claudeHookPayloadKey(kind, id)
+		ram.bytes -= len(ram.values[key])
+		delete(ram.values, key)
+		ram.mu.Unlock()
+	}
+}
+
+func privateClaudePayloadReadLocal(bundle, kind, id string) ([]byte, bool) {
+	if !validClaudeHookPayloadKind(kind) || !safePathComponent(id) {
+		return nil, false
+	}
+	ram := claudeHookPayloadRAMFor(bundle, false)
+	if ram == nil {
+		return nil, false
+	}
+	ram.mu.RLock()
+	payload, ok := ram.values[claudeHookPayloadKey(kind, id)]
+	ram.mu.RUnlock()
+	return append([]byte(nil), payload...), ok
+}
+
+func clearPrivateClaudePayloads(bundle string) {
+	if ram := claudeHookPayloadRAMFor(bundle, false); ram != nil {
+		ram.mu.Lock()
+		ram.values = make(map[string][]byte)
+		ram.bytes = 0
+		ram.mu.Unlock()
+	}
+}
+
+func (h *claudeSessionHarness) PutClaudeHookPayload(_ context.Context, kind, id string, payload json.RawMessage) error {
+	if h == nil || h.memoryLog == nil {
+		return errors.New("private Claude hook memory unavailable")
+	}
+	bundle := h.hookBundlePath()
+	if bundle == "" {
+		return errors.New("private Claude hook owner unavailable")
+	}
+	return privateClaudePayloadPutLocal(bundle, kind, id, payload)
+}
+
+func (h *claudeSessionHarness) ReadClaudeHookPayload(_ context.Context, kind, id string) (json.RawMessage, bool, error) {
+	if h == nil || h.memoryLog == nil {
+		return nil, false, errors.New("private Claude hook memory unavailable")
+	}
+	if !validClaudeHookPayloadKind(kind) || !safePathComponent(id) {
+		return nil, false, errors.New("invalid private Claude hook payload identity")
+	}
+	bundle := h.hookBundlePath()
+	if bundle == "" {
+		return nil, false, errors.New("private Claude hook owner unavailable")
+	}
+	payload, ok := privateClaudePayloadReadLocal(bundle, kind, id)
+	return json.RawMessage(payload), ok, nil
+}
+
+func (h *claudeSessionHarness) DeleteClaudeHookPayload(_ context.Context, kind, id string) error {
+	if h == nil || h.memoryLog == nil {
+		return errors.New("private Claude hook memory unavailable")
+	}
+	bundle := h.hookBundlePath()
+	if bundle == "" {
+		return errors.New("private Claude hook owner unavailable")
+	}
+	privateClaudePayloadDeleteLocal(bundle, kind, id)
+	return nil
+}
+
+func (h *claudeSessionHarness) ReadPrivateEvents(_ context.Context, after, limit int, epoch uint64, end int) ([]sessionlog.Event, int, uint64, int, bool, error) {
+	if h == nil || h.memoryLog == nil {
+		return nil, after, epoch, end, true, errors.New("private history unavailable")
+	}
+	return h.memoryLog.EventsPage(after, limit, epoch, end)
 }
 
 func (h *claudeSessionHarness) Stop(_ context.Context, terminateSession bool) error {
 	n := h.node()
 	var stopErr error
 	h.stop.Do(func() {
+		defer h.releasePrivateBufferBinding()
+		defer func() {
+			claudeHookPayloadRAMs.Delete(h.hookBundlePath())
+		}()
+		h.pollMu.Lock()
+		h.stopping = true
+		laneStarted := h.laneStarted
+		h.pollMu.Unlock()
 		close(h.stopCh)
-		<-h.done
+		if laneStarted {
+			<-h.done
+		}
 		if n == nil {
 			return
 		}

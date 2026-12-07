@@ -244,11 +244,20 @@ export function createGenieSettingsFeature(deps = {}){
     fillModels(g?.model || "");
     fillEfforts(g?.effort || "");
     if (root("auto_approve")) root("auto_approve").checked = g?.auto_approve === true;
+    if (root("save_history")) {
+      root("save_history").checked = g ? g.save_history !== false : true;
+      root("save_history").disabled = !!editID;
+    }
+    if (root("save_history_hint")) root("save_history_hint").hidden = !editID;
     if (root("default")) root("default").checked = g?.default === true;
     setStatus("", "");
     clearNameError();
     setBusy(false);
     openSheet("#genie_sheet");
+    // Generic sheet activation restores controls it disabled on close. Reassert
+    // the persisted creation-time policy after activation so every reopen,
+    // including edit on touch layouts, keeps this control immutable.
+    if (root("save_history")) root("save_history").disabled = !!editID;
     void refreshCatalog();
     name?.focus?.();
   }
@@ -268,6 +277,7 @@ export function createGenieSettingsFeature(deps = {}){
       model: root("model")?.value || "",
       effort: root("effort")?.value || "",
       auto_approve: root("auto_approve")?.checked === true,
+      save_history: root("save_history")?.checked === true,
       default: root("default")?.checked === true,
     };
     setBusy(true);
@@ -315,7 +325,7 @@ export function createGenieSettingsFeature(deps = {}){
       panel: root("menu"), anchor, trigger: anchor, offset: 40,
       panelScroll: true,
       className: "popmenu wsconfirm genie-delete-confirm",
-      html: `<div class="wsconfirmmsg">Delete ${esc(g.name)}? Its scratch folder is removed; its conversation stays searchable.</div>` +
+      html: `<div class="wsconfirmmsg">Delete ${esc(g.name)}? Its scratch folder is removed; ${g.save_history === false ? "its conversation history was not saved by scimux." : "its conversation stays searchable."}</div>` +
         `<button type="button" data-genie-confirm="cancel">Cancel</button>` +
         `<button type="button" data-genie-confirm="ok" class="danger">Delete</button>`,
       onClick: event => {

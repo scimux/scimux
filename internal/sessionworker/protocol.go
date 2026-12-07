@@ -33,7 +33,9 @@ const (
 	// CapabilityAssetBackingV1 means AppendSessionEvent preserves AssetEvent's
 	// backingId field. Muxers must send self-contained asset records to workers
 	// that do not advertise it, because older JSON decoders discard the field.
-	CapabilityAssetBackingV1 = "asset-backing-v1"
+	CapabilityAssetBackingV1     = "asset-backing-v1"
+	CapabilityPrivateHistoryV1   = "private-history-v1"
+	CapabilityClaudeHookMemoryV1 = "claude-hook-memory-v1"
 
 	headerToken = "X-Scimux-Worker-Token"
 	headerMajor = "X-Scimux-Worker-Major"
@@ -57,11 +59,36 @@ var versionOneCapabilities = []string{
 	"append-session-event-v1", "resolve-delivery-v1", "auto-approve-v1",
 }
 
-var capabilities = append(append([]string(nil), versionOneCapabilities...), CapabilityAssetBackingV1, CapabilityClaudeInteractionV1)
+var capabilities = append(append([]string(nil), versionOneCapabilities...), CapabilityAssetBackingV1, CapabilityClaudeInteractionV1, CapabilityPrivateHistoryV1, CapabilityClaudeHookMemoryV1)
 
 // CurrentCapabilities returns a copy so callers cannot alter the protocol's
 // compatibility declaration.
 func CurrentCapabilities() []string { return append([]string(nil), capabilities...) }
+
+func capabilitiesForHarness(harness Harness) []string {
+	out := CurrentCapabilities()
+	_, private := harness.(PrivateEventOwner)
+	_, hookMemory := harness.(ClaudeHookPayloadOwner)
+	if private && hookMemory {
+		return out
+	}
+	filtered := out[:0]
+	for _, capability := range out {
+		if capability != CapabilityClaudeHookMemoryV1 {
+			filtered = append(filtered, capability)
+		}
+	}
+	return filtered
+}
+
+func (s *Server) hasCapability(capability string) bool {
+	for _, have := range s.capabilities {
+		if have == capability {
+			return true
+		}
+	}
+	return false
+}
 
 // CheckCompatibility names the v1 common denominator, not a build number.
 // Newer workers may advertise a higher minor and extra capabilities; old and
@@ -129,6 +156,9 @@ type LaunchRequest struct {
 	CreatedAt      string `json:"created_at,omitempty"`
 	HookID         string `json:"hook_id,omitempty"`
 	HookGeneration int    `json:"hook_generation,omitempty"`
+	// SaveHistory is explicit for launches that opt out of durable scimux
+	// history. Nil preserves legacy callers' existing durable behavior.
+	SaveHistory *bool `json:"save_history,omitempty"`
 	// Warm marks a Genie warm launch: no first prompt is pasted, latched or
 	// delivered, and the session waits for a later Send (DECISIONS GN-1).
 	Warm bool `json:"warm,omitempty"`
@@ -286,6 +316,40 @@ type Elicitation struct {
 	URL     string `json:"url,omitempty"`
 }
 
+// PrivateEventOwner exposes a worker's opt-out history buffer to its owning
+// muxer. Each read is authenticated on the worker socket and returns a bounded
+// page; the buffer itself is never written to disk.
+type PrivateEventOwner interface {
+	ReadPrivateEvents(context.Context, int, int, uint64, int) ([]sessionlog.Event, int, uint64, int, bool, error)
+}
+
+// PrivateEventsPage is one authenticated poll response.
+type PrivateEventsPage struct {
+	Events []sessionlog.Event `json:"events"`
+	Next   int                `json:"next"`
+	Epoch  uint64             `json:"epoch"`
+	End    int                `json:"end"`
+	Done   bool               `json:"done"`
+}
+
+// ClaudeHookPayloadOwner is the deliberately narrow, worker-lifetime relay
+// for the five typed Claude hook rendezvous payloads. Kind is a fixed enum;
+// this is not a filesystem or arbitrary key/value API.
+type ClaudeHookPayloadOwner interface {
+	PutClaudeHookPayload(context.Context, string, string, json.RawMessage) error
+	ReadClaudeHookPayload(context.Context, string, string) (json.RawMessage, bool, error)
+	DeleteClaudeHookPayload(context.Context, string, string) error
+}
+
+func validClaudeHookPayloadKind(kind string) bool {
+	switch kind {
+	case "permission-request", "permission-answer", "asked-notice", "interaction-request", "interaction-answer", "interaction-recorded", "standing-question", "notification", "elicitation":
+		return true
+	default:
+		return false
+	}
+}
+
 // Harness is the complete per-session behaviour currently called by scimux.
 // Conflict classifies an operation failure for the existing HTTP 409/500
 // distinction; it is local policy, not a remotely callable action.
@@ -327,15 +391,16 @@ type wireError struct {
 }
 
 type Server struct {
-	link     Link
-	dir      string
-	ln       net.Listener
-	http     *http.Server
-	done     chan struct{}
-	stop     chan struct{}
-	once     sync.Once
-	stopOnce sync.Once
-	err      error
+	link         Link
+	dir          string
+	ln           net.Listener
+	http         *http.Server
+	done         chan struct{}
+	stop         chan struct{}
+	once         sync.Once
+	stopOnce     sync.Once
+	err          error
+	capabilities []string
 }
 
 // Listen creates a short owner-only Unix socket directory. Its lifetime is
@@ -369,15 +434,21 @@ func Listen(parent string, identity Identity, harness Harness) (*Server, error) 
 		return nil, fmt.Errorf("session worker: listen: %w", err)
 	}
 
-	s := &Server{link: Link{Socket: path, Token: token}, dir: dir, ln: ln, done: make(chan struct{}), stop: make(chan struct{})}
+	s := &Server{link: Link{Socket: path, Token: token}, dir: dir, ln: ln, done: make(chan struct{}), stop: make(chan struct{}), capabilities: capabilitiesForHarness(harness)}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/hello", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, Hello{Identity: identity, Major: ProtocolMajor, Minor: ProtocolMinor, Capabilities: CurrentCapabilities()})
+		writeJSON(w, http.StatusOK, Hello{Identity: identity, Major: ProtocolMajor, Minor: ProtocolMinor, Capabilities: append([]string(nil), s.capabilities...)})
 	})
 	mux.HandleFunc("POST /v1/launch", func(w http.ResponseWriter, r *http.Request) {
 		var req LaunchRequest
 		if !readJSON(w, r, &req) {
 			return
+		}
+		if req.SaveHistory != nil && !*req.SaveHistory {
+			if _, ok := harness.(PrivateEventOwner); !ok {
+				writeJSON(w, http.StatusNotFound, wireError{Error: "private history is unsupported; refusing disk logging", Class: "unsupported"})
+				return
+			}
 		}
 		sid, err := harness.Launch(r.Context(), req)
 		if writeHarnessError(w, harness, err) {
@@ -491,6 +562,115 @@ func Listen(parent string, identity Identity, harness Harness) (*Server, error) 
 			Message string `json:"message"`
 		}
 		if !readJSON(w, r, &req) || writeHarnessError(w, harness, harness.RecordStartFailure(r.Context(), req.Message)) {
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("GET /v1/private-events", func(w http.ResponseWriter, r *http.Request) {
+		owner, ok := harness.(PrivateEventOwner)
+		if !ok {
+			writeJSON(w, http.StatusNotFound, wireError{Error: "private history is unsupported", Class: "unsupported"})
+			return
+		}
+		after, err := strconv.Atoi(r.URL.Query().Get("after"))
+		if err != nil || after < 0 {
+			writeJSON(w, http.StatusBadRequest, wireError{Error: "invalid private event cursor"})
+			return
+		}
+		epoch, epochErr := strconv.ParseUint(r.URL.Query().Get("epoch"), 10, 64)
+		end, endErr := strconv.Atoi(r.URL.Query().Get("end"))
+		if epochErr != nil || endErr != nil || end < 0 {
+			writeJSON(w, http.StatusBadRequest, wireError{Error: "invalid private event snapshot"})
+			return
+		}
+		events, next, snapshotEpoch, snapshotEnd, done, err := owner.ReadPrivateEvents(r.Context(), after, 32, epoch, end)
+		if err != nil {
+			writeJSON(w, http.StatusConflict, wireError{Error: "private history unavailable", Class: "conflict"})
+			return
+		}
+		for {
+			page := PrivateEventsPage{Events: events, Next: next, Epoch: snapshotEpoch, End: snapshotEnd, Done: done}
+			var body bytes.Buffer
+			encoder := json.NewEncoder(&body)
+			encoder.SetEscapeHTML(false)
+			if marshalErr := encoder.Encode(page); marshalErr != nil {
+				writeJSON(w, http.StatusInternalServerError, wireError{Error: "private history encoding failed"})
+				return
+			}
+			// Use the same non-HTML-escaping JSON encoding as writeJSON. Keep
+			// each complete page within the existing authenticated IPC frame
+			// bound by returning fewer whole events from the same snapshot.
+			if body.Len() <= maxBody {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write(body.Bytes())
+				return
+			}
+			if len(events) <= 1 {
+				writeJSON(w, http.StatusRequestEntityTooLarge, wireError{Error: "private event exceeds worker frame limit"})
+				return
+			}
+			events = events[:len(events)-1]
+			next = after + len(events)
+			done = next == snapshotEnd
+		}
+	})
+	mux.HandleFunc("POST /v1/claude-hook-payload", func(w http.ResponseWriter, r *http.Request) {
+		owner, ok := harness.(ClaudeHookPayloadOwner)
+		if !ok || !s.hasCapability(CapabilityPrivateHistoryV1) || !s.hasCapability(CapabilityClaudeHookMemoryV1) {
+			writeJSON(w, http.StatusNotFound, wireError{Error: "private Claude hook memory is unsupported", Class: "unsupported"})
+			return
+		}
+		var req struct {
+			Kind    string          `json:"kind"`
+			ID      string          `json:"id"`
+			Payload json.RawMessage `json:"payload"`
+		}
+		if !readJSON(w, r, &req) {
+			return
+		}
+		if !validClaudeHookPayloadKind(req.Kind) || !validNodeID.MatchString(req.ID) || len(req.Payload) == 0 || !json.Valid(req.Payload) {
+			writeJSON(w, http.StatusBadRequest, wireError{Error: "invalid Claude hook payload"})
+			return
+		}
+		if err := owner.PutClaudeHookPayload(r.Context(), req.Kind, req.ID, req.Payload); writeHarnessError(w, harness, err) {
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("GET /v1/claude-hook-payload", func(w http.ResponseWriter, r *http.Request) {
+		owner, ok := harness.(ClaudeHookPayloadOwner)
+		if !ok || !s.hasCapability(CapabilityPrivateHistoryV1) || !s.hasCapability(CapabilityClaudeHookMemoryV1) {
+			writeJSON(w, http.StatusNotFound, wireError{Error: "private Claude hook memory is unsupported", Class: "unsupported"})
+			return
+		}
+		kind, id := r.URL.Query().Get("kind"), r.URL.Query().Get("id")
+		if !validClaudeHookPayloadKind(kind) || !validNodeID.MatchString(id) {
+			writeJSON(w, http.StatusBadRequest, wireError{Error: "invalid Claude hook payload identity"})
+			return
+		}
+		payload, found, err := owner.ReadClaudeHookPayload(r.Context(), kind, id)
+		if err != nil {
+			writeHarnessError(w, harness, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, struct {
+			Found   bool            `json:"found"`
+			Payload json.RawMessage `json:"payload,omitempty"`
+		}{found, payload})
+	})
+	mux.HandleFunc("DELETE /v1/claude-hook-payload", func(w http.ResponseWriter, r *http.Request) {
+		owner, ok := harness.(ClaudeHookPayloadOwner)
+		if !ok || !s.hasCapability(CapabilityPrivateHistoryV1) || !s.hasCapability(CapabilityClaudeHookMemoryV1) {
+			writeJSON(w, http.StatusNotFound, wireError{Error: "private Claude hook memory is unsupported", Class: "unsupported"})
+			return
+		}
+		kind, id := r.URL.Query().Get("kind"), r.URL.Query().Get("id")
+		if !validClaudeHookPayloadKind(kind) || !validNodeID.MatchString(id) {
+			writeJSON(w, http.StatusBadRequest, wireError{Error: "invalid Claude hook payload identity"})
+			return
+		}
+		if err := owner.DeleteClaudeHookPayload(r.Context(), kind, id); writeHarnessError(w, harness, err) {
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
@@ -800,6 +980,45 @@ func (c *Client) RecordStartFailure(ctx context.Context, message string) error {
 	return c.do(ctx, http.MethodPost, "/v1/start-failure", struct {
 		Message string `json:"message"`
 	}{message}, nil)
+}
+
+func (c *Client) PrivateEvents(ctx context.Context, after int, epoch uint64, end int) (PrivateEventsPage, error) {
+	var out PrivateEventsPage
+	path := "/v1/private-events?after=" + strconv.Itoa(after) + "&epoch=" + strconv.FormatUint(epoch, 10) + "&end=" + strconv.Itoa(end)
+	err := c.do(ctx, http.MethodGet, path, nil, &out)
+	return out, err
+}
+
+func (c *Client) PutClaudeHookPayload(ctx context.Context, kind, id string, payload json.RawMessage) error {
+	if !validClaudeHookPayloadKind(kind) || !validNodeID.MatchString(id) || len(payload) == 0 || !json.Valid(payload) {
+		return errors.New("session worker: invalid Claude hook payload")
+	}
+	return c.do(ctx, http.MethodPost, "/v1/claude-hook-payload", struct {
+		Kind    string          `json:"kind"`
+		ID      string          `json:"id"`
+		Payload json.RawMessage `json:"payload"`
+	}{kind, id, payload}, nil)
+}
+
+func (c *Client) ClaudeHookPayload(ctx context.Context, kind, id string) (json.RawMessage, bool, error) {
+	if !validClaudeHookPayloadKind(kind) || !validNodeID.MatchString(id) {
+		return nil, false, errors.New("session worker: invalid Claude hook payload identity")
+	}
+	var out struct {
+		Found   bool            `json:"found"`
+		Payload json.RawMessage `json:"payload"`
+	}
+	path := "/v1/claude-hook-payload?kind=" + url.QueryEscape(kind) + "&id=" + url.QueryEscape(id)
+	err := c.do(ctx, http.MethodGet, path, nil, &out)
+	return out.Payload, out.Found, err
+}
+
+func (c *Client) DeleteClaudeHookPayload(ctx context.Context, kind, id string) error {
+	if !validClaudeHookPayloadKind(kind) || !validNodeID.MatchString(id) {
+		return errors.New("session worker: invalid Claude hook payload identity")
+	}
+	path := "/v1/claude-hook-payload?kind=" + url.QueryEscape(kind) + "&id=" + url.QueryEscape(id)
+	return c.do(ctx, http.MethodDelete, path, nil, nil)
 }
 
 func (c *Client) AppendSessionEvent(ctx context.Context, event sessionlog.Event) error {

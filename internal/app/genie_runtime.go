@@ -67,6 +67,9 @@ func (a *app) genieWarmStartForTurn(g genie, ownsTurn bool) (*Node, error) {
 	a.genieWarmMu.Unlock()
 	if n := a.genieNode(g); n != nil {
 		if !a.genieSessionExited(n) {
+			if !g.savesHistory() && a.workers != nil && a.workers.manages(n.ID) && !a.workers.supports(n.ID, sessionworker.CapabilityPrivateHistoryV1) {
+				return nil, errors.New("private history unsupported by the live session worker")
+			}
 			if genieNodeMatches(n, g) {
 				return n, nil
 			}
@@ -86,7 +89,8 @@ func (a *app) genieWarmStartForTurn(g genie, ownsTurn bool) (*Node, error) {
 		}
 	}
 	n := &Node{Title: g.Name, Agent: g.Harness, Model: g.Model, Effort: g.Effort, Dir: g.ScratchDir}
-	if status, _, err := a.createNodeFor(n, nil, true); err != nil {
+	saveHistory := g.savesHistory()
+	if status, _, err := a.createNodeFor(n, nil, true, &saveHistory); err != nil {
 		a.forgetGenieWarm(g.ID)
 		return nil, fmt.Errorf("genie warm start (%d): %w", status, err)
 	}

@@ -17,6 +17,8 @@ import (
 
 var errNoSessionWorker = errors.New("no live session worker for node")
 
+var startSessionWorkerForManager = startSessionWorker
+
 type workerEntry struct {
 	client       *sessionworker.Client
 	process      *sessionWorkerProcess
@@ -92,15 +94,15 @@ func (m *workerManager) Launch(nodeID, agent, dir, model, effort string) (string
 }
 
 func (m *workerManager) LaunchNode(n *Node, model string) (string, error) {
-	return m.launchNodeRequest(n, model, false)
+	return m.launchNodeRequest(n, model, false, nil)
 }
 
 // LaunchNodeWarm starts a Genie warm session with no first prompt (GN-1).
 func (m *workerManager) LaunchNodeWarm(n *Node, model string) (string, error) {
-	return m.launchNodeRequest(n, model, true)
+	return m.launchNodeRequest(n, model, true, nil)
 }
 
-func (m *workerManager) launchNodeRequest(n *Node, model string, warm bool) (string, error) {
+func (m *workerManager) launchNodeRequest(n *Node, model string, warm bool, saveHistory *bool) (string, error) {
 	if n == nil {
 		return "", errors.New("session worker: nil node launch")
 	}
@@ -109,7 +111,7 @@ func (m *workerManager) launchNodeRequest(n *Node, model string, warm bool) (str
 		Description: n.Description, Rationale: n.Rationale, LaneID: n.LaneID, ForkKind: n.ForkKind,
 		Dir: n.Dir, Model: model, Effort: n.Effort, Transport: n.Transport, SessionID: n.SessionID,
 		Transcript: n.Transcript, Adopted: n.Adopted, AXScreenReader: n.AXScreenReader, CreatedAt: n.CreatedAt,
-		Warm: warm,
+		Warm: warm, SaveHistory: saveHistory,
 	})
 }
 
@@ -140,9 +142,17 @@ func (m *workerManager) launch(request sessionworker.LaunchRequest) (string, err
 	config := sessionWorkerConfig{DataDir: m.dataDir, Home: m.home, Socket: m.socket, NodeID: nodeID, Identity: identity}
 	ctx, cancel := context.WithTimeout(context.Background(), workerReadinessTimeout)
 	defer cancel()
-	process, err := startSessionWorker(ctx, m.executable, config, m.startOptions)
+	process, err := startSessionWorkerForManager(ctx, m.executable, config, m.startOptions)
 	if err != nil {
 		return "", err
+	}
+	if requiresPrivateHistory(request.SaveHistory) && !process.capabilities[sessionworker.CapabilityPrivateHistoryV1] {
+		// Stop is part of every compatible worker's required protocol and
+		// closes an unsupported worker without relying on process lookup.
+		_ = process.client.Stop(context.Background(), false)
+		_ = process.waitForExit(5 * time.Second)
+		_ = process.client.Close()
+		return "", errors.New("private history unsupported by session worker; refusing disk logging")
 	}
 	sid, err := process.client.Launch(ctx, request)
 	if err != nil {
@@ -167,6 +177,8 @@ func (m *workerManager) launch(request sessionworker.LaunchRequest) (string, err
 	m.mu.Unlock()
 	return sid, nil
 }
+
+func requiresPrivateHistory(choice *bool) bool { return choice != nil && !*choice }
 
 // resolveLaunchModel rewrites a cursor launch into the one field cursor reads.
 // Cursor has no effort flag: the level is part of the model id, so the pair the
@@ -430,6 +442,21 @@ func (m *workerManager) State(nodeID string) sessionworker.State { return m.obse
 
 func (m *workerManager) Live(nodeID string) string { return m.observe(nodeID).Live }
 
+// GenieTurnSettled uses the worker's existing turn-completion projection. A
+// native Claude pane can remain mechanically live after its current turn has
+// completed; for structured sessions the completion edge is TurnDone or a
+// non-active state.
+func (m *workerManager) GenieTurnSettled(nodeID string) bool {
+	state := m.State(nodeID)
+	if state.Live != "active" {
+		return true
+	}
+	if state.Launch != nil && state.Launch.Agent == "claude" {
+		return !state.TurnInFlight
+	}
+	return state.TurnDone
+}
+
 func (m *workerManager) Attention(nodeID string) string { return m.observe(nodeID).Attention }
 
 func (m *workerManager) LastError(nodeID string) string { return m.observe(nodeID).LastError }
@@ -450,6 +477,56 @@ func (m *workerManager) RecordStartFailure(nodeID string, cause error) error {
 	return m.withClient(nodeID, func(ctx context.Context, client *sessionworker.Client) error {
 		return client.RecordStartFailure(ctx, message)
 	})
+}
+
+func (m *workerManager) PrivateEvents(nodeID string) ([]sessionlog.Event, error) {
+	if !m.supports(nodeID, sessionworker.CapabilityPrivateHistoryV1) {
+		return nil, errors.New("private history unsupported by session worker")
+	}
+	return collectPrivateEvents(1<<20, func(after int, epoch uint64, end int) (sessionworker.PrivateEventsPage, error) {
+		var page sessionworker.PrivateEventsPage
+		err := m.withClient(nodeID, func(ctx context.Context, client *sessionworker.Client) error {
+			var err error
+			page, err = client.PrivateEvents(ctx, after, epoch, end)
+			return err
+		})
+		return page, err
+	})
+}
+
+// collectPrivateEvents applies one coherent cursor/epoch snapshot policy to
+// every worker transport. Production retains the existing generous history
+// bound; a smaller bound lets tests exercise the terminal guard directly.
+func collectPrivateEvents(maxPages int, readPage func(int, uint64, int) (sessionworker.PrivateEventsPage, error)) ([]sessionlog.Event, error) {
+	var events []sessionlog.Event
+	after := 0
+	var epoch uint64
+	end := 0
+	for pages := 0; pages < maxPages; pages++ {
+		page, err := readPage(after, epoch, end)
+		if err != nil {
+			return nil, err
+		}
+		if page.Next < after || page.Epoch == 0 || page.End < page.Next || len(page.Events) > 32 || page.Next-after != len(page.Events) {
+			return nil, errors.New("invalid private history page")
+		}
+		if after > 0 && (page.Epoch != epoch || page.End != end) {
+			return nil, errors.New("private history snapshot changed")
+		}
+		events = append(events, page.Events...)
+		if page.Done {
+			if page.Next != page.End {
+				return nil, errors.New("invalid completed private history snapshot")
+			}
+			return events, nil
+		}
+		if page.Next == after {
+			return nil, errors.New("private history cursor did not advance")
+		}
+		after = page.Next
+		epoch, end = page.Epoch, page.End
+	}
+	return nil, errors.New("private history page limit exceeded")
 }
 
 func (m *workerManager) AppendSessionEvent(nodeID string, event sessionlog.Event) error {

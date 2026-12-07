@@ -3,7 +3,9 @@ package app
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -15,6 +17,14 @@ import (
 	"github.com/scimux/scimux/internal/sessionworker"
 	"github.com/scimux/scimux/internal/tmuxsession"
 )
+
+func TestClaudePrivateAppendReturnsSchemaEncodingFailure(t *testing.T) {
+	h := &claudeSessionHarness{nodeID: "private-append", memoryLog: sessionlog.NewMemory()}
+	err := h.AppendSessionEvent(context.Background(), sessionlog.Event{T: "assistant", Prov: json.RawMessage(`{`)})
+	if err == nil {
+		t.Fatal("private append accepted malformed provenance JSON")
+	}
+}
 
 func testClaudeSessionHarness(a *app, id string) *claudeSessionHarness {
 	h := &claudeSessionHarness{
@@ -167,6 +177,10 @@ func TestClaudeSessionHarnessDeliveryResolutionAndAutoApprove(t *testing.T) {
 	a := newTestApp(t, f)
 	n, _ := seedPermClaude(t, a, "n1", hookSIDOwn)
 	h := testClaudeSessionHarness(a, n.ID)
+	h.memoryLog = sessionlog.NewMemory()
+	if err := h.memoryLog.Append(sessionlog.Event{T: "assistant", Text: "synthetic private answer"}); err != nil {
+		t.Fatal(err)
+	}
 	a.mu.Lock()
 	a.sendState[n.ID] = sendUnconfirmed
 	a.mu.Unlock()
@@ -184,6 +198,9 @@ func TestClaudeSessionHarnessDeliveryResolutionAndAutoApprove(t *testing.T) {
 	}
 	if _, err := h.Clear(context.Background()); !errors.Is(err, errClaudeWorkerConflict) {
 		t.Fatalf("Clear while submitting = %v", err)
+	}
+	if got := h.memoryLog.Events(); len(got) != 1 || got[0].Text != "synthetic private answer" {
+		t.Fatalf("refused Clear destroyed private history: %+v", got)
 	}
 	a.mu.Lock()
 	delete(a.sendState, n.ID)
@@ -250,6 +267,25 @@ func TestClaudeSessionHarnessActionsFailClosed(t *testing.T) {
 	if state := unpolled.State(context.Background()); state.Live != "exited" {
 		t.Fatalf("unpolled state = %#v", state)
 	}
+	if _, _, _, _, _, err := unpolled.ReadPrivateEvents(context.Background(), 0, 1, 0, 0); err == nil {
+		t.Fatal("unpolled private history was available")
+	}
+	private := &claudeSessionHarness{app: &app{byID: map[string]*Node{}}, nodeID: "missing", memoryLog: sessionlog.NewMemory()}
+	if err := private.memoryLog.Append(sessionlog.Event{T: "assistant", Text: "synthetic prior page"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := private.Clear(context.Background()); !errors.Is(err, errClaudeWorkerConflict) {
+		t.Fatalf("clear without node = %v", err)
+	}
+	if got := private.memoryLog.Events(); len(got) != 1 || got[0].Text != "synthetic prior page" {
+		t.Fatalf("refused Clear without a node discarded private history: %+v", got)
+	}
+	if err := private.AppendSessionEvent(context.Background(), sessionlog.Event{T: "assistant", Text: "synthetic append through private writer"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := private.memoryLog.Events(); len(got) != 2 || got[1].Text != "synthetic append through private writer" {
+		t.Fatalf("private append did not use worker memory: %+v", got)
+	}
 	empty := testClaudeSessionHarness(newTestApp(t, &fakeTmux{}), "missing")
 	if _, err := empty.Send(context.Background(), "x"); err == nil {
 		t.Fatal("Send accepted a missing chat")
@@ -289,6 +325,7 @@ func TestClaudeSessionHarnessActionsFailClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := testClaudeSessionHarness(a, n.ID)
+	h.memoryLog = sessionlog.NewMemory()
 	if _, err := h.PreparePermission(context.Background(), sessionworker.PermissionDecision{RequestID: "stale", Key: "1"}); err == nil {
 		t.Fatal("PreparePermission accepted a stale dialog")
 	}
@@ -309,6 +346,9 @@ func TestClaudeSessionHarnessActionsFailClosed(t *testing.T) {
 	prepared, err := h.PreparePermission(context.Background(), sessionworker.PermissionDecision{RequestID: epoch.Epoch, Key: "1"})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if prepared.Evidence != "" {
+		t.Fatalf("private permission returned pane evidence: %q", prepared.Evidence)
 	}
 	f.sendKeysErr = true
 	if err := h.DeliverPermission(context.Background(), prepared.Token); err == nil {
@@ -367,11 +407,18 @@ func TestClaudeSessionHarnessRejectsIncompleteConstructionAndLaunch(t *testing.T
 		return "", errors.New("tmux unavailable")
 	})
 	failedLaunch := testClaudeSessionHarness(failing, "launch-failure")
+	private := false
 	if _, err := failedLaunch.Launch(context.Background(), sessionworker.LaunchRequest{
 		NodeID: "launch-failure", Agent: "claude", Title: "Failure", Prompt: "hello", Dir: failing.home,
+		SaveHistory: &private,
 	}); err == nil {
 		t.Fatal("launch hid tmux failure")
 	}
+	unbind, err := sessionlog.BindMemoryWriter(failing.sessionLogPath("launch-failure"), sessionlog.NewMemory())
+	if err != nil {
+		t.Fatalf("failed launch kept its private writer binding: %v", err)
+	}
+	unbind()
 }
 
 func TestClaudeSessionHarnessLaunchesNewPaneWithRecoverableMetadata(t *testing.T) {
@@ -401,6 +448,275 @@ func TestClaudeSessionHarnessLaunchesNewPaneWithRecoverableMetadata(t *testing.T
 	}
 	if err := h.Stop(context.Background(), true); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestClaudeSessionHarnessPrivateHistoryKeepsWriterEventsInWorkerMemory(t *testing.T) {
+	f := &fakeTmux{capture: "starting"}
+	a := newTestApp(t, f)
+	a.claudeReadyTimeout = 0
+	h := testClaudeSessionHarness(a, "private-worker")
+	a.mirrors = nil
+	private := false
+	request := sessionworker.LaunchRequest{
+		NodeID: "private-worker", Agent: "claude", Title: "Private", Prompt: "synthetic prompt",
+		Dir: a.home, SaveHistory: &private, Warm: true,
+	}
+	sid, err := h.Launch(context.Background(), request)
+	if err != nil || sid == "" {
+		t.Fatalf("Launch = %q, %v", sid, err)
+	}
+	if a.assetHook != nil {
+		t.Fatal("private Claude retained automatic asset capture")
+	}
+	for i, kind := range []string{"permission-request", "permission-answer", "asked-notice", "interaction-request", "interaction-answer", "interaction-recorded", "standing-question", "notification", "elicitation"} {
+		id := fmt.Sprintf("hook-kind-%d", i)
+		payload := json.RawMessage(`{"synthetic":true}`)
+		if err := h.PutClaudeHookPayload(context.Background(), kind, id, payload); err != nil {
+			t.Fatalf("private hook kind %q put: %v", kind, err)
+		}
+		got, found, err := h.ReadClaudeHookPayload(context.Background(), kind, id)
+		if err != nil || !found || !bytes.Equal(got, payload) {
+			t.Fatalf("private hook kind %q read = %s found=%v err=%v", kind, got, found, err)
+		}
+		if err := h.DeleteClaudeHookPayload(context.Background(), kind, id); err != nil {
+			t.Fatalf("private hook kind %q delete: %v", kind, err)
+		}
+	}
+	if _, _, err := h.ReadClaudeHookPayload(context.Background(), "notification", "../unsafe"); err == nil {
+		t.Fatal("private hook read accepted an unsafe payload identity")
+	}
+	canary := sessionlog.Event{T: "assistant", Text: "synthetic private canary"}
+	if err := (&sessionlog.Writer{Path: a.sessionLogPath(h.nodeID)}).Append(canary); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.AppendSessionEvent(context.Background(), sessionlog.Event{T: "assistant", Text: "synthetic private second canary"}); err != nil {
+		t.Fatal(err)
+	}
+	durable := sessionlog.ReadEvents(a.sessionLogPath(h.nodeID))
+	if len(durable) == 0 {
+		t.Fatal("private Claude log identity header was not created")
+	}
+	for _, event := range durable {
+		if event.T != "meta" || event.Text == canary.Text {
+			t.Fatalf("private conversation reached durable session log: %+v", event)
+		}
+	}
+	var found bool
+	var epoch uint64
+	var end int
+	for cursor := 0; ; {
+		page, next, pageEpoch, pageEnd, done, err := h.ReadPrivateEvents(context.Background(), cursor, 1, epoch, end)
+		if err != nil {
+			t.Fatal(err)
+		}
+		epoch, end = pageEpoch, pageEnd
+		for _, event := range page {
+			if event.Text == canary.Text {
+				found = true
+			}
+		}
+		if done {
+			break
+		}
+		cursor = next
+	}
+	if !found {
+		t.Fatal("worker memory omitted the private Claude event")
+	}
+	all, next, _, _, done, err := h.ReadPrivateEvents(context.Background(), 0, 32, 0, 0)
+	if err != nil || len(all) != next || !done {
+		t.Fatalf("unbounded private read = %d events next=%d done=%v err=%v", len(all), next, done, err)
+	}
+	if _, _, _, _, _, err := h.ReadPrivateEvents(context.Background(), next+1, 32, epoch, end); err == nil {
+		t.Fatal("private Claude reader accepted an invalid cursor")
+	}
+	if again, err := h.Launch(context.Background(), request); err != nil || again != sid {
+		t.Fatalf("idempotent private launch = %q, %v", again, err)
+	}
+	interrupt, err := h.Interrupt(context.Background())
+	if err != nil || interrupt.Evidence != "" || len(interrupt.Keys) != 1 || interrupt.Keys[0] != "Escape" {
+		t.Fatalf("private Interrupt response = %+v, %v", interrupt, err)
+	}
+	if err := h.Stop(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(a.sessionLogPath(h.nodeID)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := (&sessionlog.Writer{Path: a.sessionLogPath(h.nodeID)}).Append(sessionlog.Event{T: "assistant", Text: "worker stopped"}); err != nil {
+		t.Fatal(err)
+	}
+	if sessionlog.BoundMemoryWriter(a.sessionLogPath(h.nodeID)) != nil {
+		t.Fatal("stopped worker retained the private path binding")
+	}
+	stoppedEvents := sessionlog.ReadEvents(a.sessionLogPath(h.nodeID))
+	if len(stoppedEvents) != 2 || stoppedEvents[0].T != "meta" || stoppedEvents[1].Text != "worker stopped" {
+		t.Fatalf("worker exit persisted private content: %+v", stoppedEvents)
+	}
+}
+
+func TestClaudeSessionHarnessSavedExistingLaunchKeepsDurablePolicy(t *testing.T) {
+	f := &fakeTmux{list: []string{"saved-existing"}, alive: map[string]bool{"saved-existing": true}, capture: "idle"}
+	a := newTestApp(t, f)
+	n := &Node{ID: "saved-existing", Agent: "claude", Title: "Saved", Dir: a.home, SessionID: hookSIDOwn}
+	a.mu.Lock()
+	a.byID[n.ID] = n
+	a.mu.Unlock()
+	h := testClaudeSessionHarness(a, n.ID)
+	saved := true
+	request := sessionworker.LaunchRequest{NodeID: n.ID, Agent: "claude", Title: n.Title, Dir: n.Dir, SessionID: n.SessionID, Existing: true, SaveHistory: &saved}
+	if _, err := h.Launch(context.Background(), request); err != nil {
+		t.Fatalf("saved existing Launch: %v", err)
+	}
+	if h.memoryLog != nil {
+		t.Fatal("saved existing worker allocated private memory")
+	}
+	if err := h.Stop(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestClaudeSessionHarnessSavedHistoryKeepsDurableWriter(t *testing.T) {
+	a := newTestApp(t, &fakeTmux{capture: "starting"})
+	a.claudeReadyTimeout = 0
+	h := testClaudeSessionHarness(a, "saved-worker")
+	saved := true
+	request := sessionworker.LaunchRequest{
+		NodeID: "saved-worker", Agent: "claude", Title: "Saved", Prompt: "synthetic prompt",
+		Dir: a.home, SaveHistory: &saved, Warm: true,
+	}
+	if _, err := h.Launch(context.Background(), request); err != nil {
+		t.Fatalf("saved Launch: %v", err)
+	}
+	if h.memoryLog != nil {
+		t.Fatal("saved Claude policy allocated a private memory buffer")
+	}
+	if err := os.MkdirAll(filepath.Dir(a.sessionLogPath(h.nodeID)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	want := sessionlog.Event{T: "assistant", Text: "synthetic saved answer"}
+	if err := h.AppendSessionEvent(context.Background(), want); err != nil {
+		t.Fatal(err)
+	}
+	got := sessionlog.ReadEvents(a.sessionLogPath(h.nodeID))
+	if len(got) == 0 || got[len(got)-1].Text != want.Text {
+		t.Fatalf("saved Claude event was not durable: %+v", got)
+	}
+	if err := h.Stop(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestClaudeSessionHarnessPrivateLaunchRejectsConflictingMemoryOwner(t *testing.T) {
+	a := newTestApp(t, &fakeTmux{})
+	h := testClaudeSessionHarness(a, "bound-private")
+	path := a.sessionLogPath(h.nodeID)
+	release, err := sessionlog.BindMemoryWriter(path, sessionlog.NewMemory())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	private := false
+	_, err = h.Launch(context.Background(), sessionworker.LaunchRequest{
+		NodeID: h.nodeID, Agent: "claude", Title: "Private", Prompt: "synthetic", Dir: a.home, SaveHistory: &private,
+	})
+	if err == nil || !strings.Contains(err.Error(), "memory writer path already bound") {
+		t.Fatalf("conflicting private launch = %v", err)
+	}
+}
+
+func TestClaudeSessionHarnessPrivateLaunchRejectsExistingConversationLog(t *testing.T) {
+	a := newTestApp(t, &fakeTmux{})
+	const nodeID = "private-existing-content"
+	if err := os.MkdirAll(a.sessionsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := (&sessionlog.Writer{Path: a.sessionLogPath(nodeID)}).Append(sessionlog.Event{T: "assistant", Text: "synthetic existing content"}); err != nil {
+		t.Fatal(err)
+	}
+	h := testClaudeSessionHarness(a, nodeID)
+	private := false
+	if _, err := h.Launch(context.Background(), sessionworker.LaunchRequest{
+		NodeID: nodeID, Agent: "claude", Title: "Private", Prompt: "synthetic", Dir: a.home, SaveHistory: &private,
+	}); err == nil {
+		t.Fatal("private launch adopted an existing content log")
+	}
+}
+
+func TestClaudeSessionHarnessPrivateRecoveryInitializesMirrorAndTranscriptBaseline(t *testing.T) {
+	const nodeID = "private-recovery-baseline"
+	transcript := filepath.Join(t.TempDir(), "synthetic-transcript.jsonl")
+	if err := os.WriteFile(transcript, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f := &fakeTmux{list: []string{nodeID}, alive: map[string]bool{nodeID: true}, capture: "idle"}
+	a := newTestApp(t, f)
+	n := seedOwnedClaude(t, a, nodeID, hookSIDOwn, transcript)
+	a.claudeHooks[nodeID] = "" // This synthetic pane has no persisted hook bundle to refresh.
+	a.mirrors = nil
+	h := testClaudeSessionHarness(a, nodeID)
+	private := false
+	if _, err := h.Launch(context.Background(), sessionworker.LaunchRequest{
+		NodeID: nodeID, Agent: "claude", Title: n.Title, Dir: n.Dir, Existing: true,
+		SessionID: n.SessionID, Transcript: transcript, SaveHistory: &private,
+	}); err != nil {
+		t.Fatalf("private pane recovery: %v", err)
+	}
+	m := a.mirrors[nodeID]
+	if m == nil || !m.private || m.logw == nil || m.logw.Memory != h.memoryLog || m.privateBaseline {
+		t.Fatalf("private recovery mirror/baseline = %#v", m)
+	}
+	if err := h.Stop(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestClaudeSessionHarnessPrivateRecoveryFailsClosedOnHookPolicyError(t *testing.T) {
+	const nodeID = "private-recovery-policy-error"
+	f := &fakeTmux{list: []string{nodeID}, alive: map[string]bool{nodeID: true}, capture: "idle"}
+	a := newTestApp(t, f)
+	n := seedOwnedClaude(t, a, nodeID, hookSIDOwn, "")
+	private := false
+	g, err := a.createGenie(genieInput{Name: "Quiet", Harness: "claude", SaveHistory: &private})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.setGenieNodeID(g.ID, nodeID); err != nil {
+		t.Fatal(err)
+	}
+	a.claudeHooksRoot = t.TempDir() // Deliberately omit the recovered bundle.
+	h := testClaudeSessionHarness(a, nodeID)
+	_, err = h.Launch(context.Background(), sessionworker.LaunchRequest{
+		NodeID: nodeID, Agent: "claude", Title: n.Title, Dir: n.Dir, Existing: true,
+		SessionID: n.SessionID, SaveHistory: &private,
+	})
+	if err == nil {
+		t.Fatal("private recovery continued without its Claude hook policy bundle")
+	}
+	if h.memoryUnbind != nil {
+		h.memoryUnbind()
+		h.memoryUnbind = nil
+	}
+}
+
+func TestClaudeSessionHarnessPrivateRecoveryRejectsConflictingMemoryWriter(t *testing.T) {
+	const nodeID = "private-recovery-conflict"
+	a := newTestApp(t, &fakeTmux{list: []string{nodeID}, alive: map[string]bool{nodeID: true}})
+	n := seedOwnedClaude(t, a, nodeID, hookSIDOwn, "")
+	path := a.sessionLogPath(nodeID)
+	release, err := sessionlog.BindMemoryWriter(path, sessionlog.NewMemory())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	h := testClaudeSessionHarness(a, nodeID)
+	private := false
+	if _, err := h.Launch(context.Background(), sessionworker.LaunchRequest{
+		NodeID: nodeID, Agent: "claude", Title: n.Title, Dir: n.Dir, Existing: true,
+		SessionID: n.SessionID, SaveHistory: &private,
+	}); err == nil {
+		t.Fatal("private recovery replaced a conflicting memory writer")
 	}
 }
 
