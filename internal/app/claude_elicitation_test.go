@@ -240,6 +240,21 @@ func TestRemoveClaudeElicitationFileReadsEnvelopeBeforeRemoving(t *testing.T) {
 	if err := removeClaudeElicitationFile(filepath.Join(bundle, "elicitation", "active", "missing.json")); err != nil {
 		t.Fatalf("remove missing elicitation envelope: %v", err)
 	}
+	for name, raw := range map[string][]byte{
+		"malformed": []byte("{"),
+		"unsafe":    []byte(`{"nonce":"unsafe","payload_id":"../outside"}`),
+	} {
+		path := filepath.Join(bundle, "elicitation", "active", name+".json")
+		if err := os.WriteFile(path, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := removeClaudeElicitationFile(path); err != nil {
+			t.Fatalf("remove %s control envelope: %v", name, err)
+		}
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("%s control envelope remained after removal: %v", name, err)
+		}
+	}
 }
 
 func TestPrivateElicitationEnvelopeWriteFailureStaysFailClosed(t *testing.T) {

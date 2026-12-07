@@ -321,6 +321,19 @@ func TestProtocolPrivateHistoryLaunchFailsClosedWithoutOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = client.Close() })
+	for _, method := range []string{http.MethodPost, http.MethodGet, http.MethodDelete} {
+		path := "/v1/claude-hook-payload?kind=interaction-request&id=request-1"
+		body := ""
+		if method == http.MethodPost {
+			path = "/v1/claude-hook-payload"
+			body = `{"kind":"interaction-request","id":"request-1","payload":{"question":"synthetic"}}`
+		}
+		resp := authenticatedRequest(t, client, method, path, body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusNotFound {
+			t.Fatalf("unsupported Claude hook %s status = %d, want 404", method, resp.StatusCode)
+		}
+	}
 	private := false
 	_, err = client.Launch(context.Background(), LaunchRequest{NodeID: "node", Agent: "codex", Dir: "/synthetic", SaveHistory: &private})
 	if err == nil || !strings.Contains(err.Error(), "private history is unsupported") {

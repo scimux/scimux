@@ -119,6 +119,10 @@ func TestGenieSessionEventsUsesSavedLogOrFencedWorkerMemory(t *testing.T) {
 	if _, err := a.genieSessionEvents(g, "node-private"); !errors.Is(err, errGenieHistoryUnavailable) {
 		t.Fatalf("missing worker = %v", err)
 	}
+	a.workers = &workerManager{}
+	if _, err := a.genieSessionEvents(g, "node-private"); !errors.Is(err, errGenieHistoryUnavailable) {
+		t.Fatalf("unmanaged private node = %v", err)
+	}
 	a.workers = &workerManager{entries: map[string]*workerEntry{"node-private": {capabilities: map[string]bool{}}}}
 	if _, err := a.genieSessionEvents(g, "node-private"); !errors.Is(err, errGenieHistoryUnavailable) {
 		t.Fatalf("missing capability = %v", err)

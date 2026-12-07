@@ -700,6 +700,13 @@ func TestPrivateClaudeTypedReadersFailClosedWithoutLiveOwner(t *testing.T) {
 	if _, ok := readStandingQuestion(bundle, missingStanding.ID); ok {
 		t.Fatal("content-free standing envelope hydrated without its RAM payload")
 	}
+	malformedStandingPath := filepath.Join(bundle, "perm", "interact", "standing", "malformed-standing.json")
+	if err := writeClaudePermFileBytes(malformedStandingPath, []byte("{")); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := readStandingQuestion(bundle, "malformed-standing"); ok {
+		t.Fatal("malformed standing envelope was accepted as an ordinary record")
+	}
 	if err := publishInteractionRequest(bundle, claudePermissionEvent{SessionID: hookSIDOwn, ToolName: "AskUserQuestion"}, id, claudeInteractionModel{Tool: "AskUserQuestion", Original: json.RawMessage(`{"question":"synthetic"}`)}, time.Now(), time.Minute); err != nil {
 		t.Fatal(err)
 	}
@@ -794,6 +801,42 @@ func TestPrivateClaudeTypedReadersFailClosedWithoutLiveOwner(t *testing.T) {
 	}
 	if got := readClaudeElicitationFiles(bundle, time.Now()); len(got) != 0 {
 		t.Fatalf("elicitation payload survived worker loss: %#v", got)
+	}
+}
+
+func TestClaudePermissionPayloadIdentityAndTypeStayBoundToCanonicalPaths(t *testing.T) {
+	bundle := filepath.Join(t.TempDir(), "synthetic-hook")
+	requestPath := filepath.Join(bundle, "perm", "req", "request-1.json")
+	answerPath := filepath.Join(bundle, "perm", "ans", "answer-1.json")
+	for _, tc := range []struct {
+		path, dir, wantID string
+		valid             bool
+	}{
+		{requestPath, "req", "request-1", true},
+		{answerPath, "ans", "answer-1", true},
+		{filepath.Join(bundle, "perm", "other", "request-1.json"), "req", "", false},
+		{filepath.Join(bundle, "perm", "req", "bad..id.json"), "req", "", false},
+		{filepath.Join(bundle, "perm", "req", "request-1.txt"), "req", "", false},
+	} {
+		gotBundle, gotID, ok := permissionPayloadIdentity(tc.path, tc.dir)
+		if ok != tc.valid || (ok && (gotBundle != bundle || gotID != tc.wantID)) {
+			t.Fatalf("permission identity(%q, %q) = %q %q %v", tc.path, tc.dir, gotBundle, gotID, ok)
+		}
+	}
+	for _, tc := range []struct {
+		path string
+		v    any
+		kind string
+		ok   bool
+	}{
+		{requestPath, claudePermRequest{ID: "request-1"}, "permission-request", true},
+		{answerPath, claudePermAnswer{ID: "answer-1"}, "permission-answer", true},
+		{requestPath, claudeVisibleEpoch{Epoch: "epoch-1"}, "", false},
+	} {
+		_, _, kind, ok := permissionPayloadKind(tc.path, tc.v)
+		if kind != tc.kind || ok != tc.ok {
+			t.Fatalf("permission payload kind(%q, %T) = %q %v", tc.path, tc.v, kind, ok)
+		}
 	}
 }
 

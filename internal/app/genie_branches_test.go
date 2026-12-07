@@ -341,6 +341,34 @@ func TestGenieBranchCoverageForAbsentRuntimeNodeAndStoreOutcomes(t *testing.T) {
 	}
 }
 
+func TestPrivateGenieRetiredNodeOwnershipIsRecordedOnce(t *testing.T) {
+	a := newTestApp(t, &fakeTmux{})
+	private := false
+	g, err := a.createGenie(genieInput{Name: "Quiet", Harness: "codex", SaveHistory: &private})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.setGenieNodeID(g.ID, "synthetic-private-node"); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.setGenieNodeID(g.ID, "synthetic-private-node"); err != nil {
+		t.Fatal(err)
+	}
+	f, err := a.readGenieFile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := 0
+	for _, id := range f.PrivateNodes {
+		if id == "synthetic-private-node" {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("private ownership history contains the node %d times: %v", count, f.PrivateNodes)
+	}
+}
+
 func TestGenieAskFreshConfigurationRejectsDamagedAndMissingRecords(t *testing.T) {
 	a := newTestApp(t, &fakeTmux{})
 	g, err := a.createGenie(genieInput{Name: "Ada", Harness: "codex"})

@@ -251,11 +251,14 @@ func TestBoundPathWriterUsesOnlyTheCurrentWorkerMemory(t *testing.T) {
 
 func TestMemoryAppendKeepsNonClearSourceOnCurrentPage(t *testing.T) {
 	m := NewMemory()
+	if err := m.Append(Event{T: "assistant", Text: "synthetic answer without source"}); err != nil {
+		t.Fatal(err)
+	}
 	if err := m.Append(Event{T: "source", Source: &SourceEvent{Reason: "synthetic-relink"}}); err != nil {
 		t.Fatal(err)
 	}
 	events := m.Events()
-	if len(events) != 1 || events[0].Source == nil || events[0].Source.Reason != "synthetic-relink" {
+	if len(events) != 2 || events[0].Source != nil || events[0].Text != "synthetic answer without source" || events[1].Source == nil || events[1].Source.Reason != "synthetic-relink" {
 		t.Fatalf("non-clear source event = %+v", events)
 	}
 }

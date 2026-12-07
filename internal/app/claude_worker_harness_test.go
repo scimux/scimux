@@ -538,6 +538,37 @@ func TestClaudeSessionHarnessPrivateHistoryKeepsWriterEventsInWorkerMemory(t *te
 	}
 }
 
+func TestClaudeSessionHarnessSavedHistoryKeepsDurableWriter(t *testing.T) {
+	a := newTestApp(t, &fakeTmux{capture: "starting"})
+	a.claudeReadyTimeout = 0
+	h := testClaudeSessionHarness(a, "saved-worker")
+	saved := true
+	request := sessionworker.LaunchRequest{
+		NodeID: "saved-worker", Agent: "claude", Title: "Saved", Prompt: "synthetic prompt",
+		Dir: a.home, SaveHistory: &saved, Warm: true,
+	}
+	if _, err := h.Launch(context.Background(), request); err != nil {
+		t.Fatalf("saved Launch: %v", err)
+	}
+	if h.memoryLog != nil {
+		t.Fatal("saved Claude policy allocated a private memory buffer")
+	}
+	if err := os.MkdirAll(filepath.Dir(a.sessionLogPath(h.nodeID)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	want := sessionlog.Event{T: "assistant", Text: "synthetic saved answer"}
+	if err := h.AppendSessionEvent(context.Background(), want); err != nil {
+		t.Fatal(err)
+	}
+	got := sessionlog.ReadEvents(a.sessionLogPath(h.nodeID))
+	if len(got) == 0 || got[len(got)-1].Text != want.Text {
+		t.Fatalf("saved Claude event was not durable: %+v", got)
+	}
+	if err := h.Stop(context.Background(), true); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestClaudeSessionHarnessPrivateLaunchRejectsConflictingMemoryOwner(t *testing.T) {
 	a := newTestApp(t, &fakeTmux{})
 	h := testClaudeSessionHarness(a, "bound-private")
