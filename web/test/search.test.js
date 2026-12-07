@@ -5636,10 +5636,11 @@ test("Genie feed polls preserve reader position and follow new content only near
   let askCount = 0;
   let answerReads = 0;
   const firstAskDeltas = [
-    { answers: [{ seq: 1, text: "First long answer" }], next: 1, busy: true },
-    { answers: [], next: 1, busy: true },
-    { answers: [{ seq: 2, text: "Second long answer" }], next: 2, busy: true },
-    { answers: [{ seq: 3, text: "Third long answer" }], next: 3, busy: true },
+    { answers: [{ seq: 1, text: "First long answer" }], next: 1, busy: false },
+    { answers: [], next: 1, busy: false },
+    { answers: [], next: 1, busy: false },
+    { answers: [{ seq: 2, text: "Second long answer" }], next: 2, busy: false },
+    { answers: [{ seq: 3, text: "Third long answer" }], next: 3, busy: false },
     { answers: [{ seq: 4, text: "Fourth long answer" }], next: 4, busy: false },
   ];
   const h = createFeature({ extraDeps: { api: async path => {
@@ -5692,25 +5693,36 @@ test("Genie feed polls preserve reader position and follow new content only near
 
   feed.scrollTop = 90;
   const priorReads = answerReads;
-  h.flush(800); await settle();
-  assert.ok(answerReads > priorReads, "the idle poll completed");
+  h.flush(1000); await settle();
+  assert.equal(answerReads, priorReads + 1, "one completed idle answer read ran after 1000ms");
   assert.equal(feed.scrollTop, 90, "an unchanged poll leaves the reader's position alone");
 
+  // Even within the shared 80px tolerance, an unchanged idle read must not
+  // snap a reader who has moved slightly up from the bottom.
+  feed.scrollTop = feed.scrollHeight - feed.clientHeight - 40;
+  const nearBottomTop = feed.scrollTop;
+  const beforeNearBottomRead = answerReads;
+  h.flush(1000); await settle();
+  assert.equal(answerReads, beforeNearBottomRead + 1, "a second completed idle answer read ran after 1000ms");
+  assert.equal(feed.scrollTop, nearBottomTop,
+    "an unchanged poll preserves a small upward scroll inside the near-bottom tolerance");
+
   // A changed answer is appended while the reader is looking at older content.
-  h.flush(800); await settle();
+  feed.scrollTop = 90;
+  h.flush(1000); await settle();
   assert.match(feed.innerHTML, /Second long answer/);
   assert.equal(feed.scrollTop, 90, "content growth preserves an older reading position");
 
   // 79 px is inside chat.js's shared near-bottom tolerance; 80 px is outside it.
   feed.scrollTop = feed.scrollHeight - feed.clientHeight - 79;
-  h.flush(800); await settle();
+  h.flush(1000); await settle();
   assert.match(feed.innerHTML, /Third long answer/);
   assert.equal(feed.scrollTop, feed.scrollHeight - feed.clientHeight,
     "a reader inside the near-bottom tolerance follows appended content");
 
   const boundaryTop = feed.scrollHeight - feed.clientHeight - 80;
   feed.scrollTop = boundaryTop;
-  h.flush(800); await settle();
+  h.flush(1000); await settle();
   assert.equal(feed.scrollTop, boundaryTop,
     "the exact tolerance boundary remains with the reader");
   h.feature.close(); await settle();
