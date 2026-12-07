@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -301,6 +303,88 @@ func TestPrivateClaudeHookClientRefusesWorkerWithoutMemoryCapability(t *testing.
 	}
 	if err == nil || !private || !strings.Contains(err.Error(), "private Claude hook relay unsupported") {
 		t.Fatalf("unsupported private hook relay = client %v private %v err %v", client != nil, private, err)
+	}
+}
+
+func TestPrivateClaudeHookRelayCapabilityRequiresBothOptionalFeatures(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		have map[string]bool
+		want bool
+	}{
+		{name: "legacy compatible worker omits private history", have: map[string]bool{sessionworker.CapabilityClaudeHookMemoryV1: true}},
+		{name: "worker omits hook memory", have: map[string]bool{sessionworker.CapabilityPrivateHistoryV1: true}},
+		{name: "worker advertises both", have: map[string]bool{sessionworker.CapabilityPrivateHistoryV1: true, sessionworker.CapabilityClaudeHookMemoryV1: true}, want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := privateClaudeHookRelaySupported(tc.have); got != tc.want {
+				t.Fatalf("relay support = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestPrivateClaudeHookClientRejectsCompatibleHelloWithoutPrivateHistory(t *testing.T) {
+	data := t.TempDir()
+	if err := os.Chmod(data, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const nodeID = "legacy-compatible-owner"
+	bundle := filepath.Join(data, "bundle")
+	if err := os.Mkdir(bundle, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bundle, "private-history"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writePrivateHookCaps(t, bundle, claudeHookCapabilities{PrivateHistory: true, NodeID: nodeID, DataDir: data})
+
+	identity := sessionworker.Identity{WorkerID: "compatible-legacy-worker", Agent: "claude", Build: "synthetic"}
+	parent := t.TempDir()
+	socket := filepath.Join(parent, "worker.sock")
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	token := "synthetic-capability-token"
+	capabilities := sessionworker.CurrentCapabilities()
+	legacy := capabilities[:0]
+	for _, capability := range capabilities {
+		if capability != sessionworker.CapabilityPrivateHistoryV1 {
+			legacy = append(legacy, capability)
+		}
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/hello", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Scimux-Worker-Token") != token {
+			http.Error(w, "unauthenticated", http.StatusUnauthorized)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(sessionworker.Hello{
+			Identity: identity, Major: sessionworker.ProtocolMajor, Minor: sessionworker.ProtocolMinor, Capabilities: legacy,
+		})
+	})
+	server := &http.Server{Handler: mux}
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(func() { _ = server.Close() })
+	registration, err := sessionworker.Claim(data, nodeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer registration.Close()
+	if err := registration.Publish(sessionworker.Locator{
+		Identity: identity, NodeID: nodeID, PID: os.Getpid(),
+		Link: sessionworker.Link{Socket: socket, Token: token},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	client, private, err := privateClaudeHookClient(bundle)
+	if client != nil {
+		_ = client.Close()
+	}
+	if err == nil || !private || !strings.Contains(err.Error(), "private Claude hook relay unsupported") {
+		t.Fatalf("compatible worker without optional private capability = client %v private %v err %v", client != nil, private, err)
 	}
 }
 

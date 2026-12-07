@@ -142,6 +142,25 @@ func TestMirrorUsesExplicitSavedWorkerPolicyWithoutPrivateFallback(t *testing.T)
 	}
 }
 
+func TestMirrorFallsThroughForAnUnmanagedNodeWithAWorkerManager(t *testing.T) {
+	a := mirrorTestApp(t)
+	a.workers = &workerManager{entries: map[string]*workerEntry{}}
+	transcriptPath := filepath.Join(t.TempDir(), "synthetic-unmanaged.jsonl")
+	appendFile(t, transcriptPath, claudeTurn("assistant", "synthetic saved answer", "unmanaged-turn"))
+	n := &Node{ID: "unmanaged-mirror", Agent: "claude", Transcript: transcriptPath}
+	a.syncMirror(n)
+	if a.workers.manages(n.ID) {
+		t.Fatal("fixture unexpectedly owns the node")
+	}
+	got := sessionlog.ReadEvents(a.sessionLogPath(n.ID))
+	for _, event := range got {
+		if event.Text == "synthetic saved answer" {
+			return
+		}
+	}
+	t.Fatalf("unmanaged saved node was not mirrored to the canonical log: %+v", got)
+}
+
 func TestPrivateMirrorBaselineWaitsForTranscriptAvailability(t *testing.T) {
 	a := mirrorTestApp(t)
 	const nodeID = "private-baseline-wait"

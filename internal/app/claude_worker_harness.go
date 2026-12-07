@@ -937,32 +937,44 @@ func privateClaudeHookClient(bundle string) (*sessionworker.Client, bool, error)
 	if err != nil || !private {
 		return nil, private, err
 	}
+	client, err := privateClaudeHookClientForPolicy(caps)
+	return client, true, err
+}
+
+// privateClaudeHookClientForPolicy carries the already-classified private
+// policy across the worker handshake. Re-reading the mutable bundle here
+// could downgrade an in-flight private operation after retirement races.
+func privateClaudeHookClientForPolicy(caps claudeHookCapabilities) (*sessionworker.Client, error) {
 	locator, err := sessionworker.Discover(caps.DataDir, caps.NodeID)
 	if err != nil {
-		return nil, true, fmt.Errorf("private Claude hook worker unavailable: %w", err)
+		return nil, fmt.Errorf("private Claude hook worker unavailable: %w", err)
 	}
 	client, have, err := connectWorker(locator)
 	if err != nil {
-		return nil, true, err
+		return nil, err
 	}
-	if !have[sessionworker.CapabilityPrivateHistoryV1] || !have[sessionworker.CapabilityClaudeHookMemoryV1] {
+	if !privateClaudeHookRelaySupported(have) {
 		_ = client.Close()
-		return nil, true, errors.New("private Claude hook relay unsupported by owner")
+		return nil, errors.New("private Claude hook relay unsupported by owner")
 	}
-	return client, true, nil
+	return client, nil
+}
+
+func privateClaudeHookRelaySupported(have map[string]bool) bool {
+	return have[sessionworker.CapabilityPrivateHistoryV1] && have[sessionworker.CapabilityClaudeHookMemoryV1]
 }
 
 func privateClaudeHookPut(bundle, kind, id string, payload []byte) (bool, error) {
-	_, private, policyErr := privateClaudeHookPolicy(bundle)
+	caps, private, policyErr := privateClaudeHookPolicy(bundle)
 	if policyErr != nil || !private {
 		return private, policyErr
 	}
 	if ram := claudeHookPayloadRAMFor(bundle, false); ram != nil {
 		return true, privateClaudePayloadPutLocal(bundle, kind, id, payload)
 	}
-	client, private, err := privateClaudeHookClient(bundle)
-	if err != nil || !private {
-		return private, err
+	client, err := privateClaudeHookClientForPolicy(caps)
+	if err != nil {
+		return true, err
 	}
 	defer client.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -971,7 +983,7 @@ func privateClaudeHookPut(bundle, kind, id string, payload []byte) (bool, error)
 }
 
 func privateClaudeHookRead(bundle, kind, id string) (bool, []byte, bool, error) {
-	_, private, policyErr := privateClaudeHookPolicy(bundle)
+	caps, private, policyErr := privateClaudeHookPolicy(bundle)
 	if policyErr != nil || !private {
 		return private, nil, false, policyErr
 	}
@@ -979,9 +991,9 @@ func privateClaudeHookRead(bundle, kind, id string) (bool, []byte, bool, error) 
 		payload, found := privateClaudePayloadReadLocal(bundle, kind, id)
 		return true, payload, found, nil
 	}
-	client, private, err := privateClaudeHookClient(bundle)
-	if err != nil || !private {
-		return private, nil, false, err
+	client, err := privateClaudeHookClientForPolicy(caps)
+	if err != nil {
+		return true, nil, false, err
 	}
 	defer client.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -991,7 +1003,7 @@ func privateClaudeHookRead(bundle, kind, id string) (bool, []byte, bool, error) 
 }
 
 func privateClaudeHookDelete(bundle, kind, id string) (bool, error) {
-	_, private, policyErr := privateClaudeHookPolicy(bundle)
+	caps, private, policyErr := privateClaudeHookPolicy(bundle)
 	if policyErr != nil || !private {
 		return private, policyErr
 	}
@@ -999,9 +1011,9 @@ func privateClaudeHookDelete(bundle, kind, id string) (bool, error) {
 		privateClaudePayloadDeleteLocal(bundle, kind, id)
 		return true, nil
 	}
-	client, private, err := privateClaudeHookClient(bundle)
-	if err != nil || !private {
-		return private, err
+	client, err := privateClaudeHookClientForPolicy(caps)
+	if err != nil {
+		return true, err
 	}
 	defer client.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)

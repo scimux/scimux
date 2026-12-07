@@ -1067,6 +1067,7 @@ export function createSearchFeature(deps){
   function renderGenieFeed(){
     const feed = root("searchfeed");
     if (!feed) return;
+    const stepsOpen = feed.querySelector(".geniesteps")?.open === true;
     const keepFocusedRow = fnav.zone === nav.ZONE_LIST && activeEl()?.dataset?.genieRow !== undefined;
     const rows = genieRows();
     const priorZone = fnav.zone;
@@ -1094,6 +1095,8 @@ export function createSearchFeature(deps){
         feed.prepend(genieProgressNode);
       }
     }
+    const steps = feed.querySelector(".geniesteps");
+    if (steps) steps.open = stepsOpen;
     if (genieState.answers.length && feed.scrollHeight !== undefined) feed.scrollTop = feed.scrollHeight;
     root("searchpanel").dataset.zone = fnav.zone;
     if (keepFocusedRow) focusZone();

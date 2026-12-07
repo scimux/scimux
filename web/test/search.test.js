@@ -5691,6 +5691,10 @@ test("Show steps preserves the user's expanded state across idle feed refreshes"
   h.flush(1000); await settle();
   assert.ok(answerPolls >= 2, "an idle poll refreshed the answer feed");
   assert.equal(disclosure.open, true, "refresh must preserve the user's expanded disclosure");
+  disclosure.open = false; // equivalent to the native summary collapsing
+  h.flush(1000); await settle();
+  assert.ok(answerPolls >= 3, "a second idle poll refreshed the answer feed");
+  assert.equal(disclosure.open, false, "refresh must preserve the user's collapsed disclosure");
 });
 
 test("Show steps deduplicates and orders new tool records in later deltas", async () => {
