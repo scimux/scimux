@@ -521,6 +521,35 @@ type privateMemoryWithoutAssetProc struct {
 	memory *sessionlog.Memory
 }
 
+func TestOneSessionPrivateRetryReusesCanonicalMemoryBinding(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "synthetic-private.jsonl")
+	memory := sessionlog.NewMemory()
+	unbind, err := sessionlog.BindMemoryWriter(path, memory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unbind()
+	p := &privateMemoryProc{contractProc: &contractProc{}, memory: memory}
+	h := &oneSessionHarness{nodeID: "retry-node", sessionLogPath: path, manager: p, memoryLog: memory, memoryUnbind: func() {}}
+	private := false
+	req := sessionworker.LaunchRequest{NodeID: "retry-node", Agent: "opencode", Dir: "/synthetic", SaveHistory: &private}
+	if _, err := h.Launch(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	if sessionlog.BoundMemoryWriter(path) != memory || h.memoryLog != memory || h.memoryUnbind == nil {
+		t.Fatal("private retry replaced or released the canonical memory owner")
+	}
+	if err := h.AppendSessionEvent(context.Background(), sessionlog.Event{T: "assistant", Text: "synthetic private retry"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := memory.Events(); len(got) != 1 || got[0].Text != "synthetic private retry" {
+		t.Fatalf("retry event did not reach the bound memory: %+v", got)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("private retry created a log file: %v", err)
+	}
+}
+
 func (p *privateMemoryWithoutAssetProc) SetMemoryLog(memory *sessionlog.Memory) { p.memory = memory }
 
 func TestOneSessionPrivateHistorySupportsManagersWithoutAssetCaptureHook(t *testing.T) {

@@ -76,6 +76,47 @@ func TestPrivateMirrorWithoutCurrentMemoryOwnerNeverFallsBackToDisk(t *testing.T
 	}
 }
 
+func TestPrivateMirrorRequiresMemoryAndSavedMirrorRebindsChangedPath(t *testing.T) {
+	a := mirrorTestApp(t)
+	a.geniesPath = filepath.Join(t.TempDir(), "genies.json")
+	if err := a.writeGenieFile(genieFile{}); err != nil {
+		t.Fatal(err)
+	}
+	transcriptPath := filepath.Join(t.TempDir(), "synthetic-transcript.jsonl")
+	appendFile(t, transcriptPath, claudeTurn("assistant", "synthetic answer", "t1"))
+	privateID := "private-no-memory"
+	a.mirrors[privateID] = &mirror{private: true, logw: &sessionlog.Writer{Path: filepath.Join(a.sessionsDir, "wrong.jsonl")}}
+	a.syncMirror(&Node{ID: privateID, Agent: "claude", Transcript: transcriptPath})
+	if got := a.mirrors[privateID]; got == nil || !got.private || got.logw == nil || got.logw.Memory != nil {
+		t.Fatalf("private mirror without a RAM owner changed policy: %#v", got)
+	}
+	if _, err := os.Stat(a.sessionLogPath(privateID)); !os.IsNotExist(err) {
+		t.Fatalf("private mirror without RAM wrote durable history: %v", err)
+	}
+
+	savedID := "saved-rebound"
+	stale := filepath.Join(a.sessionsDir, "stale.jsonl")
+	savedTranscript := filepath.Join(t.TempDir(), "synthetic-saved.jsonl")
+	appendFile(t, savedTranscript, claudeTurn("assistant", "synthetic saved answer", "t2"))
+	a.mirrors[savedID] = &mirror{logw: &sessionlog.Writer{Path: stale}}
+	a.syncMirror(&Node{ID: savedID, Agent: "claude", Transcript: savedTranscript})
+	got := a.mirrors[savedID]
+	if got == nil || got.private || got.logw == nil || got.logw.Path != a.sessionLogPath(savedID) {
+		t.Fatalf("saved mirror did not bind canonical path after slug/path change: %#v", got)
+	}
+	events := sessionlog.ReadEvents(a.sessionLogPath(savedID))
+	if len(events) < 3 || events[0].T != "meta" {
+		t.Fatalf("saved mirror canonical log header = %+v", events)
+	}
+	foundAnswer := false
+	for _, event := range events {
+		foundAnswer = foundAnswer || event.Text == "synthetic saved answer"
+	}
+	if !foundAnswer {
+		t.Fatalf("saved mirror lost transcript content after canonical rebind: %+v", events)
+	}
+}
+
 func TestMirrorUsesExplicitSavedWorkerPolicyWithoutPrivateFallback(t *testing.T) {
 	saved := true
 	for _, tc := range []struct {

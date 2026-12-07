@@ -977,6 +977,123 @@ func TestClaudePermissionPayloadIdentityAndTypeStayBoundToCanonicalPaths(t *test
 	}
 }
 
+func TestClaudeContentProjectionRequiresCanonicalPermissionPath(t *testing.T) {
+	bundle := t.TempDir()
+	visible := claudeVisibleEpoch{Epoch: "synthetic-epoch", Session: "synthetic-session", Title: "synthetic title"}
+	standing := claudeStandingQuestion{ID: "synthetic-question", SessionID: "synthetic-session", Status: standingOutstanding, Questions: []claudeStandingQuestionItem{{Text: "synthetic question"}}}
+	for _, tc := range []struct {
+		name string
+		path string
+		v    any
+	}{
+		{"visible wrong filename", filepath.Join(bundle, "perm", "epoch.json"), visible},
+		{"visible wrong directory", filepath.Join(bundle, "other", "visible.json"), visible},
+		{"standing wrong leaf directory", filepath.Join(bundle, "perm", "interact", "other", "question.json"), standing},
+		{"standing wrong parent directory", filepath.Join(bundle, "perm", "other", "standing", "question.json"), standing},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.MkdirAll(filepath.Dir(tc.path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := writeClaudePermFile(tc.path, tc.v); err != nil {
+				t.Fatal(err)
+			}
+			raw, err := os.ReadFile(tc.path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !json.Valid(raw) || len(raw) == 0 {
+				t.Fatalf("ordinary typed record was not written as valid JSON: %q", raw)
+			}
+		})
+	}
+}
+
+func TestClaudeHookPayloadHelpersFailClosedOnPolicyErrorsAndKeepLegacyMode(t *testing.T) {
+	legacy := t.TempDir()
+	if client, private, err := privateClaudeHookClient(legacy); err != nil || private || client != nil {
+		t.Fatalf("legacy client = %v %v %v", client != nil, private, err)
+	}
+	if private, err := privateClaudeHookPut(legacy, "notification", "synthetic-id", []byte(`{"message":"synthetic"}`)); err != nil || private {
+		t.Fatalf("legacy put = %v %v", private, err)
+	}
+	if private, payload, found, err := privateClaudeHookRead(legacy, "notification", "synthetic-id"); err != nil || private || found || len(payload) != 0 {
+		t.Fatalf("legacy read = %v %q %v %v", private, payload, found, err)
+	}
+	if private, err := privateClaudeHookDelete(legacy, "notification", "synthetic-id"); err != nil || private {
+		t.Fatalf("legacy delete = %v %v", private, err)
+	}
+	assertTreeOmitsCanary(t, legacy, `"message":"synthetic"`)
+
+	uncertain := t.TempDir()
+	if err := os.WriteFile(filepath.Join(uncertain, "private-history"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writePrivateHookCaps(t, uncertain, claudeHookCapabilities{PrivateHistory: true, Exec: "/synthetic/hook"})
+	for _, call := range []struct {
+		name string
+		run  func() (bool, error)
+	}{
+		{"client", func() (bool, error) {
+			c, p, e := privateClaudeHookClient(uncertain)
+			if c != nil {
+				_ = c.Close()
+			}
+			return p, e
+		}},
+		{"put", func() (bool, error) {
+			return privateClaudeHookPut(uncertain, "notification", "synthetic-id", []byte(`{"message":"private-canary"}`))
+		}},
+		{"delete", func() (bool, error) { return privateClaudeHookDelete(uncertain, "notification", "synthetic-id") }},
+	} {
+		t.Run(call.name, func(t *testing.T) {
+			if private, err := call.run(); !private || err == nil {
+				t.Fatalf("uncertain owner was not refused: private=%v err=%v", private, err)
+			}
+		})
+	}
+	if private, payload, found, err := privateClaudeHookRead(uncertain, "notification", "synthetic-id"); !private || err == nil || found || len(payload) != 0 {
+		t.Fatalf("uncertain read fell back: private=%v payload=%q found=%v err=%v", private, payload, found, err)
+	}
+	assertTreeOmitsCanary(t, uncertain, "private-canary")
+}
+
+func TestConfigureClaudeHookHistoryPolicyRejectsInitializerMarkerShapes(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		make func(string) error
+	}{
+		{"directory marker", func(path string) error { return os.Mkdir(path, 0o700) }},
+		{"permissive marker", func(path string) error {
+			if err := os.WriteFile(path, nil, 0o644); err != nil {
+				return err
+			}
+			return os.Chmod(path, 0o644)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newTestApp(t, &fakeTmux{})
+			a.claudeHooksRoot = t.TempDir()
+			hookID, nodeID := "synthetic-hook", "synthetic-node"
+			bundle := filepath.Join(a.claudeHooksDir(), hookID)
+			if err := os.MkdirAll(bundle, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := tc.make(filepath.Join(bundle, "private-history")); err != nil {
+				t.Fatal(err)
+			}
+			end := beginPrivateClaudeLaunch(a, nodeID)
+			defer end()
+			if err := a.configureClaudeHookHistoryPolicy(nodeID, hookID); err == nil {
+				t.Fatal("initializer accepted a non-regular or permissive private marker")
+			}
+			if _, err := os.Stat(filepath.Join(bundle, "capabilities.json")); !os.IsNotExist(err) {
+				t.Fatalf("failed marker validation published capabilities: %v", err)
+			}
+		})
+	}
+}
+
 func TestClaudeEnvelopeWritersHandleExistingTempAndRenameTargets(t *testing.T) {
 	dir := t.TempDir()
 	target := filepath.Join(dir, "record.json")

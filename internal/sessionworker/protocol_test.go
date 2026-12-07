@@ -304,6 +304,65 @@ func TestProtocolRoundTripCoversCurrentHarnessContract(t *testing.T) {
 
 type protocolHarnessWithoutPrivateHistory struct{ Harness }
 
+type protocolHookPayloadOnlyHarness struct{ Harness }
+
+func (h *protocolHookPayloadOnlyHarness) PutClaudeHookPayload(context.Context, string, string, json.RawMessage) error {
+	return nil
+}
+func (h *protocolHookPayloadOnlyHarness) ReadClaudeHookPayload(context.Context, string, string) (json.RawMessage, bool, error) {
+	return nil, false, nil
+}
+func (h *protocolHookPayloadOnlyHarness) DeleteClaudeHookPayload(context.Context, string, string) error {
+	return nil
+}
+
+func TestProtocolClaudeHookPayloadRoutesRequireAdvertisedCapabilities(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		h      Harness
+		remove string
+	}{
+		{name: "private history removed", h: &protocolHarness{}, remove: CapabilityPrivateHistoryV1},
+		{name: "hook memory absent for owner", h: &protocolHookPayloadOnlyHarness{Harness: &protocolHarness{}}, remove: CapabilityClaudeHookMemoryV1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parent, err := os.MkdirTemp("/tmp", "sw-hook-cap-")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.RemoveAll(parent) })
+			server, err := Listen(parent, Identity{WorkerID: "worker-hook-cap", Agent: "claude"}, tc.h)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = server.Close() })
+			caps := server.capabilities[:0]
+			for _, capability := range server.capabilities {
+				if capability != tc.remove {
+					caps = append(caps, capability)
+				}
+			}
+			server.capabilities = caps
+			client, err := NewClient(server.Link())
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = client.Close() })
+			for _, method := range []string{http.MethodPost, http.MethodGet, http.MethodDelete} {
+				path, body := "/v1/claude-hook-payload?kind=interaction-request&id=request-1", ""
+				if method == http.MethodPost {
+					path, body = "/v1/claude-hook-payload", `{"kind":"interaction-request","id":"request-1","payload":{"question":"synthetic"}}`
+				}
+				resp := authenticatedRequest(t, client, method, path, body)
+				_ = resp.Body.Close()
+				if resp.StatusCode != http.StatusNotFound {
+					t.Fatalf("%s with %s removed returned %d, want fail-closed 404", method, tc.remove, resp.StatusCode)
+				}
+			}
+		})
+	}
+}
+
 func TestProtocolPrivateHistoryLaunchFailsClosedWithoutOwner(t *testing.T) {
 	h := &protocolHarnessWithoutPrivateHistory{Harness: &protocolHarness{}}
 	parent, err := os.MkdirTemp("/tmp", "sw-")
