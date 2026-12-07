@@ -5708,6 +5708,8 @@ test("Genie feed polls preserve reader position and follow new content only near
   await settle();
   assert.equal(feed.scrollTop, boundaryTop,
     "the exact tolerance boundary remains with the reader");
+  h.feature.close(); await settle();
+  assert.equal(h.roots.searchoverlay.hidden, true, "closing the visit resets its lifecycle");
 });
 
 test("first Genie answer with no feed overflow remains visible without scroll movement", async () => {
