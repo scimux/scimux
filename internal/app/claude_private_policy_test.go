@@ -367,13 +367,13 @@ func TestEnsurePrivateSessionLogIdentityRejectsUncertainAndContentLogs(t *testin
 	if err := os.Mkdir(denied, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(denied, 0o000); err != nil {
+	loop := filepath.Join(denied, "log.jsonl")
+	if err := os.Symlink(filepath.Base(loop), loop); err != nil {
 		t.Fatal(err)
 	}
-	statErr := ensurePrivateSessionLogIdentity(filepath.Join(denied, "log.jsonl"), node)
-	_ = os.Chmod(denied, 0o700)
+	statErr := ensurePrivateSessionLogIdentity(loop, node)
 	if statErr == nil {
-		t.Fatal("unreadable canonical path did not fail closed")
+		t.Fatal("unresolvable canonical path did not fail closed")
 	}
 }
 
