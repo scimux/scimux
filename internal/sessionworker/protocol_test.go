@@ -453,6 +453,7 @@ func TestProtocolClaudeHookPayloadRelayIsAuthenticatedBoundedAndFailClosed(t *te
 	for _, raw := range []string{
 		`{"kind":"unknown","id":"request-1","payload":{"x":1}}`,
 		`{"kind":"interaction-request","id":"bad/id","payload":{"x":1}}`,
+		`{"kind":"interaction-request","id":"request-1"}`,
 		`{"kind":"interaction-request","id":"request-1","payload":not-json}`,
 	} {
 		resp := authenticatedRequest(t, client, http.MethodPost, "/v1/claude-hook-payload", raw)
@@ -472,6 +473,11 @@ func TestProtocolClaudeHookPayloadRelayIsAuthenticatedBoundedAndFailClosed(t *te
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("invalid hook delete identity status=%d", resp.StatusCode)
+	}
+	resp = authenticatedRequest(t, client, http.MethodDelete, "/v1/claude-hook-payload?kind=unknown&id=request-1", "")
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("invalid hook delete kind status=%d", resp.StatusCode)
 	}
 	h.hookErr = errors.New("synthetic relay owner unavailable")
 	if err := client.PutClaudeHookPayload(ctx, "interaction-request", "request-2", payload); err == nil {

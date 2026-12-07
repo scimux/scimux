@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -638,6 +639,20 @@ func TestPrivateClaudeTypedReadersFailClosedWithoutLiveOwner(t *testing.T) {
 	if _, ok := readClaudePermAnswer(filepath.Join(bundle, "perm", "ans", id+".json")); !ok {
 		t.Fatal("private answer did not hydrate while worker was live")
 	}
+	for _, kind := range []string{"permission-request", "permission-answer"} {
+		privateClaudePayloadDeleteLocal(bundle, kind, "missing-"+kind)
+		path := filepath.Join(bundle, "perm", map[string]string{"permission-request": "req", "permission-answer": "ans"}[kind], "missing-"+kind+".json")
+		if err := writeClaudePermFileBytes(path, []byte(`{"id":"missing-`+kind+`"}`)); err != nil {
+			t.Fatal(err)
+		}
+		if kind == "permission-request" {
+			if _, ok := readClaudePermRequestFile(path); ok {
+				t.Fatal("request without worker RAM payload was accepted")
+			}
+		} else if _, ok := readClaudePermAnswer(path); ok {
+			t.Fatal("answer without worker RAM payload was accepted")
+		}
+	}
 	for _, tc := range []struct {
 		kind string
 		path string
@@ -662,6 +677,20 @@ func TestPrivateClaudeTypedReadersFailClosedWithoutLiveOwner(t *testing.T) {
 	if _, ok := readStandingQuestion(bundle, id); !ok {
 		t.Fatal("private standing question did not hydrate while worker was live")
 	}
+	for _, tc := range []struct {
+		id, raw string
+	}{
+		{"foreign-standing", `{"id":"another-id","status":"outstanding"}`},
+		{"empty-standing-status", `{"id":"empty-standing-status","status":""}`},
+	} {
+		path := filepath.Join(bundle, "perm", "interact", "standing", tc.id+".json")
+		if err := writeClaudePermFileBytes(path, []byte(tc.raw)); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := readStandingQuestion(bundle, tc.id); ok {
+			t.Fatalf("standing envelope with invalid identity/status %q was accepted", tc.id)
+		}
+	}
 	missingStanding := claudeStandingQuestion{ID: "missing-standing", SessionID: hookSIDOwn, BundleID: filepath.Base(bundle), Tool: "AskUserQuestion", Digest: "synthetic", Status: standingOutstanding}
 	missingStandingPath := filepath.Join(bundle, "perm", "interact", "standing", missingStanding.ID+".json")
 	if err := writeClaudePermFile(missingStandingPath, missingStanding); err != nil {
@@ -677,6 +706,22 @@ func TestPrivateClaudeTypedReadersFailClosedWithoutLiveOwner(t *testing.T) {
 	if _, err := readInteractionRequest(bundle, id); err != nil {
 		t.Fatal(err)
 	}
+	privateClaudePayloadDeleteLocal(bundle, "interaction-request", id)
+	if _, err := readInteractionRequest(bundle, id); !errors.Is(err, errInteractionConflict) {
+		t.Fatalf("interaction request without worker payload error = %v", err)
+	}
+	if err := privateClaudePayloadPutLocal(bundle, "interaction-request", id, []byte(`{"id":"`+id+`"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := privateClaudePayloadPutLocal(bundle, "interaction-request", id, []byte(`[]`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readInteractionRequest(bundle, id); !errors.Is(err, errInteractionBadRequest) {
+		t.Fatalf("wrong-shaped private request error = %v", err)
+	}
+	if err := privateClaudePayloadPutLocal(bundle, "interaction-request", id, []byte(`{"id":"`+id+`"}`)); err != nil {
+		t.Fatal(err)
+	}
 	if err := privateClaudePayloadPutLocal(bundle, "interaction-request", "mismatch", []byte(`{"id":"other"}`)); err != nil {
 		t.Fatal(err)
 	}
@@ -688,6 +733,10 @@ func TestPrivateClaudeTypedReadersFailClosedWithoutLiveOwner(t *testing.T) {
 	}
 	if _, err := readInteractionAns(bundle, id); err != nil {
 		t.Fatal(err)
+	}
+	privateClaudePayloadDeleteLocal(bundle, "interaction-answer", id)
+	if _, err := readInteractionAns(bundle, id); !errors.Is(err, errInteractionConflict) {
+		t.Fatalf("interaction answer without worker payload error = %v", err)
 	}
 	const title = "synthetic title"
 	if err := writeClaudePermFile(filepath.Join(bundle, "perm", "visible.json"), claudeVisibleEpoch{Epoch: "epoch-1", Session: hookSIDOwn, Title: title}); err != nil {
