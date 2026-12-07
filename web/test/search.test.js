@@ -5991,6 +5991,57 @@ test("the inline Deny button sends the offered reject key", async () => {
   assert.ok(choices.every(([, opts]) => JSON.parse(opts.body).key === "n"));
 });
 
+test("an unchanged pending permission poll retains the Deny control node", async () => {
+  let polls = 0;
+  const calls = [];
+  const h = createFeature({ extraDeps: { api: async (path, opts = {}) => {
+    calls.push([path, opts]);
+    if (path === "/api/genies") return { genies: [{ name: "Ada", node_id: "permission-owner", default: true }] };
+    if (path.endsWith("/ask")) return {};
+    if (path.includes("/answers?")) {
+      polls++;
+      return { answers: [], busy: true, next: 0, pending_permission: {
+        request_id: "stable-deny", title: "write files", options: [{ key: "reject-key", kind: "reject" }],
+      } };
+    }
+    return {};
+  } } });
+  const feed = h.roots.searchfeed;
+  const originalHTML = Object.getOwnPropertyDescriptor(feed, "innerHTML");
+  let denyControl = null;
+  const replaceControl = html => {
+    denyControl = /data-genie-deny="reject-key"/.test(html)
+      ? { closest(selector){ return selector === "[data-genie-deny]" ? this : null; } } : null;
+  };
+  Object.defineProperty(feed, "innerHTML", {
+    configurable: true,
+    get(){ return originalHTML.get.call(feed); },
+    set(value){ originalHTML.set.call(feed, value); replaceControl(String(value)); },
+  });
+  const originalInsert = feed.insertAdjacentHTML.bind(feed);
+  feed.insertAdjacentHTML = (position, value) => {
+    originalInsert(position, value);
+    replaceControl(String(value));
+  };
+  const originalQuery = feed.querySelector.bind(feed);
+  feed.querySelector = selector => selector === "[data-genie-deny]"
+    ? denyControl : originalQuery(selector);
+  h.feature.bind(); h.feature.open(); await settle();
+  await inputSearch(h, "Ada: inspect files");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
+  await settle();
+  assert.ok(denyControl, "the pending permission renders its Deny control");
+  const initialDenyControl = denyControl;
+  h.flush(450); await settle();
+  assert.ok(polls >= 2, "the unchanged permission response was polled");
+  assert.strictEqual(denyControl, initialDenyControl, "unchanged polling must retain the actionable control node");
+  feed.dispatch("click", { target: denyControl });
+  await settle();
+  const denials = calls.filter(([path]) => path.endsWith("/key"));
+  assert.equal(denials.length, 1);
+  assert.equal(JSON.parse(denials[0][1].body).key, "reject-key");
+});
+
 test("permission and trust refusals stay visible without sending an unavailable action", async () => {
   for (const [nodeID, options] of [
     ["", []], ["33333333333333333333333333333333", [{ key: "y", kind: "allow" }]],
