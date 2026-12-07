@@ -9,6 +9,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/scimux/scimux/internal/sessionworker"
 )
 
 type restartAwareGenieProc struct{ *genieCountingProc }
@@ -598,5 +600,9 @@ func TestGenieWarmStartRefusesUncapableExistingPrivateWorker(t *testing.T) {
 	a.workers = &workerManager{entries: map[string]*workerEntry{n.ID: {capabilities: map[string]bool{}}}}
 	if _, err := a.genieWarmStartForTurn(g, false); err == nil || !strings.Contains(err.Error(), "private history unsupported") {
 		t.Fatalf("uncapable existing worker was reused: %v", err)
+	}
+	a.workers = &workerManager{entries: map[string]*workerEntry{n.ID: {capabilities: map[string]bool{sessionworker.CapabilityPrivateHistoryV1: true}}}}
+	if got, err := a.genieWarmStartForTurn(g, false); err != nil || got == nil || got.ID != n.ID {
+		t.Fatalf("capable existing private worker was not reused: node=%#v err=%v", got, err)
 	}
 }

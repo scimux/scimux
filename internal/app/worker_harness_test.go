@@ -447,6 +447,43 @@ func TestOneSessionHarnessRefusesPrivateHistoryWithoutMemoryManager(t *testing.T
 	}
 }
 
+type failingSessionWorkerKill struct {
+	*stubProc
+	err error
+}
+
+func (p *failingSessionWorkerKill) Kill(string) error { return p.err }
+
+func TestOneSessionStopRetainsPrivateBindingWhenOwnerDoesNotExit(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "private.jsonl")
+	memory := sessionlog.NewMemory()
+	unbind, err := sessionlog.BindMemoryWriter(path, memory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := &oneSessionHarness{
+		nodeID: "synthetic-private-node", sessionLogPath: path,
+		manager:   &failingSessionWorkerKill{stubProc: &stubProc{}, err: errors.New("synthetic kill refusal")},
+		memoryLog: memory, memoryUnbind: unbind, logw: &sessionlog.Writer{Path: path, Memory: memory},
+	}
+	if err := h.Stop(context.Background(), false); err == nil {
+		t.Fatal("stop ignored owner refusal")
+	}
+	if sessionlog.BoundMemoryWriter(path) != memory {
+		t.Fatal("failed stop released the live private event owner")
+	}
+	if err := h.AppendSessionEvent(context.Background(), sessionlog.Event{T: "assistant", Text: "synthetic live after failed stop"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(memory.Events()) != 1 {
+		t.Fatalf("failed stop lost live private event: %+v", memory.Events())
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("failed stop redirected private event to disk: %v", err)
+	}
+	unbind()
+}
+
 func TestOneSessionPrivateMemoryAppendRejectsInvalidProvenance(t *testing.T) {
 	h := &oneSessionHarness{nodeID: "private", memoryLog: sessionlog.NewMemory()}
 	h.logw = &sessionlog.Writer{Memory: h.memoryLog}

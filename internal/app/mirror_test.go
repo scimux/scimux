@@ -65,6 +65,7 @@ func TestPrivateMirrorWithoutCurrentMemoryOwnerNeverFallsBackToDisk(t *testing.T
 	if err := a.setGenieNodeID(g.ID, nodeID); err != nil {
 		t.Fatal(err)
 	}
+	a.mirrors[nodeID] = &mirror{private: true, logw: &sessionlog.Writer{Path: a.sessionLogPath(nodeID)}}
 	n := &Node{ID: nodeID, Agent: "claude", Transcript: filepath.Join(t.TempDir(), "synthetic-transcript.jsonl")}
 	a.syncMirror(n)
 	if got := a.mirrors[nodeID]; got == nil || !got.private || got.logw != nil {
@@ -72,6 +73,31 @@ func TestPrivateMirrorWithoutCurrentMemoryOwnerNeverFallsBackToDisk(t *testing.T
 	}
 	if _, err := os.Stat(a.sessionLogPath(nodeID)); !os.IsNotExist(err) {
 		t.Fatalf("unbound private mirror created a session log: %v", err)
+	}
+}
+
+func TestMirrorUsesExplicitSavedWorkerPolicyWithoutPrivateFallback(t *testing.T) {
+	saved := true
+	for _, tc := range []struct {
+		name   string
+		launch *sessionworker.LaunchRequest
+	}{
+		{name: "saved", launch: &sessionworker.LaunchRequest{SaveHistory: &saved}},
+		{name: "legacy omitted", launch: nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := &privateHistoryHarness{state: sessionworker.State{Launch: tc.launch}}
+			workers, cleanup := privateHistoryWorker(t, h, true)
+			defer cleanup()
+			a := mirrorTestApp(t)
+			a.workers = workers
+			n := &Node{ID: "saved-mirror-node", Agent: "claude"}
+			a.syncMirror(n)
+			got := a.mirrors[n.ID]
+			if got == nil || got.private || got.logw != nil {
+				t.Fatalf("saved/legacy worker policy selected a private writer without a transcript: %#v", got)
+			}
+		})
 	}
 }
 
