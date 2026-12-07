@@ -42,7 +42,7 @@ test("search.js exports factory and pure helpers; no later-feature imports", () 
   assert.doesNotMatch(searchSrc, /from "\.\/polling\.js"/);
   assert.doesNotMatch(searchSrc, /from "\.\/app\.js"/);
   assert.doesNotMatch(searchSrc, /from "\.\/notes\.js"/);
-  assert.doesNotMatch(searchSrc, /from "\.\/chat\.js"/);
+  assert.match(searchSrc, /import \{ nearBottom \} from "\.\/chat\.js"/);
   assert.doesNotMatch(searchSrc, /from "\.\/composer\.js"/);
   assert.doesNotMatch(searchSrc, /from "\.\/cards\.js"/);
   assert.doesNotMatch(searchSrc, /from "\.\/map\.js"/);
@@ -5597,6 +5597,8 @@ test("answer polling appends follow-ups in memory and keyboard, shortcut, and ta
     },
   } });
   h.roots.searchfeed.scrollHeight = 100;
+  h.roots.searchfeed.clientHeight = 100;
+  h.roots.searchfeed.scrollTop = 0;
   h.feature.bind();
   h.feature.open();
   await settle();
@@ -5639,10 +5641,11 @@ test("Genie feed polls preserve reader position and follow new content only near
     if (path.includes("/answers?")) {
       const after = new URLSearchParams(path.split("?")[1]).get("after");
       if (askCount === 0) return { answers: [], next: 0, busy: false };
-      if (after === "0") return { answers: [{ seq: 1, text: "First long answer" }], next: 1, busy: false };
-      if (after === "1") return askCount === 1 ? { answers: [], next: 1, busy: false }
-        : { answers: [{ seq: 2, text: "Second long answer" }], next: 2, busy: false };
-      if (after === "2") return { answers: [{ seq: 3, text: "Third long answer" }], next: 3, busy: false };
+      if (askCount === 1) return after === "0"
+        ? { answers: [{ seq: 1, text: "First long answer" }], next: 1, busy: false }
+        : { answers: [], next: 1, busy: false };
+      if (askCount === 2) return { answers: [{ seq: 2, text: "Second long answer" }], next: 2, busy: false };
+      if (askCount === 3) return { answers: [{ seq: 3, text: "Third long answer" }], next: 3, busy: false };
       return { answers: [{ seq: 4, text: "Fourth long answer" }], next: 4, busy: false };
     }
     return {};
@@ -5698,11 +5701,12 @@ test("Genie feed polls preserve reader position and follow new content only near
   assert.equal(feed.scrollTop, feed.scrollHeight - feed.clientHeight,
     "a reader inside the near-bottom tolerance follows appended content");
 
-  feed.scrollTop = feed.scrollHeight - feed.clientHeight - 80;
+  const boundaryTop = feed.scrollHeight - feed.clientHeight - 80;
+  feed.scrollTop = boundaryTop;
   await inputSearch(h, "and note the citations");
   h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
   await settle();
-  assert.equal(feed.scrollTop, feed.scrollHeight - feed.clientHeight - 80,
+  assert.equal(feed.scrollTop, boundaryTop,
     "the exact tolerance boundary remains with the reader");
 });
 
