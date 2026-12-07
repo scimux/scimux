@@ -5634,24 +5634,27 @@ test("answer polling appends follow-ups in memory and keyboard, shortcut, and ta
 
 test("Genie feed polls preserve reader position and follow new content only near the bottom", async () => {
   let askCount = 0;
+  let answerReads = 0;
+  const firstAskDeltas = [
+    { answers: [{ seq: 1, text: "First long answer" }], next: 1, busy: true },
+    { answers: [], next: 1, busy: true },
+    { answers: [{ seq: 2, text: "Second long answer" }], next: 2, busy: true },
+    { answers: [{ seq: 3, text: "Third long answer" }], next: 3, busy: true },
+    { answers: [{ seq: 4, text: "Fourth long answer" }], next: 4, busy: false },
+  ];
   const h = createFeature({ extraDeps: { api: async path => {
     if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
     if (path.endsWith("/warm")) return {};
     if (path.endsWith("/ask")) { askCount++; return {}; }
     if (path.includes("/answers?")) {
-      const after = new URLSearchParams(path.split("?")[1]).get("after");
+      answerReads++;
       if (askCount === 0) return { answers: [], next: 0, busy: false };
-      if (askCount === 1) return after === "0"
-        ? { answers: [{ seq: 1, text: "First long answer" }], next: 1, busy: false }
-        : { answers: [], next: 1, busy: false };
-      if (askCount === 2) return { answers: [{ seq: 2, text: "Second long answer" }], next: 2, busy: false };
-      if (askCount === 3) return { answers: [{ seq: 3, text: "Third long answer" }], next: 3, busy: false };
-      return { answers: [{ seq: 4, text: "Fourth long answer" }], next: 4, busy: false };
+      return firstAskDeltas.shift();
     }
     return {};
   } } });
   const feed = h.roots.searchfeed;
-  let height = 0;
+  let height = 200;
   let top = 0;
   Object.defineProperties(feed, {
     clientHeight: { configurable: true, value: 200 },
@@ -5660,7 +5663,7 @@ test("Genie feed polls preserve reader position and follow new content only near
       top = Math.min(top, Math.max(0, height - feed.clientHeight));
     } },
     scrollTop: { configurable: true, get: () => top, set: value => {
-      top = Math.max(0, Math.min(Number(value) || 0, Math.max(0, height - feed.clientHeight)));
+      top = Math.max(0, Math.min(Number(value), Math.max(0, height - feed.clientHeight)));
     } },
   });
   const innerHTML = Object.getOwnPropertyDescriptor(feed, "innerHTML");
@@ -5673,39 +5676,41 @@ test("Genie feed polls preserve reader position and follow new content only near
       feed.scrollHeight = count ? 200 + count * 700 : 0;
     },
   });
+  const insertAdjacentHTML = feed.insertAdjacentHTML;
+  feed.insertAdjacentHTML = function(position, value){
+    insertAdjacentHTML.call(feed, position, value);
+    feed.scrollHeight = feed.scrollHeight + 700;
+  };
 
   h.feature.bind(); h.feature.open(); await settle();
   await inputSearch(h, "Ada: explain the archive");
   h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
   await settle();
   assert.match(feed.innerHTML, /First long answer/);
-  assert.equal(feed.scrollTop, 700, "the first overflow answer is initially visible at the bottom");
+  assert.equal(feed.scrollTop, feed.scrollHeight - feed.clientHeight,
+    "the first overflow answer is initially visible at the bottom");
 
   feed.scrollTop = 90;
+  const priorReads = answerReads;
   h.flush(800); await settle();
+  assert.ok(answerReads > priorReads, "the idle poll completed");
   assert.equal(feed.scrollTop, 90, "an unchanged poll leaves the reader's position alone");
 
   // A changed answer is appended while the reader is looking at older content.
-  await inputSearch(h, "and summarize the references");
-  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
-  await settle();
+  h.flush(800); await settle();
   assert.match(feed.innerHTML, /Second long answer/);
   assert.equal(feed.scrollTop, 90, "content growth preserves an older reading position");
 
   // 79 px is inside chat.js's shared near-bottom tolerance; 80 px is outside it.
   feed.scrollTop = feed.scrollHeight - feed.clientHeight - 79;
-  await inputSearch(h, "and list the decisions");
-  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
-  await settle();
+  h.flush(800); await settle();
   assert.match(feed.innerHTML, /Third long answer/);
   assert.equal(feed.scrollTop, feed.scrollHeight - feed.clientHeight,
     "a reader inside the near-bottom tolerance follows appended content");
 
   const boundaryTop = feed.scrollHeight - feed.clientHeight - 80;
   feed.scrollTop = boundaryTop;
-  await inputSearch(h, "and note the citations");
-  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
-  await settle();
+  h.flush(800); await settle();
   assert.equal(feed.scrollTop, boundaryTop,
     "the exact tolerance boundary remains with the reader");
   h.feature.close(); await settle();
@@ -5724,7 +5729,7 @@ test("first Genie answer with no feed overflow remains visible without scroll mo
     clientHeight: { configurable: true, value: 200 },
     scrollHeight: { configurable: true, value: 200 },
     scrollTop: { configurable: true, get: () => top, set: value => {
-      top = Math.max(0, Math.min(Number(value) || 0, Math.max(0, feed.scrollHeight - feed.clientHeight)));
+      top = Math.max(0, Math.min(Number(value), Math.max(0, feed.scrollHeight - feed.clientHeight)));
     } },
   });
   h.feature.bind(); h.feature.open(); await settle();
