@@ -6,7 +6,7 @@ import { captureGenieContext, genieContextChip, plainSearchSeed, addContextToVis
 test("context capture labels sources and clips by Unicode characters", () => {
   const context = captureGenieContext({ kind: "selection", text: "é🙂x", note: "Draft plan", section: "Next", limit: 2 });
   assert.deepEqual(context, {
-    kind: "selection", text: "é🙂", note: "Draft plan", section: "Next", clipped: true,
+    kind: "selection", text: "é🙂", snapshotText: "é🙂x", note: "Draft plan", section: "Next", clipped: true,
     selected: true,
     label: "📝 Selection · Draft plan › Next (first 2 characters)",
     displayLabel: "📝 Selection · Draft plan › Next",
@@ -43,11 +43,12 @@ test("context helper fallbacks and ask metadata are bounded and serializable", (
   assert.equal(genieAskContext(null), undefined);
 
   const selection = captureGenieContext({
-    kind: "selection", text: "xy", note: "Plan", section: "Next", chat: "unused",
+    kind: "selection", text: "xyz", note: "Plan", section: "Next", chat: "unused",
     noteId: "note-a", sectionId: "section-a", originalBody: "xyz", start: 0, end: 2, limit: 2,
   });
-  assert.equal(selection.clipped, false);
-  assert.equal(genieContextChip(selection), "📝 Selection · Plan › Next");
+  assert.equal(selection.snapshotText, "xyz", "the visit keeps the full captured source separately from the bounded projection");
+  assert.equal(selection.clipped, true);
+  assert.equal(genieContextChip(selection), "📝 Selection · Plan › Next (first 2 characters)");
   assert.deepEqual(genieAskContext(selection), {
     kind: "selection", text: "xy", note: "Plan", section: "Next", chat: "unused",
   });

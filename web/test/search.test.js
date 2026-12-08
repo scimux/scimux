@@ -57,13 +57,15 @@ test("GW-16 Genie replacement hashes reuse the existing People SHA helper", () =
 
 test("GW-14 context chip bounds its label and keeps an accessible removal control", () => {
   const layout = readFileSync(join(__dirname, "../css/layout.css"), "utf8");
-  assert.match(searchSrc, /class="geniecontextlabel"/);
+  assert.match(searchSrc, /class="geniecontext-expand" data-context-expand/);
   assert.match(searchSrc, /class="geniecontextcut"/);
   assert.match(layout, /\.geniecontextcut \{ flex: none;[^}]*white-space: nowrap/s);
-  assert.match(searchSrc, /aria-label="Remove context \$\{esc\(contextState\.label\)\}"/);
-  assert.match(layout, /\.geniecontextchip \{[^}]*max-width: 46%/s);
-  assert.match(layout, /\.geniecontextlabel \{[^}]*flex: 1 1 0;[^}]*text-overflow: ellipsis/s);
-  assert.match(layout, /\.geniecontextremove \{ flex: none; \}/);
+  assert.match(searchSrc, /aria-label="Remove context \$\{esc\(src\)\}"/);
+  assert.match(searchSrc, /aria-description="\$\{esc\(src\)\}" title="\$\{esc\(src\)\}"/);
+  assert.match(layout, /\.geniecontext-expand \{[^}]*max-width: 46%/s);
+  assert.match(layout, /\.geniecontext-preview \{[^}]*text-overflow: ellipsis/s);
+  assert.match(layout, /\.geniecontext-remove \{ flex: none;/);
+  assert.match(searchSrc, /const expandable = contextState\.kind === "selection" \|\| contextState\.selected === true/);
 });
 
 test("constants: min/max/debounce/recents caps and labels", () => {
@@ -446,6 +448,7 @@ function makeRoots(){
   const searchfeed = el("div", { id: "searchfeed" });
   const searchbtn = el("button", { id: "searchbtn" });
   const searchtokens = el("div", { id: "searchtokens" });
+  const searchcontext = el("div", { id: "searchcontext" });
   const searchchooser = el("div", { id: "searchchooser" });
   const searchpreview = el("div", { id: "searchpreview" });
   const searchghost = el("span", { id: "searchghost" });
@@ -457,6 +460,7 @@ function makeRoots(){
   searchbar.appendChild(searchclose);
   searchfield.appendChild(searchtokens);
   searchfield.appendChild(searchinput);
+  searchfield.appendChild(searchcontext);
   searchpanel.appendChild(searchchooser);
   searchpanel.appendChild(searchfeed);
   searchpanel.appendChild(searchpreview);
@@ -479,7 +483,7 @@ function makeRoots(){
 
   return {
     roots: { searchoverlay, searchscrim, searchpanel, searchbar, searchcat, searchfield, searchinput, searchclose, searchfeed, searchbtn,
-      searchtokens, searchchooser, searchpreview, searchghost },
+      searchtokens, searchcontext, searchchooser, searchpreview, searchghost },
     document: documentRef,
   };
 }
@@ -2494,7 +2498,8 @@ test("G4 return from a note result gives fresh section context priority over its
   const requestCount = h.requests.length;
   h.feature.open(); await settle();
   assert.equal(h.roots.searchinput.value, "", "fresh section context starts with a plain empty query");
-  assert.match(h.roots.searchtokens.innerHTML, /Draft plan/);
+  assert.match(h.roots.searchcontext.innerHTML, /Draft plan/);
+  assert.doesNotMatch(h.roots.searchcontext.innerHTML, /data-context-expand/, "ordinary section context is not treated as selected text");
   assert.doesNotMatch(h.roots.searchtokens.innerHTML, /data-chip=/,
     "the restored filter chip is removed from the fresh context visit");
   assert.doesNotMatch(h.roots.searchfeed.innerHTML, /data-row=/,
@@ -2508,8 +2513,8 @@ test("selected message or draft context also starts a fresh Find visit", async (
   await typeQuery(h, "poller"); key(h, "ArrowDown"); key(h, "Enter");
   context = { kind: "draft", text: "fresh words", selected: true };
   h.feature.open(); await settle();
-  assert.equal(h.roots.searchinput.value, "fresh words", "the explicit selection seed wins over the saved query");
-  assert.match(h.roots.searchtokens.innerHTML, /Draft/);
+  assert.equal(h.roots.searchinput.value, "", "selection stays out of the visible query field");
+  assert.match(h.roots.searchcontext.innerHTML, /Draft/);
   h.feature.destroy();
 });
 
@@ -5098,7 +5103,11 @@ test("Enter freezes the submitted text while cold warm-up is held and ignores a 
   assert.equal(h.roots.searchinput.readOnly, true, "the accepted question locks before preparation awaits");
   h.roots.searchinput.value = " typed without Enter";
   h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
-  h.roots.searchtokens.dispatch("click", { target: { closest(selector){ return selector === "[data-context-remove]" ? this : null; } } });
+  const beforeExpansion = h.roots.searchinput.value;
+  h.roots.searchcontext.dispatch("click", { target: { closest(selector){ return selector === "[data-context-expand]" ? this : null; } } });
+  assert.equal(h.roots.searchinput.value, beforeExpansion, "a locked context cannot expand into the draft");
+  assert.match(h.roots.searchcontext.innerHTML, /data-context-expand[^>]*disabled/);
+  h.roots.searchcontext.dispatch("click", { target: { closest(selector){ return selector === "[data-context-remove]" ? this : null; } } });
   context = { kind: "selection", text: "later context", note: "Synthetic note", section: "Changed" };
   releaseWarm({}); await settle();
   const asks = calls.filter(([path]) => path.endsWith("/ask"));
@@ -6596,7 +6605,7 @@ test("Escape does not start a second stop while chip removal owns an active turn
   assert.equal(h.roots.searchoverlay.hidden, false, "chip removal leaves Find open");
 });
 
-test("opening Find with a selected note context seeds plain search and keeps a removable context chip", async () => {
+test("opening Find with selection searches invisibly and keeps a removable context chip", async () => {
   const calls = [];
   const h = createFeature({ extraDeps: {
     captureContext: () => ({ kind: "selection", text: "needle", note: "Draft plan", section: "Next", noteId: "note-a", sectionId: "sec-a", originalBody: "needle body", start: 0, end: 6 }),
@@ -6605,18 +6614,313 @@ test("opening Find with a selected note context seeds plain search and keeps a r
   h.feature.bind();
   h.feature.open();
   await settle();
-  assert.equal(h.roots.searchinput.value, "needle");
-  assert.match(h.roots.searchtokens.innerHTML, /Selection/);
-  assert.match(h.roots.searchtokens.innerHTML, /Draft plan/);
+  h.flush(0);
+  assert.equal(h.roots.searchinput.value, "");
+  assert.equal(h.document.activeElement, h.roots.searchinput, "the visible query field receives initial focus");
+  assert.ok(h.roots.searchfield.children.indexOf(h.roots.searchinput) < h.roots.searchfield.children.indexOf(h.roots.searchcontext),
+    "selection controls follow the input in DOM tab order");
+  assert.match(h.roots.searchcontext.innerHTML, /Selection/);
+  assert.match(h.roots.searchcontext.innerHTML, /Draft plan/);
   assert.doesNotMatch(JSON.stringify([...h.storage._map.entries()]), /needle|note-a|sec-a/);
   assert.equal(calls.filter(([path]) => String(path).endsWith("/ask")).length, 0, "capturing context never asks a Genie before Enter");
+  assert.match(h.roots.searchcontext.innerHTML, /data-context-expand/);
+  assert.match(h.roots.searchcontext.innerHTML, /data-context-remove/);
+  assert.equal((h.roots.searchcontext.innerHTML.match(/<button\b/g) || []).length, 2, "expand and remove are independent native controls");
   h.roots.searchinput.value = "own words";
   h.roots.searchinput.dispatch("input", { inputType: "insertText" });
   assert.equal(h.roots.searchinput.value, "own words", "typing replaces the seeded search query");
-  assert.match(h.roots.searchtokens.innerHTML, /Draft plan/, "context remains while the query changes");
+  assert.match(h.roots.searchcontext.innerHTML, /Draft plan/, "context remains while the query changes");
   const remove = { closest: selector => selector === "[data-context-remove]" ? remove : null };
-  h.roots.searchtokens.dispatch("click", { target: remove });
-  assert.doesNotMatch(h.roots.searchtokens.innerHTML, /Draft plan/, "the context chip can be removed");
+  h.roots.searchcontext.dispatch("click", { target: remove });
+  assert.doesNotMatch(h.roots.searchcontext.innerHTML, /Draft plan/, "the context chip can be removed");
+  assert.equal(h.roots.searchinput.value, "own words", "× preserves the typed question and inserts no selected text");
+});
+
+test("selected context preview and source description escape captured text", async () => {
+  const h = createFeature({ extraDeps: {
+    captureContext: () => ({ kind: "selection", text: "<script>&".repeat(8), note: "<b>Plan</b>", section: "Next" }),
+  } });
+  h.feature.bind(); h.feature.open(); await settle();
+  assert.match(h.roots.searchcontext.innerHTML, /&lt;script&gt;&amp;/);
+  assert.match(h.roots.searchcontext.innerHTML, /&lt;b&gt;Plan&lt;\/b&gt;/);
+  assert.doesNotMatch(h.roots.searchcontext.innerHTML, /<script>|<b>Plan/);
+});
+
+test("prefix controls stay before context in Tab order and unchanged renders retain context nodes", async () => {
+  const h = createFeature({ extraDeps: {
+    captureContext: () => ({ kind: "selection", text: "selected text", note: "Plan", section: "Next" }),
+  } });
+  const prefix = { focused: 0, focus(){ this.focused++; h.document.activeElement = this; } };
+  h.roots.searchtokens.querySelector = selector => selector === "button" ? prefix : null;
+  let writes = 0, html = "";
+  Object.defineProperty(h.roots.searchcontext, "innerHTML", {
+    configurable: true, get(){ return html; }, set(value){ writes++; html = value; },
+  });
+  h.feature.bind(); h.feature.open(); h.flush(0); await settle();
+  writes = 0;
+  h.document.activeElement = h.roots.searchclose;
+  let prevented = false;
+  h.roots.searchoverlay.dispatch("keydown", { key: "Tab", target: h.roots.searchclose, preventDefault(){ prevented = true; } });
+  assert.equal(prevented, true);
+  assert.equal(h.document.activeElement, prefix, "Tab from close wraps to the leading Genie/filter control");
+  prevented = false;
+  h.roots.searchoverlay.dispatch("keydown", { key: "Tab", shiftKey: true, target: prefix, preventDefault(){ prevented = true; } });
+  assert.equal(prevented, true, "reverse Tab from the first prefix control wraps to Close");
+  assert.equal(h.document.activeElement, h.roots.searchclose, "reverse wrap remains inside Find");
+  h.document.activeElement = h.roots.searchinput;
+  prevented = false;
+  h.roots.searchoverlay.dispatch("keydown", { key: "Tab", shiftKey: true, target: h.roots.searchinput, preventDefault(){ prevented = true; } });
+  assert.equal(prevented, false, "Shift+Tab from input follows native order back to the prefix chip");
+  const contextControl = { closest: () => null };
+  h.document.activeElement = contextControl;
+  h.roots.searchinput.value = "typed query";
+  h.roots.searchinput.dispatch("input", { target: h.roots.searchinput }); await settle();
+  assert.equal(writes, 0, "an unchanged poll paint does not replace focused context controls");
+  assert.equal(h.document.activeElement, contextControl);
+  h.feature.destroy();
+});
+
+test("Tab wrapping uses the input when the optional prefix mount or selector is unavailable", async () => {
+  for (const unavailable of ["mount", "selector"]){
+    const h = createFeature();
+    if (unavailable === "mount") {
+      h.roots.searchtokens.remove();
+      delete h.roots.searchtokens;
+    } else h.roots.searchtokens.querySelector = undefined;
+    h.feature.bind(); h.feature.open(); await settle();
+    let prevented = false;
+    h.document.activeElement = h.roots.searchinput;
+    h.roots.searchoverlay.dispatch("keydown", {
+      key: "Tab", shiftKey: true, target: h.roots.searchinput,
+      preventDefault(){ prevented = true; },
+    });
+    assert.equal(prevented, true, `Shift+Tab wraps to Close when the prefix ${unavailable} is unavailable`);
+    assert.equal(h.document.activeElement, h.roots.searchclose);
+    prevented = false;
+    h.roots.searchoverlay.dispatch("keydown", {
+      key: "Tab", target: h.roots.searchclose,
+      preventDefault(){ prevented = true; },
+    });
+    assert.equal(prevented, true, `Tab wraps to the input when the prefix ${unavailable} is unavailable`);
+    assert.equal(h.document.activeElement, h.roots.searchinput);
+    h.feature.destroy();
+  }
+});
+
+test("Escape while Find is closed leaves the background focus and Genie actions untouched", () => {
+  const calls = [];
+  const h = createFeature({ extraDeps: { api: async path => { calls.push(path); return {}; } } });
+  h.feature.bind();
+  const background = { focus(){ h.document.activeElement = this; } };
+  h.document.activeElement = background;
+  let prevented = false, stopped = false;
+  const escape = {
+    key: "Escape", target: h.document,
+    preventDefault(){ prevented = true; }, stopPropagation(){ stopped = true; },
+  };
+  for (const listener of h.document._listeners.keydown || []) listener.fn(escape);
+  assert.equal(h.roots.searchoverlay.hidden, true, "Escape does not open Find");
+  assert.equal(h.document.activeElement, background, "background focus remains where it was");
+  assert.equal(prevented, false, "closed-Find Escape remains native to the focused UI");
+  assert.equal(stopped, false);
+  assert.deepEqual(calls, [], "closed-Find Escape triggers no Genie stop or reset action");
+  h.feature.destroy();
+});
+
+test("Escape after a held answer reaches Find when a disabled UI click leaves focus on the document", async () => {
+  let releaseAsk;
+  const pendingAsk = new Promise(resolve => { releaseAsk = resolve; });
+  const calls = [];
+  let asked = false;
+  const h = createFeature({ fetch: () => new Promise(() => {}), extraDeps: {
+    captureContext: () => ({ kind: "selection", text: "x" }),
+    api: async path => {
+      calls.push(path);
+      if (path === "/api/genies") return { genies: [{ name: "Ada", default: false }] };
+      if (path.endsWith("/ask")) { asked = true; return pendingAsk; }
+      if (path.includes("/answers?")) return { answers: [], busy: asked, next: 0 };
+      return {};
+    },
+  } });
+  h.feature.bind(); h.feature.open(); await settle();
+  await inputSearch(h, "Ada: count files");
+  h.roots.searchoverlay.dispatch("keydown", { key: "ArrowUp", preventDefault(){}, stopPropagation(){} });
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", target: h.roots.searchinput, preventDefault(){}, stopPropagation(){} });
+  await settle();
+  assert.ok(calls.some(path => path.endsWith("/ask")), "the nonempty question is actually held by the Genie");
+  assert.equal(h.roots.searchinput.readOnly, true, "the busy question is locked");
+  assert.match(h.roots.searchcontext.innerHTML, /data-context-expand[^>]*disabled/, "the selection action is locked while the ask is held");
+  const expand = { closest: selector => selector === "[data-context-expand]" ? expand : null };
+  h.roots.searchcontext.dispatch("click", { target: expand });
+  assert.equal(h.roots.searchinput.value, "count files", "a forced event on the disabled button cannot expand the selection into the question");
+  h.roots.searchoverlay.contains = node => node === h.roots.searchinput || node === h.roots.searchcontext || node === h.roots.searchoverlay;
+  h.document.activeElement = h.roots.searchinput;
+  const insideEscape = { key: "Escape", target: h.document, preventDefault(){}, stopPropagation(){} };
+  for (const listener of h.document._listeners.keydown || []) listener.fn(insideEscape);
+  assert.equal(calls.filter(path => path.endsWith("/stop")).length, 0, "an Escape still inside Find is not routed twice");
+  assert.equal(h.roots.searchoverlay.hidden, false);
+  h.document.activeElement = {};
+  const escape = { key: "Escape", target: h.document, preventDefault(){}, stopPropagation(){} };
+  for (const listener of h.document._listeners.keydown || []) listener.fn(escape);
+  releaseAsk({}); await settle();
+  assert.equal(calls.filter(path => path.endsWith("/stop")).length, 1, "Escape interrupts the held answer");
+  assert.equal(calls.filter(path => path.endsWith("/reset")).length, 1, "the existing close path resets the Genie session");
+  assert.equal(h.roots.searchoverlay.hidden, true, "Escape closes Find after focus was lost");
+});
+
+test("implicit selection result jumps leave recents untouched while explicit questions are recorded", async () => {
+  const h = findFlow({ captureContext: () => ({ kind: "selection", text: "private synthetic selection" }) });
+  h.storage._map.set(RECENTS_KEY, JSON.stringify(["earlier query"]));
+  await settle();
+  h.roots.searchfeed.dispatch("click", { target: { closest: sel => sel === "[data-row]" ? { dataset: { row: "0" } } : null } });
+  assert.equal(h.storage.getItem(RECENTS_KEY), JSON.stringify(["earlier query"]), "jumping an implicit selection query does not write or replace recents");
+  const filter = findFlow({
+    captureContext: () => ({ kind: "selection", text: "private synthetic selection" }),
+    answers: [findAnswerFixture(), findAnswerFixture({ tokens: [
+      { key: "from", value: "2026-03-29", start: 0, end: 15, status: "ok" }] })],
+  });
+  filter.storage._map.set(RECENTS_KEY, JSON.stringify(["earlier query"]));
+  await settle();
+  await typeQuery(filter, "from:2026-03-29 ");
+  assert.match(filter.roots.searchtokens.innerHTML, /data-chip="0"/, "the filter is closed into its native chip");
+  filter.roots.searchfeed.dispatch("click", { target: { closest: sel => sel === "[data-row]" ? { dataset: { row: "0" } } : null } });
+  assert.deepEqual(JSON.parse(filter.storage.getItem(RECENTS_KEY)), ["from:2026-03-29", "earlier query"], "an explicit closed filter beside the selection remains a recent");
+  await typeQuery(h, "explicit synthetic question");
+  h.roots.searchfeed.dispatch("click", { target: { closest: sel => sel === "[data-row]" ? { dataset: { row: "0" } } : null } });
+  assert.deepEqual(JSON.parse(h.storage.getItem(RECENTS_KEY)), ["explicit synthetic question", "earlier query"], "an explicit query remains a recent");
+});
+
+test("browser-normalized unchanged context HTML retains native chip node identity and focus", async () => {
+  const h = createFeature({ extraDeps: { captureContext: () => ({ kind: "selection", text: "selected text" }) } });
+  let html = "", body = null, remove = null, writes = 0;
+  Object.defineProperty(h.roots.searchcontext, "innerHTML", {
+    configurable: true,
+    get(){ return html; },
+    set(value){
+      writes++;
+      // HTML serialization in browsers adds empty values to boolean/data attributes.
+      html = String(value).replace(/(\s(?:data-context-(?:expand|remove)|disabled))(?=[\s>])/g, '$1=""');
+      body = html.includes("data-context-expand") ? { closest: s => s === "[data-context-expand]" ? body : null } : null;
+      remove = html.includes("data-context-remove") ? { closest: s => s === "[data-context-remove]" ? remove : null } : null;
+    },
+  });
+  h.roots.searchcontext.querySelector = s => s === "[data-context-expand]" ? body : s === "[data-context-remove]" ? remove : null;
+  h.feature.bind(); h.feature.open(); h.flush(0); await settle();
+  const before = writes, beforeBody = body, beforeRemove = remove;
+  h.document.activeElement = beforeBody;
+  h.roots.searchinput.value = "question";
+  h.roots.searchinput.dispatch("input", { target: h.roots.searchinput }); await settle();
+  assert.equal(writes, before, "a poll with unchanged serialized HTML must not replace the controls");
+  assert.equal(h.roots.searchcontext.querySelector("[data-context-expand]"), beforeBody);
+  assert.equal(h.roots.searchcontext.querySelector("[data-context-remove]"), beforeRemove);
+  assert.equal(h.document.activeElement, beforeBody, "native focus survives the unchanged render");
+});
+
+test("nonselection Cut notice remains visible beside a shrinkable bounded label", () => {
+  const html = searchSrc;
+  assert.match(html, /class="geniecontext-static"/);
+  assert.match(html, /class="geniecontext-preview"/);
+  assert.match(html, /\$\{cutNotice\}/);
+  const css = readFileSync(join(__dirname, "../css/layout.css"), "utf8");
+  assert.match(css, /\.geniecontext-static \{[^}]*display: inline-flex/s);
+  assert.match(css, /\.geniecontextcut \{ flex: none;/);
+});
+
+test("implicit selection query returns after editing and removal clears only the hidden seed", async () => {
+  const urls = [];
+  const h = createFeature({ fetch: async url => { urls.push(String(url)); return { ok: true, json: async () => ({ groups: [] }) }; }, extraDeps: {
+    captureContext: () => ({ kind: "selection", text: "needle", note: "Plan", section: "Next" }),
+  } });
+  h.feature.bind(); h.feature.open(); await settle();
+  assert.ok(urls.some(url => url.includes("q=needle")));
+  h.roots.searchinput.value = "own words";
+  h.roots.searchinput.dispatch("input", { target: h.roots.searchinput }); h.flush(0); await settle();
+  assert.ok(urls.some(url => url.includes("q=own%20words")), "visible words replace the effective query");
+  h.roots.searchinput.value = "";
+  h.roots.searchinput.dispatch("input", { target: h.roots.searchinput }); await settle();
+  assert.ok(urls.some(url => url.includes("q=needle")), "clearing visible words restores the implicit selection query");
+  const remove = { closest: selector => selector === "[data-context-remove]" ? remove : null };
+  h.roots.searchcontext.dispatch("click", { target: remove }); await settle();
+  assert.equal(h.roots.searchcontext.innerHTML, "");
+  assert.equal(h.roots.searchinput.value, "");
+  assert.equal(urls.at(-1).includes("q=needle"), false, "removal clears the hidden query");
+});
+
+test("full captured selection over 8,000 characters expands after the typed question", async () => {
+  const full = "x".repeat(8201), calls = [];
+  const h = createFeature({ extraDeps: {
+    captureContext: () => ({ kind: "selection", text: full, note: "Plan", section: "Next" }),
+    api: async (path, opts = {}) => {
+      calls.push([path, opts]);
+      return {};
+    },
+  } });
+  h.feature.bind(); h.feature.open(); await settle();
+  assert.equal(h.roots.searchinput.value, "");
+  assert.match(h.roots.searchcontext.innerHTML, /…/);
+  h.roots.searchinput.value = "existing";
+  h.roots.searchinput.dispatch("input", { target: h.roots.searchinput }); await settle();
+  const expand = { closest: selector => selector === "[data-context-expand]" ? expand : null };
+  h.roots.searchcontext.dispatch("click", { target: expand });
+  assert.equal(h.roots.searchinput.value, `existing ${full}`);
+  assert.equal(h.roots.searchinput.value.length, 8210);
+  assert.equal(h.roots.searchinput.selectionStart, 8210);
+  assert.equal(calls.some(([path]) => path.endsWith("/ask")), false, "expansion never sends a question");
+  assert.equal(JSON.stringify([...h.storage._map.entries()]).includes(full), false, "the visit snapshot is never persisted");
+});
+
+test("context controls retain native Enter and Space behavior with a nonempty Genie question", async () => {
+  const calls = [], copied = [];
+  const h = createFeature({ extraDeps: {
+    captureContext: () => ({ kind: "selection", text: "selected text", note: "Plan", section: "Next" }),
+    api: async (path, opts = {}) => {
+      calls.push([path, opts]);
+      if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+      if (path.endsWith("/ask")) return {};
+      if (path.includes("/answers?")) return { answers: [{ seq: 1, text: "Synthetic answer" }], next: 1, busy: false };
+      return {};
+    },
+    copyText: text => copied.push(text),
+  } });
+  h.feature.bind(); h.feature.open(); await settle();
+  await inputSearch(h, "Ada: count files");
+  const expand = { closest: selector => selector === "[data-context-expand]" ? expand : null };
+  for (const key of ["Enter", " "]){
+    let prevented = false, stopped = false;
+    h.roots.searchoverlay.dispatch("keydown", { key, target: expand, preventDefault(){ prevented = true; }, stopPropagation(){ stopped = true; } });
+    assert.equal(prevented, false, `${key} remains native on the focused control`);
+    assert.equal(stopped, false);
+  }
+  assert.equal(calls.some(([path]) => path.endsWith("/ask")), false, "control keys do not submit the Genie question");
+  h.roots.searchoverlay.dispatch("keydown", { key: "ArrowDown", target: h.roots.searchinput, preventDefault(){}, stopPropagation(){} });
+  const remove = { closest: selector => selector === "[data-context-remove]" ? remove : null };
+  for (const target of [expand, remove]) for (const key of ["Enter", " "]){
+    let prevented = false;
+    h.roots.searchoverlay.dispatch("keydown", { key, target, preventDefault(){ prevented = true; }, stopPropagation(){} });
+    assert.equal(prevented, false);
+  }
+  assert.deepEqual(copied, [], "selected-answer Enter/Space on either native control never copies the answer");
+  assert.equal(calls.some(([path]) => path.endsWith("/ask")), false, "idle native control keys never send the question");
+  h.feature.destroy();
+});
+
+test("expanding selection appends normalized full text after the question without submitting", async () => {
+  const calls = [];
+  const h = createFeature({ extraDeps: {
+    captureContext: () => ({ kind: "selection", text: "selected\nsource", note: "Draft", section: "Next" }),
+    api: async (path, opts = {}) => { calls.push([path, opts]); return { genies: [{ name: "Ada", default: true }] }; },
+  } });
+  h.feature.bind(); h.feature.open(); await settle();
+  h.roots.searchinput.value = "existing question";
+  h.roots.searchinput.selectionStart = h.roots.searchinput.selectionEnd = h.roots.searchinput.value.length;
+  h.roots.searchinput.dispatch("input", { target: h.roots.searchinput }); await settle();
+  const body = { closest: selector => selector === "[data-context-expand]" ? body : null };
+  h.roots.searchcontext.dispatch("click", { target: body }); await settle();
+  assert.equal(h.roots.searchinput.value, "existing question selected source");
+  assert.equal(h.roots.searchinput.selectionStart, h.roots.searchinput.value.length);
+  assert.equal(h.document.activeElement, h.roots.searchinput);
+  assert.doesNotMatch(h.roots.searchcontext.innerHTML, /Selection/);
+  assert.equal(calls.some(([path]) => path.endsWith("/ask")), false, "expansion never submits a question");
 });
 
 test("G4f GW-10 a fresh explicit note selection wins over a saved Find visit", async () => {
@@ -6627,8 +6931,8 @@ test("G4f GW-10 a fresh explicit note selection wins over a saved Find visit", a
   h.feature.close(false);
   context = { kind: "selection", text: "needle", note: "Plan", section: "Next", noteId: "note-a", sectionId: "sec-a", originalBody: "needle", start: 0, end: 6 };
   h.feature.open(); await settle();
-  assert.equal(h.roots.searchinput.value, "needle");
-  assert.match(h.roots.searchtokens.innerHTML, /Selection/);
+  assert.equal(h.roots.searchinput.value, "");
+  assert.match(h.roots.searchcontext.innerHTML, /Selection/);
 });
 
 test("G4 GW-10 focused section context overrides a saved Find visit", async () => {
@@ -6640,8 +6944,8 @@ test("G4 GW-10 focused section context overrides a saved Find visit", async () =
   context = { kind: "section", text: "", note: "Draft plan", section: "Next", noteId: "note-a", sectionId: "sec-a", originalBody: "complete body" };
   h.feature.open(); await settle();
   assert.equal(h.roots.searchinput.value, "", "a fresh section context starts with an empty plain-search query");
-  assert.match(h.roots.searchtokens.innerHTML, /Draft plan/);
-  assert.match(h.roots.searchtokens.innerHTML, /Draft plan/);
+  assert.match(h.roots.searchcontext.innerHTML, /Draft plan/);
+  assert.match(h.roots.searchcontext.innerHTML, /Draft plan/);
 });
 
 test("G4f GW-11 a selected note seeds and immediately dispatches plain Find", async () => {
@@ -6659,16 +6963,14 @@ test("G4f GW-12 real text insertion replaces the seeded selection and preserves 
   } });
   h.feature.bind(); h.feature.open(); await settle();
   const input = h.roots.searchinput;
-  assert.equal(input.selectionStart, 0);
-  assert.equal(input.selectionEnd, 6);
-  input.dispatch("beforeinput", { inputType: "insertText", data: "own words" });
+  assert.equal(input.value, "");
   input.value = "own words"; input.selectionStart = input.selectionEnd = input.value.length;
   input.dispatch("input", { inputType: "insertText", data: "own words" }); await settle();
   assert.equal(input.value, "own words");
-  assert.match(h.roots.searchtokens.innerHTML, /Plan/, "typed text replaces the selected seed, not its context");
+  assert.match(h.roots.searchcontext.innerHTML, /Plan/, "typed text replaces the selected seed, not its context");
 });
 
-test("G4f selected search seed uses the browser selection range API", async () => {
+test("selection remains outside the editable field and does not create a replacement range", async () => {
   const h = createFeature({ extraDeps: {
     captureContext: () => ({ kind: "selection", text: "needle", note: "Plan", section: "Next" }),
   } });
@@ -6679,8 +6981,9 @@ test("G4f selected search seed uses the browser selection range API", async () =
     h.roots.searchinput.selectionEnd = end;
   };
   h.feature.bind(); h.feature.open(); await settle();
-  assert.deepEqual(range, [0, 6]);
-  assert.match(h.roots.searchtokens.innerHTML, /Plan/);
+  assert.equal(range, null);
+  assert.equal(h.roots.searchinput.value, "");
+  assert.match(h.roots.searchcontext.innerHTML, /Plan/);
 });
 
 test("a Genie ask carries bounded context only after Enter", async () => {
@@ -6709,8 +7012,8 @@ test("a Genie ask carries bounded context only after Enter", async () => {
 test("a clipped note context renders its bounded-context notice", async () => {
   const h = findFlow({ captureContext: () => ({ kind: "selection", text: "x".repeat(8001), note: "Draft", section: "Next" }) });
   await settle();
-  assert.match(h.roots.searchtokens.innerHTML, /class="geniecontextcut"/);
-  assert.match(h.roots.searchtokens.innerHTML, /Cut · 8,000/);
+  assert.match(h.roots.searchcontext.innerHTML, /class="geniecontextcut"/);
+  assert.match(h.roots.searchcontext.innerHTML, /Cut · 8,000/);
   h.feature.destroy();
 });
 
@@ -6721,10 +7024,10 @@ test("removing context from an active Genie clears its ask context without askin
     api: async (path, opts = {}) => { calls.push([path, opts]); return { genies: [{ name: "Ada", default: true }] }; },
   } });
   h.feature.bind(); h.feature.open(); await settle(); await inputSearch(h, "Ada:");
-  assert.match(h.roots.searchtokens.innerHTML, /Selection/);
+  assert.match(h.roots.searchcontext.innerHTML, /Selection/);
   const remove = { closest: selector => selector === "[data-context-remove]" ? remove : null };
-  h.roots.searchtokens.dispatch("click", { target: remove });
-  assert.doesNotMatch(h.roots.searchtokens.innerHTML, /Selection/);
+  h.roots.searchcontext.dispatch("click", { target: remove });
+  assert.doesNotMatch(h.roots.searchcontext.innerHTML, /Selection/);
   assert.equal(calls.some(([path]) => path.endsWith("/ask")), false);
   h.feature.destroy();
 });

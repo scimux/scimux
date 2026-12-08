@@ -882,6 +882,8 @@ export function createSearchFeature(deps){
   let genieProgressNode = null;
   let genieRenderedMode = null;
   let genieRenderedHTML = null;
+  let tokenRenderedHTML = null;
+  let contextRenderedHTML = null;
   let contextState = null;
   let contextSeed = "";
   let contextUndo = null;
@@ -1568,6 +1570,11 @@ export function createSearchFeature(deps){
     if (input && typeof input.focus === "function") input.focus();
   }
 
+  function firstPrefixControl(){
+    const tokens = root("searchtokens");
+    return tokens && typeof tokens.querySelector === "function" ? tokens.querySelector("button") : null;
+  }
+
   /* opts.nopop opens the overlay without its entry animations. The chat preview
      is drawn in this panel's own geometry, so returning from it reveals a
      surface that never moved: replaying searchpop would re-pop a stationary
@@ -1601,24 +1608,22 @@ export function createSearchFeature(deps){
     if (visit && !freshSelection) restoreVisit(visit);
     else {
       /* a new visit: its origin is frozen now (a dismissed visit already left the field empty) */
-      if (freshSelection) { fnav = { ...fnav, returnTo: null }; chips = []; localTokens = []; }
+      if (freshSelection) {
+        fnav = { ...nav.reRows(fnav, []).state, returnTo: null, chooser: null };
+        chips = []; localTokens = []; model = null; flat = [];
+      }
       origin = typeof d.origin === "function" ? d.origin() : null;
       visitNow = now();
       contextState = capturedContext ? captureGenieContext(capturedContext) : null;
       contextSeed = plainSearchSeed(contextState);
       const input = root("searchinput");
-      if (capturedContext) input.value = contextSeed;
-      if (contextSeed) {
-        /* Native typing and paste replace the selected seed while the context chip stays. */
-        if (typeof input.setSelectionRange === "function") input.setSelectionRange(0, contextSeed.length);
-        else { input.selectionStart = 0; input.selectionEnd = contextSeed.length; }
-      }
+      if (capturedContext) input.value = "";
       const val = composed();
-      if (freshSelection) runFind("", false);
-      if (normalizeSearchQuery(val).length < SEARCH_MIN && !bareCategory(val)) {
-        if (!freshSelection) { searchBlank(); renderAll(); }
-      }
-      else runFind(val, !!bareCategory(val));
+      if (freshSelection && val) { renderAll(); runFind(val, false); }
+      else if (normalizeSearchQuery(val).length < SEARCH_MIN && !bareCategory(val)) {
+        searchBlank();
+        renderAll();
+      } else runFind(val, !!bareCategory(val));
     }
     rAF(() => focusZone());
   }
@@ -1888,7 +1893,8 @@ export function createSearchFeature(deps){
   /* composed is the whole query text: the chips in order, then what the field
      holds. The server reads this; the field shows only the second part (G7-2). */
   function composed(){
-    return [...chips, fieldText()].map((s) => s.trim()).filter((s) => s !== "").join(" ");
+    const typed = [...chips, fieldText()].map((s) => s.trim()).filter((s) => s !== "").join(" ");
+    return typed || (contextState ? contextSeed : "");
   }
 
   /* fieldEdited reads what the field now says: the lexer's tokens, the chooser,
@@ -1996,16 +2002,40 @@ export function createSearchFeature(deps){
   function renderTokens(){
     const el = root("searchtokens");
     if (!el) return;
-    const cutNotice = contextState?.clipped ? `<span class="geniecontextcut">Cut · 8,000</span>` : "";
-    const contextChip = contextState
-      ? `<button type="button" class="geniecontextchip" data-context-remove aria-label="Remove context ${esc(contextState.label)}" title="${esc(contextState.label)}"><span class="geniecontextlabel">${esc(contextState.displayLabel)}</span>${cutNotice}<span class="geniecontextremove" aria-hidden="true"> ×</span></button>` : "";
     if (genieState) {
-      el.innerHTML = `<button type="button" class="geniechip" data-genie-remove aria-label="Remove ${esc(genieState.name)} Genie">${esc(genieState.name)}:<span aria-hidden="true"> ×</span></button>${contextChip}`;
+      const html = `<button type="button" class="geniechip" data-genie-remove aria-label="Remove ${esc(genieState.name)} Genie">${esc(genieState.name)}:<span aria-hidden="true"> ×</span></button>`;
+      if (tokenRenderedHTML !== html) el.innerHTML = html;
+      tokenRenderedHTML = html;
       return;
     }
     const q = composed();
     const current = model && model.q === q ? model.tokens : null;
-    el.innerHTML = contextChip + findTokensHTML(mergeFindTokens(localTokens, current).slice(0, chips.length), { zone: zoneName, esc });
+    const html = findTokensHTML(mergeFindTokens(localTokens, current).slice(0, chips.length), { zone: zoneName, esc });
+    if (tokenRenderedHTML !== html) el.innerHTML = html;
+    tokenRenderedHTML = html;
+  }
+
+  function renderContext(){
+    const el = root("searchcontext");
+    if (!el) return;
+    let html = "";
+    if (contextState){
+      const src = contextState.label;
+      const expandable = contextState.kind === "selection" || contextState.selected === true;
+      const snapshot = String(contextState.snapshotText ?? contextState.text ?? "");
+      const chars = Array.from(snapshot);
+      const preview = expandable
+        ? chars.slice(0, 40).join("") + (chars.length > 40 ? "…" : "")
+        : contextState.displayLabel;
+      const cutNotice = contextState.clipped ? `<span class="geniecontextcut">Cut · 8,000</span>` : "";
+      const disabled = genieState?.busy ? " disabled" : "";
+      const body = expandable
+        ? `<button type="button" class="geniecontext-expand" data-context-expand aria-label="Paste context: ${esc(src)}" aria-description="${esc(src)}" title="${esc(src)}"${disabled}><span class="geniecontext-preview">${esc(preview)}</span>${cutNotice}</button>`
+        : `<span class="geniecontext-static" title="${esc(src)}"><span class="geniecontext-preview">${esc(preview)}</span>${cutNotice}</span>`;
+      html = `${body}<button type="button" class="geniecontext-remove" data-context-remove aria-label="Remove context ${esc(src)}">×</button>`;
+    }
+    if (contextRenderedHTML !== html) el.innerHTML = html;
+    contextRenderedHTML = html;
   }
 
   function renderChooser(){
@@ -2198,6 +2228,7 @@ export function createSearchFeature(deps){
     const panel = root("searchpanel");
     if (panel) panel.dataset.zone = fnav.zone;
     renderTokens();
+    renderContext();
     renderChooser();
     renderGhost();
     const input = root("searchinput");
@@ -2334,7 +2365,8 @@ export function createSearchFeature(deps){
     const row = flat[i];
     if (!row) return;
     if (row.kind === "command") return startNew(row.text);
-    recordRecent(sent, storage);
+    const implicitSelectionQuery = !!contextSeed && !fieldText().trim() && chips.length === 0;
+    if (!implicitSelectionQuery) recordRecent(sent, storage);
     close();
     const t = findTarget(row);
     t.via = via;
@@ -2463,12 +2495,16 @@ export function createSearchFeature(deps){
   }
 
   function onOverlayKeydown(e){
+    if ((e.key === "Enter" || e.key === " ") && e.target && typeof e.target.closest === "function" &&
+        (e.target.closest("[data-context-expand]") || e.target.closest("[data-context-remove]"))) return;
     if (!genieState && completionKey(e)) return;
     if (e.key === "Tab"){
       const first = root("searchinput"), last = root("searchclose");
       const cur = activeEl();
-      if (e.shiftKey && cur === first){ e.preventDefault(); if (typeof last.focus === "function") last.focus(); }
-      else if (!e.shiftKey && cur === last){ e.preventDefault(); if (typeof first.focus === "function") first.focus(); }
+      const prefix = firstPrefixControl();
+      if (e.shiftKey && cur === prefix){ e.preventDefault(); if (typeof last.focus === "function") last.focus(); }
+      else if (e.shiftKey && cur === first && !prefix){ e.preventDefault(); if (typeof last.focus === "function") last.focus(); }
+      else if (!e.shiftKey && cur === last){ e.preventDefault(); const target = prefix || first; if (typeof target.focus === "function") target.focus(); }
       return;
     }
     if (!isOpen()) return;
@@ -2529,13 +2565,30 @@ export function createSearchFeature(deps){
     if (closest(e.target, "[data-context-remove]")) {
       contextState = null; contextSeed = "";
       if (genieState) genieState.context = null;
-      renderAll(); return;
+      if (!genieState) fieldEdited(caretOf(root("searchinput")), true, { keepOpen: true });
+      else renderAll();
+      return;
     }
     if (closest(e.target, "[data-genie-remove]")) { removeGenieChip(); return; }
     const x = closest(e.target, "[data-remove]");
     if (x){ removeChip(Number(x.dataset.remove)); return; }
     const c = closest(e.target, "[data-chip]");
     if (c) restoreChip(Number(c.dataset.chip));
+  }
+
+  function onContextClick(e){
+    if (closest(e.target, "[data-context-remove]")) return onTokensClick(e);
+    if (!closest(e.target, "[data-context-expand]") || genieState?.busy || !contextState) return;
+    const input = root("searchinput");
+    const snapshot = String(contextState.snapshotText ?? contextState.text ?? "").replace(/\r\n?|\n/g, " ");
+    const before = String(input.value || "").replace(/\s+$/u, "");
+    input.value = before ? `${before} ${snapshot}` : snapshot;
+    contextState = null;
+    contextSeed = "";
+    if (genieState) genieState.context = null;
+    setCaretEnd(input);
+    focusInput();
+    fieldEdited(input.value.length, true, { keepOpen: true });
   }
 
   function onPreviewClick(e){
@@ -2703,6 +2756,7 @@ export function createSearchFeature(deps){
       e.preventDefault(); open();
       return;
     }
+    if (e.key === "Escape" && isOpen() && !root("searchoverlay").contains(activeEl())) onOverlayKeydown(e);
     if (e.key === "/" && !e.metaKey && !e.ctrlKey && !e.altKey && !isOpen() &&
         !/^(INPUT|TEXTAREA|SELECT)$/.test(e.target && e.target.tagName) &&
         !(e.target && e.target.isContentEditable)){
@@ -2742,6 +2796,7 @@ export function createSearchFeature(deps){
     on(root("searchfeed"), "error", onFeedError, true);
     on(root("searchchooser"), "click", onChooserClick);
     on(root("searchtokens"), "click", onTokensClick);
+    on(root("searchcontext"), "click", onContextClick);
     if (root("searchpreview")) root("searchpreview").setAttribute("tabindex", "-1");
     on(root("searchpreview"), "click", onPreviewClick);
   }
