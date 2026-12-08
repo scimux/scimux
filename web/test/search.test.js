@@ -4922,7 +4922,7 @@ test("Genie answer navigation moves down from the focused bar into the selected 
   assert.equal(h.document.activeElement, h.roots.searchinput, "answer arrival keeps keyboard focus in the bar");
   keyFocused(h, "ArrowDown");
   assert.equal(h.roots.searchpanel.dataset.zone, "list");
-  assert.match(h.roots.searchfeed.innerHTML, /class="genieanswer selected"/);
+  assert.match(h.roots.searchfeed.innerHTML, /class="genieanswer bubble selected"/);
 });
 
 test("Genie selection remains focused and selected after a poll redraw; Enter and ⌘C copy", async () => {
@@ -5873,7 +5873,7 @@ test("Genie working indicator keeps its DOM identity while busy polls update con
   h.roots.searchoverlay.dispatch("keydown", { key: "ArrowDown", preventDefault(){}, stopPropagation(){} });
   assert.strictEqual(h.roots.searchfield.querySelector(".genieprogress"), firstPulse,
     "selection rendering leaves the running animation node attached");
-  assert.match(h.roots.searchfeed.innerHTML, /class="genieanswer selected"/);
+  assert.match(h.roots.searchfeed.innerHTML, /class="genieanswer bubble selected"/);
   h.flush(450); await settle();
   assert.strictEqual(h.roots.searchfield.querySelector(".genieprogress"), firstPulse,
     "an unchanged permission poll keeps the same working node attached");
@@ -6742,7 +6742,7 @@ test("Enter replaces only the selected note span through the hash guard and Undo
       if (path === "/api/genies") return { genies: [{ name: "Ada", default: true, node_id: "node-snapshot" }] };
       if (path.endsWith("/ask")) { asked = true; askCount++; return {}; }
       if (path.includes("/answers?")) return asked
-        ? { answers: [{ seq: 1, question: "rewrite", text: "X" }], next: 1, busy: false }
+        ? { answers: [{ seq: 1, question: "rewrite", text: "**bold**\n\n[site](https://example.test)" }], next: 1, busy: false }
         : { answers: [], next: 0, busy: false };
       return {};
     },
@@ -6758,14 +6758,14 @@ test("Enter replaces only the selected note span through the hash guard and Undo
   assert.equal(calls.length, 1, `calls=${JSON.stringify(calls)} toasts=${JSON.stringify(toasts)}`);
   assert.equal(calls[0][0], "note-a");
   assert.equal(calls[0][1], "sec-a");
-  assert.equal(calls[0][2], "abc X ghi");
+  assert.equal(calls[0][2], "abc **bold**\n\n[site](https://example.test) ghi", "replacement inserts original answer Markdown bytes");
   assert.equal(calls[0][3].length, 64, "the replacement carries a SHA-256 compare hash");
   assert.equal(calls[0][4], "node-snapshot", "the original saved Genie node binds its durable snapshot");
   assert.equal(askCount, 1, "replacement does not send an additional model turn");
   assert.equal(toasts[0][0], "Replaced · ");
   h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
   for (let i = 0; i < 200 && calls.length < 2; i++) await new Promise(resolve => setTimeout(resolve, 10));
-  assert.equal(calls[1][2], "abc X ghi", "a second replacement clears the prior Undo timer");
+  assert.equal(calls[1][2], "abc **bold**\n\n[site](https://example.test) ghi", "a second replacement clears the prior Undo timer");
   await toasts[1][1].onClick();
   for (let i = 0; i < 200 && calls.length < 3; i++) await new Promise(resolve => setTimeout(resolve, 10));
   assert.equal(calls[2][2], "abc def ghi", "Undo restores the exact original body");
@@ -7386,9 +7386,11 @@ test("Genie answer links retain native pointer and keyboard activation without r
   assert.equal(prevented, false, "Enter on a link is left to the browser");
   assert.deepEqual(copies, [], "link activation cannot copy the answer");
   const row = { dataset: { genieRow: "0" } };
-  const nested = { closest: selector => selector === "a" || selector === "a, button" ? link : selector === "[data-genie-row]" ? row : null };
-  h.roots.searchfeed.dispatch("click", { target: nested });
-  assert.deepEqual(copies, [], "clicking a nested link cannot run the answer row action");
+  for (const blocked of ["a", "pre", "table"]) {
+    const nested = { closest: selector => selector === blocked || (blocked === "a" && selector === "a, button") ? link : selector === "[data-genie-row]" ? row : null };
+    h.roots.searchfeed.dispatch("click", { target: nested });
+  }
+  assert.deepEqual(copies, [], "link activation and code/table scrolling cannot run the answer row action");
   assert.deepEqual(asks, ["question"], "link events never submit a question");
 });
 
@@ -7408,15 +7410,16 @@ test("selecting Genie answer text does not invoke its primary action", async () 
   const target = { closest: selector => selector === "a, button" || selector === "a" || selector === "button" ? null : selector === "[data-genie-row]" ? row : null };
   h.roots.searchfeed.dispatch("click", { target });
   assert.deepEqual(copies, [], "selected text is not copied by the row click");
+  delete h.document.getSelection;
 });
 
 test("Genie copies and note replacement use raw answer Markdown", async () => {
-  const copies = [], replacements = [];
+  const copies = [];
   let asked = false;
   const raw = "**bold**\n\n[site](https://example.test)";
   const h = createFeature({ extraDeps: {
     captureContext: () => ({ kind: "selection", text: "old", note: "Plan", section: "Next", noteId: "n", sectionId: "s", originalBody: "old", start: 0, end: 3 }),
-    copyText: text => copies.push(text), replaceNoteContext: async (...args) => replacements.push(args),
+    copyText: text => copies.push(text),
     api: async path => {
       if (path === "/api/genies") return { genies: [{ name: "Ada", default: true, node_id: "node-snapshot" }] };
       if (path.endsWith("/ask")) { asked = true; return {}; }
@@ -7428,7 +7431,4 @@ test("Genie copies and note replacement use raw answer Markdown", async () => {
   h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
   h.roots.searchoverlay.dispatch("keydown", { key: "c", metaKey: true, preventDefault(){}, stopPropagation(){} });
   assert.deepEqual(copies, [raw]);
-  h.roots.searchoverlay.dispatch("keydown", { key: "ArrowDown", preventDefault(){}, stopPropagation(){} });
-  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
-  assert.equal(replacements[0][2], raw, "replacement inserts the original Markdown bytes");
 });

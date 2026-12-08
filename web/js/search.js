@@ -49,6 +49,7 @@ import { parseGenieCommand, genieNameCompletion, genieBarAction, genieFeedHTML,
   captureGenieContext, plainSearchSeed, addContextToVisit, genieAskContext } from "./genie-bar.js";
 import { assetInlineHTML, isImageName, isTextName, fileFormatLabel } from "./asset-preview.js";
 import { sha256Hex } from "./people-preparation.js";
+import { activateBubble } from "./menu.js";
 import { nearBottom } from "./chat.js";
 
 /* ---------- public constants ---------- */
@@ -2471,6 +2472,7 @@ export function createSearchFeature(deps){
       return;
     }
     if (!isOpen()) return;
+    if (genieState && e.target && typeof e.target.closest === "function" && e.target.closest("a")) return;
     if (genieState) {
       if ((e.metaKey || e.ctrlKey) && !e.altKey && /^(c|C)$/.test(e.key)){
         e.preventDefault(); e.stopPropagation(); copyGenieAnswer(true); return;
@@ -2605,15 +2607,21 @@ export function createSearchFeature(deps){
       if (deny) { decideGeniePermission(false); return; }
       const trust = closest(t, "[data-genie-trust]");
       if (trust) { trustGenie(); return; }
+      if (closest(t, "a") || closest(t, "pre") || closest(t, "table")) return;
       const genieRow = closest(t, "[data-genie-row]");
       if (genieRow) {
-        const index = Number(genieRow.dataset.genieRow);
-        fnav = { ...fnav, zone: nav.ZONE_LIST, selected: index };
-        const row = genieRows()[index];
-        if (row?.kind === "answer") performGenieAction("copy");
-        else if (row?.kind === "permission") performGenieAction("allow");
-        else if (row?.kind === "trust") performGenieAction("trust");
-        renderAll();
+        const activate = () => {
+          const index = Number(genieRow.dataset.genieRow);
+          fnav = { ...fnav, zone: nav.ZONE_LIST, selected: index };
+          const row = genieRows()[index];
+          if (row?.kind === "answer") performGenieAction("copy");
+          else if (row?.kind === "permission") performGenieAction("allow");
+          else if (row?.kind === "trust") performGenieAction("trust");
+          renderAll();
+        };
+        if (genieRows()[Number(genieRow.dataset.genieRow)]?.kind === "answer")
+          activateBubble({ target: t, doc, win: d.window, activate });
+        else activate();
       }
       return;
     }

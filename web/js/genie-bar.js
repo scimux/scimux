@@ -4,7 +4,7 @@
  * module adds only the dynamic Genie names and ask: alias to that vocabulary.
  */
 import { keyCompletion, reservedFindWord } from "./find-query.js";
-import { esc as escDefault } from "./format.js";
+import { esc as escDefault, md } from "./format.js";
 
 function normalizedGenies(genies) {
   return Array.isArray(genies) ? genies.filter((g) => g && typeof g.name === "string" && g.name !== "") : [];
@@ -149,7 +149,7 @@ export function genieFeedHTML(state = {}, escape) {
     const questionText = typeof answer?.question === "string" ? answer.question.trim() : "";
     const question = questionText
       ? `<div class="geniequestion">${e(questionText)}</div>` : "";
-    return `<div class="genieanswergroup" role="group">${question}<button type="button" role="option" id="genie-answer-${i}" class="genieanswer${selected ? " selected" : ""}" data-genie-row="${i}" aria-selected="${selected}">${e(answer?.text || "")}</button></div>`;
+    return `<div class="genieanswergroup" role="group">${question}<div role="option" id="genie-answer-${i}" class="genieanswer bubble${selected ? " selected" : ""}" data-genie-row="${i}" tabindex="-1" aria-selected="${selected}">${md(answer?.text || "")}</div></div>`;
   }).join("");
   if (Number(state.steps) > 0) {
     const steps = Array.isArray(state.step_list) ? state.step_list : [];

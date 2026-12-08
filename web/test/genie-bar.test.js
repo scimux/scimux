@@ -131,8 +131,8 @@ test("Genie feed handles empty steps, absent choices, fallback labels, and unava
       { kind: "allow_always", key: "A" }, { kind: "reject_always", key: "D" },
     ] },
   }, text => `!${text}!`);
-  assert.match(defaults, /class="genieanswer selected"/);
-  assert.match(defaults, /class="genieanswer"/);
+  assert.match(defaults, /class="genieanswer bubble selected"/);
+  assert.match(defaults, /class="genieanswer bubble"/);
   assert.match(defaults, /!Step!/);
   assert.match(defaults, /data-genie-allow="!A!"/);
   assert.match(defaults, /data-genie-deny="!D!"/);
