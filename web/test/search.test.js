@@ -381,20 +381,6 @@ function el(tag, props = {}){
       child.parentElement = null;
       return child;
     },
-    insertAdjacentHTML(position, value){
-      assert.equal(position, "beforeend");
-      html = String(value);
-      if (node.id === "searchfeed") {
-        for (const child of node.children) { child.parentNode = null; child.parentElement = null; }
-        node.children = [];
-      }
-      if (node.id === "searchfeed" && /class="genieanswers"/.test(value)) {
-        const content = el("div", { className: "genieanswers" });
-        content.parentNode = node;
-        content.parentElement = node;
-        node.children.push(content);
-      }
-    },
     get _listeners(){ return listeners; },
   };
   Object.defineProperty(node, "innerHTML", {
@@ -5682,12 +5668,6 @@ test("Genie feed polls preserve reader position and follow new content only near
       feed.scrollHeight = count ? 200 + count * 700 : 0;
     },
   });
-  const insertAdjacentHTML = feed.insertAdjacentHTML;
-  feed.insertAdjacentHTML = function(position, value){
-    insertAdjacentHTML.call(feed, position, value);
-    feed.scrollHeight = feed.scrollHeight + 700;
-  };
-
   h.feature.bind(); h.feature.open(); await settle();
   await inputSearch(h, "Ada: explain the archive");
   h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
@@ -6195,11 +6175,6 @@ test("an unchanged pending permission poll retains the Deny control node", async
     get(){ return originalHTML.get.call(feed); },
     set(value){ originalHTML.set.call(feed, value); replaceControl(String(value)); },
   });
-  const originalInsert = feed.insertAdjacentHTML.bind(feed);
-  feed.insertAdjacentHTML = (position, value) => {
-    originalInsert(position, value);
-    replaceControl(String(value));
-  };
   const originalQuery = feed.querySelector.bind(feed);
   feed.querySelector = selector => selector === "[data-genie-deny]"
     ? denyControl : originalQuery(selector);
