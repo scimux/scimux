@@ -6680,6 +6680,53 @@ test("prefix controls stay before context in Tab order and unchanged renders ret
   h.feature.destroy();
 });
 
+test("Tab wrapping uses the input when the optional prefix mount or selector is unavailable", async () => {
+  for (const unavailable of ["mount", "selector"]){
+    const h = createFeature();
+    if (unavailable === "mount") {
+      h.roots.searchtokens.remove();
+      delete h.roots.searchtokens;
+    } else h.roots.searchtokens.querySelector = undefined;
+    h.feature.bind(); h.feature.open(); await settle();
+    let prevented = false;
+    h.document.activeElement = h.roots.searchinput;
+    h.roots.searchoverlay.dispatch("keydown", {
+      key: "Tab", shiftKey: true, target: h.roots.searchinput,
+      preventDefault(){ prevented = true; },
+    });
+    assert.equal(prevented, true, `Shift+Tab wraps to Close when the prefix ${unavailable} is unavailable`);
+    assert.equal(h.document.activeElement, h.roots.searchclose);
+    prevented = false;
+    h.roots.searchoverlay.dispatch("keydown", {
+      key: "Tab", target: h.roots.searchclose,
+      preventDefault(){ prevented = true; },
+    });
+    assert.equal(prevented, true, `Tab wraps to the input when the prefix ${unavailable} is unavailable`);
+    assert.equal(h.document.activeElement, h.roots.searchinput);
+    h.feature.destroy();
+  }
+});
+
+test("Escape while Find is closed leaves the background focus and Genie actions untouched", () => {
+  const calls = [];
+  const h = createFeature({ extraDeps: { api: async path => { calls.push(path); return {}; } } });
+  h.feature.bind();
+  const background = { focus(){ h.document.activeElement = this; } };
+  h.document.activeElement = background;
+  let prevented = false, stopped = false;
+  const escape = {
+    key: "Escape", target: h.document,
+    preventDefault(){ prevented = true; }, stopPropagation(){ stopped = true; },
+  };
+  for (const listener of h.document._listeners.keydown || []) listener.fn(escape);
+  assert.equal(h.roots.searchoverlay.hidden, true, "Escape does not open Find");
+  assert.equal(h.document.activeElement, background, "background focus remains where it was");
+  assert.equal(prevented, false, "closed-Find Escape remains native to the focused UI");
+  assert.equal(stopped, false);
+  assert.deepEqual(calls, [], "closed-Find Escape triggers no Genie stop or reset action");
+  h.feature.destroy();
+});
+
 test("Escape after a held answer reaches Find when a disabled UI click leaves focus on the document", async () => {
   let releaseAsk;
   const pendingAsk = new Promise(resolve => { releaseAsk = resolve; });
