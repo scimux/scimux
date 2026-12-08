@@ -7368,3 +7368,67 @@ test("note replacement reports unavailable hashing instead of sending a patch", 
     h.feature.destroy();
   }
 });
+
+
+test("Genie answer links retain native pointer and keyboard activation without row actions", async () => {
+  const copies = [], asks = [];
+  const h = createFeature({ extraDeps: { copyText: text => copies.push(text), api: async (path, opts = {}) => {
+    if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+    if (path.endsWith("/ask")) { asks.push(JSON.parse(opts.body).text); return {}; }
+    if (path.includes("/answers?")) return asks.length ? { answers: [{ seq: 1, text: "[open](https://example.test)" }], next: 1 } : { answers: [], next: 0 };
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle(); await inputSearch(h, "Ada: question");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  let prevented = false;
+  const link = { closest: selector => selector === "a" || selector === "a, button" ? link : null };
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", target: link, preventDefault(){ prevented = true; }, stopPropagation(){} });
+  assert.equal(prevented, false, "Enter on a link is left to the browser");
+  assert.deepEqual(copies, [], "link activation cannot copy the answer");
+  const row = { dataset: { genieRow: "0" } };
+  const nested = { closest: selector => selector === "a" || selector === "a, button" ? link : selector === "[data-genie-row]" ? row : null };
+  h.roots.searchfeed.dispatch("click", { target: nested });
+  assert.deepEqual(copies, [], "clicking a nested link cannot run the answer row action");
+  assert.deepEqual(asks, ["question"], "link events never submit a question");
+});
+
+test("selecting Genie answer text does not invoke its primary action", async () => {
+  const copies = [];
+  let asked = false;
+  const h = createFeature({ extraDeps: { copyText: text => copies.push(text), api: async path => {
+    if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+    if (path.endsWith("/ask")) { asked = true; return {}; }
+    if (path.includes("/answers?")) return asked ? { answers: [{ seq: 1, text: "select me" }], next: 1 } : { answers: [], next: 0 };
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle(); await inputSearch(h, "Ada: question");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  h.document.getSelection = () => ({ isCollapsed: false, toString: () => "select" });
+  const row = { dataset: { genieRow: "0" } };
+  const target = { closest: selector => selector === "a, button" || selector === "a" || selector === "button" ? null : selector === "[data-genie-row]" ? row : null };
+  h.roots.searchfeed.dispatch("click", { target });
+  assert.deepEqual(copies, [], "selected text is not copied by the row click");
+});
+
+test("Genie copies and note replacement use raw answer Markdown", async () => {
+  const copies = [], replacements = [];
+  let asked = false;
+  const raw = "**bold**\n\n[site](https://example.test)";
+  const h = createFeature({ extraDeps: {
+    captureContext: () => ({ kind: "selection", text: "old", note: "Plan", section: "Next", noteId: "n", sectionId: "s", originalBody: "old", start: 0, end: 3 }),
+    copyText: text => copies.push(text), replaceNoteContext: async (...args) => replacements.push(args),
+    api: async path => {
+      if (path === "/api/genies") return { genies: [{ name: "Ada", default: true, node_id: "node-snapshot" }] };
+      if (path.endsWith("/ask")) { asked = true; return {}; }
+      if (path.includes("/answers?")) return asked ? { answers: [{ seq: 1, text: raw }], next: 1 } : { answers: [], next: 0 };
+      return {};
+    },
+  } });
+  h.feature.bind(); h.feature.open(); await settle(); await inputSearch(h, "Ada: rewrite");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  h.roots.searchoverlay.dispatch("keydown", { key: "c", metaKey: true, preventDefault(){}, stopPropagation(){} });
+  assert.deepEqual(copies, [raw]);
+  h.roots.searchoverlay.dispatch("keydown", { key: "ArrowDown", preventDefault(){}, stopPropagation(){} });
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  assert.equal(replacements[0][2], raw, "replacement inserts the original Markdown bytes");
+});

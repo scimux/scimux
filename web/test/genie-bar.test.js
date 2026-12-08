@@ -162,3 +162,20 @@ test("ask remains the default Genie alias even though it is reserved", () => {
     name: "Ada", question: "query", via: "default",
   });
 });
+
+
+test("Genie answers render supported Markdown in a focusable block row", () => {
+  const html = genieFeedHTML({ answers: [{ seq: 9, text: "# Heading\n\n**bold** and *italic* with `code`\n\n- one\n- two\n\n> quoted\n\n| A | B |\n| - | - |\n| 1 | 2 |\n\n```\n<x>\n```\n\n[site](https://example.test/path)" }], zone: "list", selected: 0 });
+  assert.match(html, /<div[^>]*role="option"[^>]*id="genie-answer-0"[^>]*tabindex="-1"[^>]*aria-selected="true"/);
+  assert.match(html, /<h1>Heading<\/h1>[\s\S]*<strong>bold<\/strong>[\s\S]*<em>italic<\/em>[\s\S]*<code>code<\/code>/);
+  assert.match(html, /<ul><li>one<\/li><li>two<\/li><\/ul>[\s\S]*<blockquote>quoted<\/blockquote>[\s\S]*<table>/);
+  assert.match(html, /<pre><code>&lt;x&gt;<\/code><\/pre>[\s\S]*<a href="https:\/\/example\.test\/path" target="_blank" rel="noopener">site<\/a>/);
+  assert.doesNotMatch(html, /<button[^>]*class="genieanswer/);
+});
+
+test("Genie answer Markdown escapes hostile markup and leaves active schemes unlinked", () => {
+  const html = genieFeedHTML({ answers: [{ text: "<img src=x onerror=alert(1)> [bad](javascript:alert(1))" }] });
+  assert.match(html, /&lt;img src=x onerror=alert\(1\)&gt;/);
+  assert.doesNotMatch(html, /<img\b|href="javascript:/i);
+  assert.match(html, /\[bad\]\(javascript:alert\(1\)\)/);
+});
