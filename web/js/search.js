@@ -1076,6 +1076,7 @@ export function createSearchFeature(deps){
   function renderGenieFeed(){
     const feed = root("searchfeed");
     if (!feed) return;
+    const progressHost = root("searchfield");
     const savedScrollTop = feed.scrollTop || 0;
     const followBottom = nearBottom(feed.scrollHeight || 0, savedScrollTop, feed.clientHeight || 0);
     const stepsOpen = feed.querySelector(".geniesteps")?.open === true;
@@ -1088,7 +1089,7 @@ export function createSearchFeature(deps){
     const html = genieFeedHTML({ ...genieState, busy: false, warming: false,
       rows, selected: fnav.selected, zone: fnav.zone }, esc);
     const unchanged = genieRenderedMode === genieState && genieRenderedHTML === html;
-    if (!working) {
+    if (!working || !progressHost) {
       clearGenieProgress();
       if (!unchanged) feed.innerHTML = html;
     } else {
@@ -1097,19 +1098,8 @@ export function createSearchFeature(deps){
         genieProgressNode.className = "genieprogress";
         genieProgressNode.setAttribute("aria-label", "Working");
       }
-      if (!unchanged) {
-        if (genieProgressNode.parentNode === feed) {
-          for (const child of Array.from(feed.childNodes)) {
-            if (child !== genieProgressNode) feed.removeChild(child);
-          }
-          feed.insertAdjacentHTML("beforeend", html);
-        } else {
-          feed.innerHTML = html;
-        }
-      }
-      if (genieProgressNode.parentNode !== feed) {
-        feed.prepend(genieProgressNode);
-      }
+      if (genieProgressNode.parentNode !== progressHost) progressHost.appendChild(genieProgressNode);
+      if (!unchanged) feed.innerHTML = html;
     }
     genieRenderedMode = genieState;
     genieRenderedHTML = html;
