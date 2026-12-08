@@ -7432,3 +7432,53 @@ test("Genie copies and note replacement use raw answer Markdown", async () => {
   h.roots.searchoverlay.dispatch("keydown", { key: "c", metaKey: true, preventDefault(){}, stopPropagation(){} });
   assert.deepEqual(copies, [raw]);
 });
+
+test("focused Genie Markdown links keep overlay copy and arrow navigation", async () => {
+  const copies = [], asks = [];
+  const h = createFeature({ extraDeps: { copyText: text => copies.push(text), api: async (path, opts = {}) => {
+    if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+    if (path.endsWith("/ask")) { asks.push(JSON.parse(opts.body).text); return {}; }
+    if (path.includes("/answers?")) return asks.length
+      ? { answers: [{ seq: 1, text: "**raw answer** [site](https://example.test)" }], next: 1 }
+      : { answers: [], next: 0 };
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle(); await inputSearch(h, "Ada: question");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  const link = { closest: selector => selector === "a" || selector === "a, button" ? link : null };
+  const key = (name, modifiers = {}) => {
+    let prevented = false;
+    h.roots.searchoverlay.dispatch("keydown", { key: name, target: link, ...modifiers,
+      preventDefault(){ prevented = true; }, stopPropagation(){} });
+    return prevented;
+  };
+  key("ArrowDown");
+  assert.equal(h.roots.searchpanel.dataset.zone, "list", "ArrowDown from a focused link reaches the answer row");
+  key("ArrowUp");
+  assert.equal(h.roots.searchpanel.dataset.zone, "field", "ArrowUp from a focused link returns to the field");
+  key("ArrowDown");
+  assert.equal(key("c", { metaKey: true }), true, "the overlay consumes its copy shortcut");
+  assert.deepEqual(copies, ["**raw answer** [site](https://example.test)"], "copy uses the original answer Markdown");
+  assert.deepEqual(asks, ["question"], "navigation and copy do not submit another question");
+});
+
+test("Escape on a focused Genie Markdown link still closes Find", async () => {
+  const asks = [];
+  const h = createFeature({ extraDeps: { api: async (path, opts = {}) => {
+    if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+    if (path.endsWith("/ask")) { asks.push(JSON.parse(opts.body).text); return {}; }
+    if (path.includes("/answers?")) return asks.length
+      ? { answers: [{ seq: 1, text: "[site](https://example.test)" }], next: 1 }
+      : { answers: [], next: 0 };
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle(); await inputSearch(h, "Ada: question");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  const link = { closest: selector => selector === "a" || selector === "a, button" ? link : null };
+  let prevented = false;
+  h.roots.searchoverlay.dispatch("keydown", { key: "Escape", target: link, preventDefault(){ prevented = true; }, stopPropagation(){} });
+  await settle();
+  assert.equal(prevented, true, "Escape remains an overlay command from a link");
+  assert.equal(h.roots.searchoverlay.hidden, true, "Escape dismisses the Genie overlay");
+  assert.deepEqual(asks, ["question"]);
+});
