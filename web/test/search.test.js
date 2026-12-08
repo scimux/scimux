@@ -6663,6 +6663,10 @@ test("prefix controls stay before context in Tab order and unchanged renders ret
   h.roots.searchoverlay.dispatch("keydown", { key: "Tab", target: h.roots.searchclose, preventDefault(){ prevented = true; } });
   assert.equal(prevented, true);
   assert.equal(h.document.activeElement, prefix, "Tab from close wraps to the leading Genie/filter control");
+  prevented = false;
+  h.roots.searchoverlay.dispatch("keydown", { key: "Tab", shiftKey: true, target: prefix, preventDefault(){ prevented = true; } });
+  assert.equal(prevented, true, "reverse Tab from the first prefix control wraps to Close");
+  assert.equal(h.document.activeElement, h.roots.searchclose, "reverse wrap remains inside Find");
   h.document.activeElement = h.roots.searchinput;
   prevented = false;
   h.roots.searchoverlay.dispatch("keydown", { key: "Tab", shiftKey: true, target: h.roots.searchinput, preventDefault(){ prevented = true; } });
@@ -6674,6 +6678,48 @@ test("prefix controls stay before context in Tab order and unchanged renders ret
   assert.equal(writes, 0, "an unchanged poll paint does not replace focused context controls");
   assert.equal(h.document.activeElement, contextControl);
   h.feature.destroy();
+});
+
+test("Escape after a held answer reaches Find when a disabled UI click leaves focus on the document", async () => {
+  let releaseAsk;
+  const pendingAsk = new Promise(resolve => { releaseAsk = resolve; });
+  const calls = [];
+  let asked = false;
+  const h = createFeature({ extraDeps: {
+    api: async path => {
+      calls.push(path);
+      if (path === "/api/genies") return { genies: [{ name: "Ada", default: false }] };
+      if (path.endsWith("/ask")) { asked = true; return pendingAsk; }
+      if (path.includes("/answers?")) return { answers: [], busy: asked, next: 0 };
+      return {};
+    },
+  } });
+  h.feature.bind(); h.feature.open(); await settle();
+  await inputSearch(h, "Ada: count files");
+  h.roots.searchoverlay.dispatch("keydown", { key: "ArrowUp", preventDefault(){}, stopPropagation(){} });
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", target: h.roots.searchinput, preventDefault(){}, stopPropagation(){} });
+  await settle();
+  assert.ok(calls.some(path => path.endsWith("/ask")), "the nonempty question is actually held by the Genie");
+  assert.equal(h.roots.searchinput.readOnly, true, "the busy question is locked");
+  h.roots.searchoverlay.contains = node => node === h.roots.searchinput || node === h.roots.searchcontext || node === h.roots.searchoverlay;
+  h.document.activeElement = {};
+  const escape = { key: "Escape", target: h.document, preventDefault(){}, stopPropagation(){} };
+  for (const listener of h.document._listeners.keydown || []) listener.fn(escape);
+  releaseAsk({}); await settle();
+  assert.equal(calls.filter(path => path.endsWith("/stop")).length, 1, "Escape interrupts the held answer");
+  assert.equal(calls.filter(path => path.endsWith("/reset")).length, 1, "the existing close path resets the Genie session");
+  assert.equal(h.roots.searchoverlay.hidden, true, "Escape closes Find after focus was lost");
+});
+
+test("implicit selection result jumps leave recents untouched while explicit questions are recorded", async () => {
+  const h = findFlow({ captureContext: () => ({ kind: "selection", text: "private synthetic selection" }) });
+  h.storage._map.set(RECENTS_KEY, JSON.stringify(["earlier query"]));
+  await settle();
+  h.roots.searchfeed.dispatch("click", { target: { closest: sel => sel === "[data-row]" ? { dataset: { row: "0" } } : null } });
+  assert.equal(h.storage.getItem(RECENTS_KEY), JSON.stringify(["earlier query"]), "jumping an implicit selection query does not write or replace recents");
+  await typeQuery(h, "explicit synthetic question");
+  h.roots.searchfeed.dispatch("click", { target: { closest: sel => sel === "[data-row]" ? { dataset: { row: "0" } } : null } });
+  assert.deepEqual(JSON.parse(h.storage.getItem(RECENTS_KEY)), ["explicit synthetic question", "earlier query"], "an explicit query remains a recent");
 });
 
 test("browser-normalized unchanged context HTML retains native chip node identity and focus", async () => {
