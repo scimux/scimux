@@ -2472,7 +2472,8 @@ export function createSearchFeature(deps){
       return;
     }
     if (!isOpen()) return;
-    if (genieState && e.target && typeof e.target.closest === "function" && e.target.closest("a")) return;
+    if (genieState && e.target && typeof e.target.closest === "function" && e.target.closest("a") &&
+        (e.key === "Enter" || e.key === " ")) return;
     if (genieState) {
       if ((e.metaKey || e.ctrlKey) && !e.altKey && /^(c|C)$/.test(e.key)){
         e.preventDefault(); e.stopPropagation(); copyGenieAnswer(true); return;
@@ -2607,7 +2608,7 @@ export function createSearchFeature(deps){
       if (deny) { decideGeniePermission(false); return; }
       const trust = closest(t, "[data-genie-trust]");
       if (trust) { trustGenie(); return; }
-      if (closest(t, "a") || closest(t, "pre") || closest(t, "table")) return;
+      if (closest(t, "pre") || closest(t, "table")) return;
       const genieRow = closest(t, "[data-genie-row]");
       if (genieRow) {
         const activate = () => {

@@ -7384,7 +7384,9 @@ test("Genie answer links retain native pointer and keyboard activation without r
   const link = { closest: selector => selector === "a" || selector === "a, button" ? link : null };
   h.roots.searchoverlay.dispatch("keydown", { key: "Enter", target: link, preventDefault(){ prevented = true; }, stopPropagation(){} });
   assert.equal(prevented, false, "Enter on a link is left to the browser");
-  assert.deepEqual(copies, [], "link activation cannot copy the answer");
+  h.roots.searchoverlay.dispatch("keydown", { key: " ", target: link, preventDefault(){ prevented = true; }, stopPropagation(){} });
+  assert.equal(prevented, false, "Space on a link keeps native browser behavior");
+  assert.deepEqual(copies, [], "native link activation cannot copy the answer");
   const row = { dataset: { genieRow: "0" } };
   for (const blocked of ["a", "pre", "table"]) {
     const nested = { closest: selector => selector === blocked || (blocked === "a" && selector === "a, button") ? link : selector === "[data-genie-row]" ? row : null };
