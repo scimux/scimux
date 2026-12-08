@@ -6685,7 +6685,8 @@ test("Escape after a held answer reaches Find when a disabled UI click leaves fo
   const pendingAsk = new Promise(resolve => { releaseAsk = resolve; });
   const calls = [];
   let asked = false;
-  const h = createFeature({ extraDeps: {
+  const h = createFeature({ fetch: () => new Promise(() => {}), extraDeps: {
+    captureContext: () => ({ kind: "selection", text: "x" }),
     api: async path => {
       calls.push(path);
       if (path === "/api/genies") return { genies: [{ name: "Ada", default: false }] };
@@ -6701,7 +6702,16 @@ test("Escape after a held answer reaches Find when a disabled UI click leaves fo
   await settle();
   assert.ok(calls.some(path => path.endsWith("/ask")), "the nonempty question is actually held by the Genie");
   assert.equal(h.roots.searchinput.readOnly, true, "the busy question is locked");
+  assert.match(h.roots.searchcontext.innerHTML, /data-context-expand[^>]*disabled/, "the selection action is locked while the ask is held");
+  const expand = { closest: selector => selector === "[data-context-expand]" ? expand : null };
+  h.roots.searchcontext.dispatch("click", { target: expand });
+  assert.equal(h.roots.searchinput.value, "count files", "a forced event on the disabled button cannot expand the selection into the question");
   h.roots.searchoverlay.contains = node => node === h.roots.searchinput || node === h.roots.searchcontext || node === h.roots.searchoverlay;
+  h.document.activeElement = h.roots.searchinput;
+  const insideEscape = { key: "Escape", target: h.document, preventDefault(){}, stopPropagation(){} };
+  for (const listener of h.document._listeners.keydown || []) listener.fn(insideEscape);
+  assert.equal(calls.filter(path => path.endsWith("/stop")).length, 0, "an Escape still inside Find is not routed twice");
+  assert.equal(h.roots.searchoverlay.hidden, false);
   h.document.activeElement = {};
   const escape = { key: "Escape", target: h.document, preventDefault(){}, stopPropagation(){} };
   for (const listener of h.document._listeners.keydown || []) listener.fn(escape);
