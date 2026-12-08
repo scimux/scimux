@@ -179,3 +179,9 @@ test("Genie answer Markdown escapes hostile markup and leaves active schemes unl
   assert.doesNotMatch(html, /<img\b|href="javascript:/i);
   assert.match(html, /\[bad\]\(javascript:alert\(1\)\)/);
 });
+
+test("Genie answer rows preserve plain and empty Markdown bodies", () => {
+  const html = genieFeedHTML({ answers: [{ text: "Plain answer" }, { text: "" }] });
+  assert.match(html, /<p>Plain answer<\/p>/);
+  assert.match(html, /data-genie-row="1" tabindex="-1" aria-selected="false"><\/div>/);
+});
