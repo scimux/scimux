@@ -57,10 +57,12 @@ export const GENIE_CONTEXT_LIMIT = 8000;
 
 export function captureGenieContext(value = {}){
   const kind = ["selection", "section", "message", "draft"].includes(value.kind) ? value.kind : "draft";
-  const chars = Array.from(String(value.text ?? ""));
+  const snapshotText = String(value.snapshotText ?? value.text ?? "");
+  const chars = Array.from(snapshotText);
   const limit = Number.isInteger(value.limit) && value.limit >= 0 ? value.limit : GENIE_CONTEXT_LIMIT;
   const clipped = chars.length > limit;
   const context = { kind, text: chars.slice(0, limit).join(""), clipped };
+  if (clipped) context.snapshotText = snapshotText;
   if (value.note) context.note = String(value.note);
   if (value.section) context.section = String(value.section);
   if (value.chat) context.chat = String(value.chat);

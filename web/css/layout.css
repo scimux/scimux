@@ -146,12 +146,17 @@
 .geniechip { flex: none; border: 1px solid color-mix(in srgb, var(--work) 45%, var(--hairline));
   border-radius: 999px; padding: 4px 9px; color: var(--work); background: color-mix(in srgb, var(--work) 8%, transparent);
   font: inherit; font-size: 13px; }
-.geniecontextchip { flex: 0 1 46%; min-width: 0; max-width: 46%; display: inline-flex; align-items: center; gap: 2px;
-  overflow: hidden; border: 1px solid var(--hairline); border-radius: 999px;
-  padding: 4px 9px; color: var(--dim); background: var(--surface); font: inherit; font-size: 13px; }
-.geniecontextlabel { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .geniecontextcut { flex: none; white-space: nowrap; font-size: 10px; color: var(--work); }
-.geniecontextremove { flex: none; }
+#searchcontext { display: contents; }
+.geniecontext-expand { flex: 0 1 46%; min-width: 0; max-width: 46%; display: inline-flex; align-items: center; gap: 4px; overflow: hidden;
+  border: 1px solid var(--hairline); border-radius: 999px; padding: 4px 9px; color: var(--dim); background: var(--surface);
+  font: inherit; font-size: 13px; cursor: pointer; }
+.geniecontext-preview { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.geniecontext-static { flex: 0 1 46%; min-width: 0; max-width: 46%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  border: 1px solid var(--hairline); border-radius: 999px; padding: 4px 9px; color: var(--dim); background: var(--surface); font-size: 13px; }
+.geniecontext-remove { flex: none; border: 1px solid var(--hairline); border-radius: 50%; width: 26px; height: 26px;
+  color: var(--dim); background: var(--surface); cursor: pointer; }
+.geniecontext-expand:disabled { cursor: default; opacity: .6; }
 #searchpanel[data-mode="genie"] #searchinput[readonly] { opacity: .58; -webkit-text-fill-color: var(--dim); }
 .genieprogress { position: absolute; z-index: 1; left: 0; right: 0; top: calc(100% + 5px);
   height: 3px; margin: 0; border-radius: 3px; overflow: hidden; pointer-events: none;
