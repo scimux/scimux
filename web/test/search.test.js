@@ -6727,6 +6727,17 @@ test("implicit selection result jumps leave recents untouched while explicit que
   await settle();
   h.roots.searchfeed.dispatch("click", { target: { closest: sel => sel === "[data-row]" ? { dataset: { row: "0" } } : null } });
   assert.equal(h.storage.getItem(RECENTS_KEY), JSON.stringify(["earlier query"]), "jumping an implicit selection query does not write or replace recents");
+  const filter = findFlow({
+    captureContext: () => ({ kind: "selection", text: "private synthetic selection" }),
+    answers: [findAnswerFixture(), findAnswerFixture({ tokens: [
+      { key: "from", value: "2026-03-29", start: 0, end: 15, status: "ok" }] })],
+  });
+  filter.storage._map.set(RECENTS_KEY, JSON.stringify(["earlier query"]));
+  await settle();
+  await typeQuery(filter, "from:2026-03-29 ");
+  assert.match(filter.roots.searchtokens.innerHTML, /data-chip="0"/, "the filter is closed into its native chip");
+  filter.roots.searchfeed.dispatch("click", { target: { closest: sel => sel === "[data-row]" ? { dataset: { row: "0" } } : null } });
+  assert.deepEqual(JSON.parse(filter.storage.getItem(RECENTS_KEY)), ["from:2026-03-29", "earlier query"], "an explicit closed filter beside the selection remains a recent");
   await typeQuery(h, "explicit synthetic question");
   h.roots.searchfeed.dispatch("click", { target: { closest: sel => sel === "[data-row]" ? { dataset: { row: "0" } } : null } });
   assert.deepEqual(JSON.parse(h.storage.getItem(RECENTS_KEY)), ["explicit synthetic question", "earlier query"], "an explicit query remains a recent");
