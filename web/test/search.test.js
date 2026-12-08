@@ -358,6 +358,7 @@ function el(tag, props = {}){
       return [...walk(node)].filter(c => matchSel(c, sel));
     },
     appendChild(child){
+      if (child.parentNode?.removeChild) child.parentNode.removeChild(child);
       child.parentNode = node;
       child.parentElement = node;
       node.children.push(child);
@@ -373,19 +374,20 @@ function el(tag, props = {}){
       child.parentNode = node;
       child.parentElement = node;
       node.children.unshift(child);
-      html = `<div class="genieprogress" aria-label="Working"></div>` + html;
     },
     removeChild(child){
       node.children = node.children.filter(item => item !== child);
       child.parentNode = null;
       child.parentElement = null;
-      if (node.id === "searchfeed" && node.children.some(item => matchSel(item, ".genieprogress")))
-        html = `<div class="genieprogress" aria-label="Working"></div>`;
       return child;
     },
     insertAdjacentHTML(position, value){
       assert.equal(position, "beforeend");
-      html = `<div class="genieprogress" aria-label="Working"></div>` + String(value);
+      html = String(value);
+      if (node.id === "searchfeed") {
+        for (const child of node.children) { child.parentNode = null; child.parentElement = null; }
+        node.children = [];
+      }
       if (node.id === "searchfeed" && /class="genieanswers"/.test(value)) {
         const content = el("div", { className: "genieanswers" });
         content.parentNode = node;
@@ -400,19 +402,12 @@ function el(tag, props = {}){
     get(){ return html; },
     set(value){
       html = String(value);
-      // Model the DOM lifetime that matters to polled Genie rendering: setting
-      // innerHTML replaces descendants, including a working progress node.
-      for (const child of node.children.filter(item => matchSel(item, ".genieprogress") || matchSel(item, ".genieanswers"))) {
+      // Setting innerHTML replaces every descendant, as the browser does.
+      for (const child of node.children) {
         child.parentNode = null;
         child.parentElement = null;
       }
-      node.children = node.children.filter(child => !matchSel(child, ".genieprogress") && !matchSel(child, ".genieanswers"));
-      if (/class="genieprogress"/.test(html)) {
-        const progress = el("div", { className: "genieprogress" });
-        progress.parentNode = node;
-        progress.parentElement = node;
-        node.children.push(progress);
-      }
+      node.children = [];
       if (node.id === "searchfeed" && /class="genieanswers"/.test(html)) {
         const content = el("div", { className: "genieanswers" });
         content.parentNode = node;
@@ -457,6 +452,9 @@ function makeRoots(){
   const searchoverlay = el("div", { id: "searchoverlay", hidden: true });
   const searchscrim = el("div", { id: "searchscrim" });
   const searchpanel = el("div", { id: "searchpanel" });
+  const searchbar = el("div", { id: "searchbar" });
+  const searchcat = el("span", { id: "searchcat" });
+  const searchfield = el("div", { id: "searchfield" });
   const searchinput = el("input", { id: "searchinput" });
   const searchclose = el("button", { id: "searchclose" });
   const searchfeed = el("div", { id: "searchfeed" });
@@ -467,9 +465,15 @@ function makeRoots(){
   const searchghost = el("span", { id: "searchghost" });
   searchoverlay.appendChild(searchscrim);
   searchoverlay.appendChild(searchpanel);
-  searchoverlay.appendChild(searchinput);
-  searchoverlay.appendChild(searchclose);
-  searchoverlay.appendChild(searchfeed);
+  searchpanel.appendChild(searchbar);
+  searchbar.appendChild(searchcat);
+  searchbar.appendChild(searchfield);
+  searchbar.appendChild(searchclose);
+  searchfield.appendChild(searchtokens);
+  searchfield.appendChild(searchinput);
+  searchpanel.appendChild(searchchooser);
+  searchpanel.appendChild(searchfeed);
+  searchpanel.appendChild(searchpreview);
 
   documentRef = {
     activeElement: null,
@@ -488,7 +492,7 @@ function makeRoots(){
   };
 
   return {
-    roots: { searchoverlay, searchscrim, searchpanel, searchinput, searchclose, searchfeed, searchbtn,
+    roots: { searchoverlay, searchscrim, searchpanel, searchbar, searchcat, searchfield, searchinput, searchclose, searchfeed, searchbtn,
       searchtokens, searchchooser, searchpreview, searchghost },
     document: documentRef,
   };
@@ -3637,7 +3641,7 @@ test("G10F3-U10 a page without a ghost element gets one in the field, hidden unt
   assert.ok(g, "the ghost element is made");
   assert.equal(g.id, "searchghost");
   assert.equal(g.hidden, true, "hidden until there is a suggestion");
-  assert.equal(g.parentNode, h.roots.searchoverlay, "beside the input in the field");
+  assert.equal(g.parentNode, h.roots.searchfield, "beside the input in the field");
   h.feature.destroy();
 });
 
@@ -3645,6 +3649,7 @@ test("G10F3-U10 a page whose field is missing gets no ghost element (nothing to 
   const h = createFeature({});
   delete h.roots.searchghost;
   delete h.roots.searchinput;
+  delete h.roots.searchfield;
   h.feature.bind();
   assert.equal(h.roots.searchghost, undefined, "no field, no ghost");
   h.feature.destroy();
@@ -5548,7 +5553,7 @@ test("Escape stops an active Genie before closing the bar, then resets it", asyn
   h.roots.searchoverlay.dispatch("keydown", { key: "Escape", preventDefault(){}, stopPropagation(){} });
   await settle();
   assert.equal(h.roots.searchoverlay.hidden, true);
-  assert.equal(h.roots.searchfeed.querySelector(".genieprogress"), null,
+  assert.equal(h.roots.searchfield.querySelector(".genieprogress"), null,
     "closing a working Genie removes its indicator");
   assert.equal(calls.filter(([path]) => path.endsWith("/stop")).length, 2);
   assert.equal(calls.filter(([path]) => path.endsWith("/reset")).length, 1);
@@ -5855,6 +5860,8 @@ test("Genie working indicator keeps its DOM identity while busy polls update con
         step_list: [{ seq: 1, title: "Read docs" }], next: 1, busy: true };
       if (answerPolls === 2) return { answers: [{ seq: 2, text: "Synthetic result" }], steps: 2,
         step_list: [{ seq: 1, title: "Read docs" }, { seq: 2, title: "Check references" }], next: 2, busy: true };
+      if (answerPolls === 3) return { answers: [{ seq: 2, text: "Synthetic result" }], steps: 2,
+        step_list: [{ seq: 1, title: "Read docs" }, { seq: 2, title: "Check references" }], next: 2, busy: true };
       return { answers: [], steps: 2,
         step_list: [{ seq: 1, title: "Read docs" }, { seq: 2, title: "Check references" }], next: 2, busy: false };
     }
@@ -5864,21 +5871,26 @@ test("Genie working indicator keeps its DOM identity while busy polls update con
   await inputSearch(h, "Ada: count references");
   h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
   await settle();
-  const firstPulse = h.roots.searchfeed.querySelector(".genieprogress");
+  const firstPulse = h.roots.searchfield.querySelector(".genieprogress");
   assert.ok(firstPulse, "the first busy response renders the working indicator");
+  assert.equal(firstPulse.parentNode, h.roots.searchfield, "the indicator sits immediately beneath the field content");
+  assert.equal(h.roots.searchfeed.querySelector(".genieprogress"), null, "the scrolling results region never owns the indicator");
   assert.match(h.roots.searchfeed.innerHTML, /Read docs/);
   h.flush(450); await settle();
-  const nextPulse = h.roots.searchfeed.querySelector(".genieprogress");
+  const nextPulse = h.roots.searchfield.querySelector(".genieprogress");
   assert.ok(nextPulse, "the next busy response keeps the working indicator visible");
   assert.strictEqual(nextPulse, firstPulse, "poll rendering must retain the running animation node");
   assert.match(h.roots.searchfeed.innerHTML, /Synthetic result/);
   assert.match(h.roots.searchfeed.innerHTML, /Check references/);
+  h.flush(450); await settle();
+  assert.strictEqual(h.roots.searchfield.querySelector(".genieprogress"), firstPulse,
+    "an unchanged busy poll keeps the same working node attached");
   h.roots.searchoverlay.dispatch("keydown", { key: "ArrowDown", preventDefault(){}, stopPropagation(){} });
-  assert.strictEqual(h.roots.searchfeed.querySelector(".genieprogress"), firstPulse,
+  assert.strictEqual(h.roots.searchfield.querySelector(".genieprogress"), firstPulse,
     "selection rendering leaves the running animation node attached");
   assert.match(h.roots.searchfeed.innerHTML, /class="genieanswer selected"/);
   h.flush(450); await settle();
-  assert.equal(h.roots.searchfeed.querySelector(".genieprogress"), null,
+  assert.equal(h.roots.searchfield.querySelector(".genieprogress"), null,
     "an idle response removes the working indicator");
 });
 
@@ -6082,7 +6094,7 @@ test("a not-ready refusal re-warms with the named slider and does not retry the 
   h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
   await settle();
   assert.equal(warms, 2, "not_ready requests a fresh warm attempt");
-  assert.match(h.roots.searchfeed.innerHTML, /class="genieprogress"/);
+  assert.ok(h.roots.searchfield.querySelector(".genieprogress"), "warming progress is hosted with the search field");
   assert.match(h.roots.searchfeed.innerHTML, /Ada is starting/);
   assert.equal(h.roots.searchinput.value, "count files");
   assert.equal(calls.filter(path => path.endsWith("/ask")).length, 1, "re-warm never retries a question without Enter");
@@ -6996,7 +7008,7 @@ test("GW40 Enter settles its owned cold-start progress after the final answer", 
   h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} });
   releaseWarm({}); await settle();
   assert.match(h.roots.searchfeed.innerHTML, /Synthetic final/);
-  assert.doesNotMatch(h.roots.searchfeed.innerHTML, /class="genieprogress"/, "completed owned preparation must not leave the bar spinning");
+  assert.equal(h.roots.searchfield.querySelector(".genieprogress"), null, "completed owned preparation must not leave the bar spinning");
   h.feature.destroy();
 });
 
