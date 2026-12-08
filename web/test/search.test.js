@@ -7403,6 +7403,11 @@ test("Genie answer links retain native pointer and keyboard activation without r
   assert.deepEqual(copies, [], "native link activation does not copy the selected answer");
   assert.deepEqual(replacements, [], "native link activation does not replace the selected note");
   assert.deepEqual(asks, ["question"], "native link activation does not submit a question");
+  h.roots.searchfeed.dispatch("click", { target: link });
+  for (let i = 0; i < 20 && !copies.length && !replacements.length; i++) await new Promise(resolve => setTimeout(resolve, 5));
+  assert.deepEqual(copies, [], "a pointer click on a nested link leaves the row action alone");
+  assert.deepEqual(replacements, [], "a pointer click on a nested link cannot replace the selected note");
+  assert.deepEqual(asks, ["question"]);
   let spacePrevented = false;
   h.roots.searchoverlay.dispatch("keydown", { key: " ", target: link, preventDefault(){ spacePrevented = true; }, stopPropagation(){} });
   assert.equal(spacePrevented, false, "Space keeps native browser behavior on a focused link");
