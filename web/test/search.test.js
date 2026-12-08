@@ -6703,7 +6703,7 @@ test("browser-normalized unchanged context HTML retains native chip node identit
 });
 
 test("nonselection Cut notice remains visible beside a shrinkable bounded label", () => {
-  const html = find.searchSrc;
+  const html = searchSrc;
   assert.match(html, /class="geniecontext-static"/);
   assert.match(html, /class="geniecontext-preview"/);
   assert.match(html, /\$\{cutNotice\}/);
@@ -6756,16 +6756,17 @@ test("full captured selection over 8,000 characters expands after the typed ques
 });
 
 test("context controls retain native Enter and Space behavior with a nonempty Genie question", async () => {
-  const calls = [];
+  const calls = [], copied = [];
   const h = createFeature({ extraDeps: {
     captureContext: () => ({ kind: "selection", text: "selected text", note: "Plan", section: "Next" }),
     api: async (path, opts = {}) => {
       calls.push([path, opts]);
       if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
       if (path.endsWith("/ask")) return {};
-      if (path.includes("/answers?")) return { answers: [], next: 0, busy: true };
+      if (path.includes("/answers?")) return { answers: [{ seq: 1, text: "Synthetic answer" }], next: 1, busy: false };
       return {};
     },
+    copyText: text => copied.push(text),
   } });
   h.feature.bind(); h.feature.open(); await settle();
   await inputSearch(h, "Ada: count files");
@@ -6777,6 +6778,15 @@ test("context controls retain native Enter and Space behavior with a nonempty Ge
     assert.equal(stopped, false);
   }
   assert.equal(calls.some(([path]) => path.endsWith("/ask")), false, "control keys do not submit the Genie question");
+  h.roots.searchoverlay.dispatch("keydown", { key: "ArrowDown", target: h.roots.searchinput, preventDefault(){}, stopPropagation(){} });
+  const remove = { closest: selector => selector === "[data-context-remove]" ? remove : null };
+  for (const target of [expand, remove]) for (const key of ["Enter", " "]){
+    let prevented = false;
+    h.roots.searchoverlay.dispatch("keydown", { key, target, preventDefault(){ prevented = true; }, stopPropagation(){} });
+    assert.equal(prevented, false);
+  }
+  assert.deepEqual(copied, [], "selected-answer Enter/Space on either native control never copies the answer");
+  assert.equal(calls.some(([path]) => path.endsWith("/ask")), false, "idle native control keys never send the question");
   h.feature.destroy();
 });
 

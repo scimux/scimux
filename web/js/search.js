@@ -882,6 +882,8 @@ export function createSearchFeature(deps){
   let genieProgressNode = null;
   let genieRenderedMode = null;
   let genieRenderedHTML = null;
+  let tokenRenderedHTML = null;
+  let contextRenderedHTML = null;
   let contextState = null;
   let contextSeed = "";
   let contextUndo = null;
@@ -2002,13 +2004,15 @@ export function createSearchFeature(deps){
     if (!el) return;
     if (genieState) {
       const html = `<button type="button" class="geniechip" data-genie-remove aria-label="Remove ${esc(genieState.name)} Genie">${esc(genieState.name)}:<span aria-hidden="true"> ×</span></button>`;
-      if (el.innerHTML !== html) el.innerHTML = html;
+      if (tokenRenderedHTML !== html) el.innerHTML = html;
+      tokenRenderedHTML = html;
       return;
     }
     const q = composed();
     const current = model && model.q === q ? model.tokens : null;
     const html = findTokensHTML(mergeFindTokens(localTokens, current).slice(0, chips.length), { zone: zoneName, esc });
-    if (el.innerHTML !== html) el.innerHTML = html;
+    if (tokenRenderedHTML !== html) el.innerHTML = html;
+    tokenRenderedHTML = html;
   }
 
   function renderContext(){
@@ -2027,10 +2031,11 @@ export function createSearchFeature(deps){
       const disabled = genieState?.busy ? " disabled" : "";
       const body = expandable
         ? `<button type="button" class="geniecontext-expand" data-context-expand aria-label="Paste context: ${esc(src)}" aria-description="${esc(src)}" title="${esc(src)}"${disabled}><span class="geniecontext-preview">${esc(preview)}</span>${cutNotice}</button>`
-        : `<span class="geniecontext-static" title="${esc(src)}">${esc(preview)}${cutNotice}</span>`;
+        : `<span class="geniecontext-static" title="${esc(src)}"><span class="geniecontext-preview">${esc(preview)}</span>${cutNotice}</span>`;
       html = `${body}<button type="button" class="geniecontext-remove" data-context-remove aria-label="Remove context ${esc(src)}">×</button>`;
     }
-    if (el.innerHTML !== html) el.innerHTML = html;
+    if (contextRenderedHTML !== html) el.innerHTML = html;
+    contextRenderedHTML = html;
   }
 
   function renderChooser(){
