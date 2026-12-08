@@ -2365,7 +2365,8 @@ export function createSearchFeature(deps){
     const row = flat[i];
     if (!row) return;
     if (row.kind === "command") return startNew(row.text);
-    recordRecent(sent, storage);
+    const implicitSelectionQuery = !!contextSeed && !fieldText().trim() && chips.length === 0;
+    if (!implicitSelectionQuery) recordRecent(sent, storage);
     close();
     const t = findTarget(row);
     t.via = via;
@@ -2501,7 +2502,8 @@ export function createSearchFeature(deps){
       const first = root("searchinput"), last = root("searchclose");
       const cur = activeEl();
       const prefix = firstPrefixControl();
-      if (e.shiftKey && cur === first && !prefix){ e.preventDefault(); if (typeof last.focus === "function") last.focus(); }
+      if (e.shiftKey && cur === prefix){ e.preventDefault(); if (typeof last.focus === "function") last.focus(); }
+      else if (e.shiftKey && cur === first && !prefix){ e.preventDefault(); if (typeof last.focus === "function") last.focus(); }
       else if (!e.shiftKey && cur === last){ e.preventDefault(); const target = prefix || first; if (typeof target.focus === "function") target.focus(); }
       return;
     }
@@ -2754,6 +2756,7 @@ export function createSearchFeature(deps){
       e.preventDefault(); open();
       return;
     }
+    if (e.key === "Escape" && isOpen() && !root("searchoverlay").contains(activeEl())) onOverlayKeydown(e);
     if (e.key === "/" && !e.metaKey && !e.ctrlKey && !e.altKey && !isOpen() &&
         !/^(INPUT|TEXTAREA|SELECT)$/.test(e.target && e.target.tagName) &&
         !(e.target && e.target.isContentEditable)){
