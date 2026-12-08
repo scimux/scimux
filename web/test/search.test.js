@@ -5926,6 +5926,8 @@ test("Genie progress clears on destroy and safely skips a missing field host", a
     return {};
   } } });
   delete missing.roots.searchfield;
+  missing.document.getElementById = undefined;
+  missing.document.querySelector = undefined;
   missing.feature.bind(); missing.feature.open(); await settle();
   await inputSearch(missing, "Ada: count files");
   assert.equal(missing.roots.searchfield, undefined);
