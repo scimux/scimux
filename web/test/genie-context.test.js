@@ -46,6 +46,7 @@ test("context helper fallbacks and ask metadata are bounded and serializable", (
     kind: "selection", text: "xy", note: "Plan", section: "Next", chat: "unused",
     noteId: "note-a", sectionId: "section-a", originalBody: "xyz", start: 0, end: 2, limit: 2,
   });
+  assert.equal(selection.snapshotText, "xyz", "the visit keeps the full captured source separately from the bounded projection");
   assert.equal(selection.clipped, false);
   assert.equal(genieContextChip(selection), "📝 Selection · Plan › Next");
   assert.deepEqual(genieAskContext(selection), {

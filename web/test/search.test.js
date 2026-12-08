@@ -446,6 +446,7 @@ function makeRoots(){
   const searchfeed = el("div", { id: "searchfeed" });
   const searchbtn = el("button", { id: "searchbtn" });
   const searchtokens = el("div", { id: "searchtokens" });
+  const searchcontext = el("div", { id: "searchcontext" });
   const searchchooser = el("div", { id: "searchchooser" });
   const searchpreview = el("div", { id: "searchpreview" });
   const searchghost = el("span", { id: "searchghost" });
@@ -457,6 +458,7 @@ function makeRoots(){
   searchbar.appendChild(searchclose);
   searchfield.appendChild(searchtokens);
   searchfield.appendChild(searchinput);
+  searchfield.appendChild(searchcontext);
   searchpanel.appendChild(searchchooser);
   searchpanel.appendChild(searchfeed);
   searchpanel.appendChild(searchpreview);
@@ -479,7 +481,7 @@ function makeRoots(){
 
   return {
     roots: { searchoverlay, searchscrim, searchpanel, searchbar, searchcat, searchfield, searchinput, searchclose, searchfeed, searchbtn,
-      searchtokens, searchchooser, searchpreview, searchghost },
+      searchtokens, searchcontext, searchchooser, searchpreview, searchghost },
     document: documentRef,
   };
 }
@@ -6596,7 +6598,7 @@ test("Escape does not start a second stop while chip removal owns an active turn
   assert.equal(h.roots.searchoverlay.hidden, false, "chip removal leaves Find open");
 });
 
-test("opening Find with a selected note context seeds plain search and keeps a removable context chip", async () => {
+test("opening Find with selection searches invisibly and keeps a removable context chip", async () => {
   const calls = [];
   const h = createFeature({ extraDeps: {
     captureContext: () => ({ kind: "selection", text: "needle", note: "Draft plan", section: "Next", noteId: "note-a", sectionId: "sec-a", originalBody: "needle body", start: 0, end: 6 }),
@@ -6605,18 +6607,40 @@ test("opening Find with a selected note context seeds plain search and keeps a r
   h.feature.bind();
   h.feature.open();
   await settle();
-  assert.equal(h.roots.searchinput.value, "needle");
-  assert.match(h.roots.searchtokens.innerHTML, /Selection/);
-  assert.match(h.roots.searchtokens.innerHTML, /Draft plan/);
+  assert.equal(h.roots.searchinput.value, "");
+  assert.match(h.roots.searchcontext.innerHTML, /Selection/);
+  assert.match(h.roots.searchcontext.innerHTML, /Draft plan/);
   assert.doesNotMatch(JSON.stringify([...h.storage._map.entries()]), /needle|note-a|sec-a/);
   assert.equal(calls.filter(([path]) => String(path).endsWith("/ask")).length, 0, "capturing context never asks a Genie before Enter");
+  assert.match(h.roots.searchcontext.innerHTML, /data-context-expand/);
+  assert.match(h.roots.searchcontext.innerHTML, /data-context-remove/);
+  assert.equal((h.roots.searchcontext.innerHTML.match(/<button\b/g) || []).length, 2, "expand and remove are independent native controls");
   h.roots.searchinput.value = "own words";
   h.roots.searchinput.dispatch("input", { inputType: "insertText" });
   assert.equal(h.roots.searchinput.value, "own words", "typing replaces the seeded search query");
-  assert.match(h.roots.searchtokens.innerHTML, /Draft plan/, "context remains while the query changes");
+  assert.match(h.roots.searchcontext.innerHTML, /Draft plan/, "context remains while the query changes");
   const remove = { closest: selector => selector === "[data-context-remove]" ? remove : null };
-  h.roots.searchtokens.dispatch("click", { target: remove });
-  assert.doesNotMatch(h.roots.searchtokens.innerHTML, /Draft plan/, "the context chip can be removed");
+  h.roots.searchcontext.dispatch("click", { target: remove });
+  assert.doesNotMatch(h.roots.searchcontext.innerHTML, /Draft plan/, "the context chip can be removed");
+});
+
+test("expanding selection appends normalized full text after the question without submitting", async () => {
+  const calls = [];
+  const h = createFeature({ extraDeps: {
+    captureContext: () => ({ kind: "selection", text: "selected\nsource", note: "Draft", section: "Next" }),
+    api: async (path, opts = {}) => { calls.push([path, opts]); return { genies: [{ name: "Ada", default: true }] }; },
+  } });
+  h.feature.bind(); h.feature.open(); await settle();
+  h.roots.searchinput.value = "Ada: explain";
+  h.roots.searchinput.selectionStart = h.roots.searchinput.selectionEnd = h.roots.searchinput.value.length;
+  h.roots.searchinput.dispatch("input", { target: h.roots.searchinput }); await settle();
+  const body = { closest: selector => selector === "[data-context-expand]" ? body : null };
+  h.roots.searchcontext.dispatch("click", { target: body }); await settle();
+  assert.equal(h.roots.searchinput.value, "Ada: explain selected source");
+  assert.equal(h.roots.searchinput.selectionStart, h.roots.searchinput.value.length);
+  assert.equal(h.document.activeElement, h.roots.searchinput);
+  assert.doesNotMatch(h.roots.searchcontext.innerHTML, /Selection/);
+  assert.equal(calls.some(([path]) => path.endsWith("/ask")), false, "expansion never submits a question");
 });
 
 test("G4f GW-10 a fresh explicit note selection wins over a saved Find visit", async () => {
@@ -6627,8 +6651,8 @@ test("G4f GW-10 a fresh explicit note selection wins over a saved Find visit", a
   h.feature.close(false);
   context = { kind: "selection", text: "needle", note: "Plan", section: "Next", noteId: "note-a", sectionId: "sec-a", originalBody: "needle", start: 0, end: 6 };
   h.feature.open(); await settle();
-  assert.equal(h.roots.searchinput.value, "needle");
-  assert.match(h.roots.searchtokens.innerHTML, /Selection/);
+  assert.equal(h.roots.searchinput.value, "");
+  assert.match(h.roots.searchcontext.innerHTML, /Selection/);
 });
 
 test("G4 GW-10 focused section context overrides a saved Find visit", async () => {
@@ -6659,16 +6683,14 @@ test("G4f GW-12 real text insertion replaces the seeded selection and preserves 
   } });
   h.feature.bind(); h.feature.open(); await settle();
   const input = h.roots.searchinput;
-  assert.equal(input.selectionStart, 0);
-  assert.equal(input.selectionEnd, 6);
-  input.dispatch("beforeinput", { inputType: "insertText", data: "own words" });
+  assert.equal(input.value, "");
   input.value = "own words"; input.selectionStart = input.selectionEnd = input.value.length;
   input.dispatch("input", { inputType: "insertText", data: "own words" }); await settle();
   assert.equal(input.value, "own words");
   assert.match(h.roots.searchtokens.innerHTML, /Plan/, "typed text replaces the selected seed, not its context");
 });
 
-test("G4f selected search seed uses the browser selection range API", async () => {
+test("selection remains outside the editable field and does not create a replacement range", async () => {
   const h = createFeature({ extraDeps: {
     captureContext: () => ({ kind: "selection", text: "needle", note: "Plan", section: "Next" }),
   } });
@@ -6679,8 +6701,9 @@ test("G4f selected search seed uses the browser selection range API", async () =
     h.roots.searchinput.selectionEnd = end;
   };
   h.feature.bind(); h.feature.open(); await settle();
-  assert.deepEqual(range, [0, 6]);
-  assert.match(h.roots.searchtokens.innerHTML, /Plan/);
+  assert.equal(range, null);
+  assert.equal(h.roots.searchinput.value, "");
+  assert.match(h.roots.searchcontext.innerHTML, /Plan/);
 });
 
 test("a Genie ask carries bounded context only after Enter", async () => {
