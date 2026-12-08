@@ -6676,6 +6676,42 @@ test("prefix controls stay before context in Tab order and unchanged renders ret
   h.feature.destroy();
 });
 
+test("browser-normalized unchanged context HTML retains native chip node identity and focus", async () => {
+  const h = createFeature({ extraDeps: { captureContext: () => ({ kind: "selection", text: "selected text" }) } });
+  let html = "", body = null, remove = null, writes = 0;
+  Object.defineProperty(h.roots.searchcontext, "innerHTML", {
+    configurable: true,
+    get(){ return html; },
+    set(value){
+      writes++;
+      // HTML serialization in browsers adds empty values to boolean/data attributes.
+      html = String(value).replace(/(\s(?:data-context-(?:expand|remove)|disabled))(?=[\s>])/g, '$1=""');
+      body = html.includes("data-context-expand") ? { closest: s => s === "[data-context-expand]" ? body : null } : null;
+      remove = html.includes("data-context-remove") ? { closest: s => s === "[data-context-remove]" ? remove : null } : null;
+    },
+  });
+  h.roots.searchcontext.querySelector = s => s === "[data-context-expand]" ? body : s === "[data-context-remove]" ? remove : null;
+  h.feature.bind(); h.feature.open(); h.flush(0); await settle();
+  const before = writes, beforeBody = body, beforeRemove = remove;
+  h.document.activeElement = beforeBody;
+  h.roots.searchinput.value = "question";
+  h.roots.searchinput.dispatch("input", { target: h.roots.searchinput }); await settle();
+  assert.equal(writes, before, "a poll with unchanged serialized HTML must not replace the controls");
+  assert.equal(h.roots.searchcontext.querySelector("[data-context-expand]"), beforeBody);
+  assert.equal(h.roots.searchcontext.querySelector("[data-context-remove]"), beforeRemove);
+  assert.equal(h.document.activeElement, beforeBody, "native focus survives the unchanged render");
+});
+
+test("nonselection Cut notice remains visible beside a shrinkable bounded label", () => {
+  const html = find.searchSrc;
+  assert.match(html, /class="geniecontext-static"/);
+  assert.match(html, /class="geniecontext-preview"/);
+  assert.match(html, /\$\{cutNotice\}/);
+  const css = readFileSync(join(__dirname, "../css/layout.css"), "utf8");
+  assert.match(css, /\.geniecontext-static \{[^}]*display: inline-flex/s);
+  assert.match(css, /\.geniecontextcut \{ flex: none;/);
+});
+
 test("implicit selection query returns after editing and removal clears only the hidden seed", async () => {
   const urls = [];
   const h = createFeature({ fetch: async url => { urls.push(String(url)); return { ok: true, json: async () => ({ groups: [] }) }; }, extraDeps: {
