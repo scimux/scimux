@@ -7371,29 +7371,51 @@ test("note replacement reports unavailable hashing instead of sending a patch", 
 
 
 test("Genie answer links retain native pointer and keyboard activation without row actions", async () => {
-  const copies = [], asks = [];
-  const h = createFeature({ extraDeps: { copyText: text => copies.push(text), api: async (path, opts = {}) => {
-    if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
-    if (path.endsWith("/ask")) { asks.push(JSON.parse(opts.body).text); return {}; }
-    if (path.includes("/answers?")) return asks.length ? { answers: [{ seq: 1, text: "[open](https://example.test)" }], next: 1 } : { answers: [], next: 0 };
-    return {};
-  } } });
+  const copies = [], asks = [], replacements = [];
+  const raw = "**raw answer** [site](https://example.test)";
+  const h = createFeature({ extraDeps: {
+    captureContext: () => ({ kind: "selection", text: "old", note: "Plan", section: "Next", noteId: "note-a", sectionId: "section-a", originalBody: "old", start: 0, end: 3 }),
+    copyText: text => copies.push(text), replaceNoteContext: async (...args) => replacements.push(args),
+    api: async (path, opts = {}) => {
+      if (path === "/api/genies") return { genies: [{ name: "Ada", default: true, node_id: "node-snapshot" }] };
+      if (path.endsWith("/ask")) { asks.push(JSON.parse(opts.body).text); return {}; }
+      if (path.includes("/answers?")) return asks.length ? { answers: [{ seq: 1, text: raw }], next: 1 } : { answers: [], next: 0 };
+      return {};
+    },
+  } });
   h.feature.bind(); h.feature.open(); await settle(); await inputSearch(h, "Ada: question");
-  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
-  let prevented = false;
-  const link = { closest: selector => selector === "a" || selector === "a, button" ? link : null };
-  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", target: link, preventDefault(){ prevented = true; }, stopPropagation(){} });
-  assert.equal(prevented, false, "Enter on a link is left to the browser");
-  h.roots.searchoverlay.dispatch("keydown", { key: " ", target: link, preventDefault(){ prevented = true; }, stopPropagation(){} });
-  assert.equal(prevented, false, "Space on a link keeps native browser behavior");
-  assert.deepEqual(copies, [], "native link activation cannot copy the answer");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", target: h.roots.searchinput, preventDefault(){}, stopPropagation(){} }); await settle();
+  h.roots.searchoverlay.dispatch("keydown", { key: "ArrowDown", target: h.roots.searchinput, preventDefault(){}, stopPropagation(){} });
+  assert.equal(h.roots.searchpanel.dataset.zone, "list", "ArrowDown selects the answer before tabbing into its link");
+  assert.match(h.roots.searchfeed.innerHTML, /class="genieanswer bubble selected"/);
   const row = { dataset: { genieRow: "0" } };
-  for (const blocked of ["a", "pre", "table"]) {
-    const nested = { closest: selector => selector === blocked || (blocked === "a" && selector === "a, button") ? link : selector === "[data-genie-row]" ? row : null };
-    h.roots.searchfeed.dispatch("click", { target: nested });
-  }
-  assert.deepEqual(copies, [], "link activation and code/table scrolling cannot run the answer row action");
-  assert.deepEqual(asks, ["question"], "link events never submit a question");
+  const link = { closest: selector => selector === "a" || selector === "a, button" ? link : selector === "[data-genie-row]" ? row : null,
+    focus(){ h.document.activeElement = link; } };
+  let tabPrevented = false;
+  h.roots.searchoverlay.dispatch("keydown", { key: "Tab", target: row, preventDefault(){ tabPrevented = true; }, stopPropagation(){} });
+  assert.equal(tabPrevented, false, "Tab from the selected answer stays native");
+  link.focus();
+  assert.equal(h.document.activeElement, link, "native Tab focus is on the nested link");
+  let enterPrevented = false;
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", target: link, preventDefault(){ enterPrevented = true; }, stopPropagation(){} });
+  assert.equal(enterPrevented, false, "Enter activates the focused link natively");
+  await settle();
+  assert.deepEqual(copies, [], "native link activation does not copy the selected answer");
+  assert.deepEqual(replacements, [], "native link activation does not replace the selected note");
+  assert.deepEqual(asks, ["question"], "native link activation does not submit a question");
+  let spacePrevented = false;
+  h.roots.searchoverlay.dispatch("keydown", { key: " ", target: link, preventDefault(){ spacePrevented = true; }, stopPropagation(){} });
+  assert.equal(spacePrevented, false, "Space keeps native browser behavior on a focused link");
+  assert.deepEqual(copies, []);
+  let copyPrevented = false;
+  h.roots.searchoverlay.dispatch("keydown", { key: "c", target: link, metaKey: true, preventDefault(){ copyPrevented = true; }, stopPropagation(){} });
+  assert.equal(copyPrevented, true, "the overlay copy shortcut still runs from the focused link");
+  assert.deepEqual(copies, [raw], "the shortcut copies original answer Markdown");
+  h.roots.searchoverlay.dispatch("keydown", { key: "ArrowUp", target: link, preventDefault(){}, stopPropagation(){} });
+  assert.equal(h.roots.searchpanel.dataset.zone, "field", "ArrowUp navigates out of the selected answer from the link");
+  h.roots.searchoverlay.dispatch("keydown", { key: "ArrowDown", target: link, preventDefault(){}, stopPropagation(){} });
+  assert.equal(h.roots.searchpanel.dataset.zone, "list", "ArrowDown returns to the selected answer from the link");
+  assert.deepEqual(asks, ["question"]);
 });
 
 test("selecting Genie answer text does not invoke its primary action", async () => {
@@ -7469,18 +7491,41 @@ test("Escape on a focused Genie Markdown link still closes Find", async () => {
   const h = createFeature({ extraDeps: { api: async (path, opts = {}) => {
     if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
     if (path.endsWith("/ask")) { asks.push(JSON.parse(opts.body).text); return {}; }
-    if (path.includes("/answers?")) return asks.length
-      ? { answers: [{ seq: 1, text: "[site](https://example.test)" }], next: 1 }
-      : { answers: [], next: 0 };
+    if (path.includes("/answers?")) return asks.length ? { answers: [{ seq: 1, text: "[site](https://example.test)" }], next: 1 } : { answers: [], next: 0 };
     return {};
   } } });
   h.feature.bind(); h.feature.open(); await settle(); await inputSearch(h, "Ada: question");
-  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
-  const link = { closest: selector => selector === "a" || selector === "a, button" ? link : null };
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", target: h.roots.searchinput, preventDefault(){}, stopPropagation(){} }); await settle();
+  h.roots.searchoverlay.dispatch("keydown", { key: "ArrowDown", target: h.roots.searchinput, preventDefault(){}, stopPropagation(){} });
+  assert.equal(h.roots.searchpanel.dataset.zone, "list", "the answer row is selected before Tab");
+  const row = { dataset: { genieRow: "0" } };
+  const link = { closest: selector => selector === "a" || selector === "a, button" ? link : selector === "[data-genie-row]" ? row : null,
+    focus(){ h.document.activeElement = link; } };
+  h.roots.searchoverlay.dispatch("keydown", { key: "Tab", target: row, preventDefault(){}, stopPropagation(){} });
+  link.focus();
+  assert.equal(h.document.activeElement, link, "Tab leaves focus on the nested link");
   let prevented = false;
   h.roots.searchoverlay.dispatch("keydown", { key: "Escape", target: link, preventDefault(){ prevented = true; }, stopPropagation(){} });
   await settle();
   assert.equal(prevented, true, "Escape remains an overlay command from a link");
   assert.equal(h.roots.searchoverlay.hidden, true, "Escape dismisses the Genie overlay");
   assert.deepEqual(asks, ["question"]);
+});
+
+test("Genie key routing safely falls through for missing and non-Element event targets", async () => {
+  const copies = [], asks = [];
+  const h = createFeature({ extraDeps: { copyText: text => copies.push(text), api: async (path, opts = {}) => {
+    if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+    if (path.endsWith("/ask")) { asks.push(JSON.parse(opts.body).text); return {}; }
+    if (path.includes("/answers?")) return asks.length ? { answers: [{ seq: 1, text: "answer" }], next: 1 } : { answers: [], next: 0 };
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle(); await inputSearch(h, "Ada: question");
+  h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
+  h.roots.searchoverlay.dispatch("keydown", { key: "ArrowDown", target: h.roots.searchinput, preventDefault(){}, stopPropagation(){} });
+  assert.equal(h.roots.searchpanel.dataset.zone, "list", "the answer is selected while Genie handles keys");
+  h.roots.searchoverlay.dispatch("keydown", { key: "F1", preventDefault(){}, stopPropagation(){} });
+  h.roots.searchoverlay.dispatch("keydown", { key: "F1", target: {}, preventDefault(){}, stopPropagation(){} });
+  assert.deepEqual(copies, [], "unknown keys with missing or non-Element targets do not copy");
+  assert.deepEqual(asks, ["question"], "missing or non-Element targets do not submit");
 });
