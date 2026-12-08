@@ -7529,7 +7529,10 @@ test("Genie key routing safely falls through for missing and non-Element event t
   h.roots.searchoverlay.dispatch("keydown", { key: "Enter", preventDefault(){}, stopPropagation(){} }); await settle();
   h.roots.searchoverlay.dispatch("keydown", { key: "ArrowDown", target: h.roots.searchinput, preventDefault(){}, stopPropagation(){} });
   assert.equal(h.roots.searchpanel.dataset.zone, "list", "the answer is selected while Genie handles keys");
-  h.roots.searchoverlay.dispatch("keydown", { key: "F1", preventDefault(){}, stopPropagation(){} });
+  const boundKeydown = h.roots.searchoverlay._listeners.keydown[0];
+  boundKeydown({ type: "keydown", currentTarget: h.roots.searchoverlay, target: null, key: "F1",
+    isComposing: false, metaKey: false, ctrlKey: false, altKey: false, shiftKey: false,
+    preventDefault(){}, stopPropagation(){} });
   h.roots.searchoverlay.dispatch("keydown", { key: "F1", target: {}, preventDefault(){}, stopPropagation(){} });
   assert.deepEqual(copies, [], "unknown keys with missing or non-Element targets do not copy");
   assert.deepEqual(asks, ["question"], "missing or non-Element targets do not submit");
