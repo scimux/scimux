@@ -5861,7 +5861,11 @@ test("Genie working indicator keeps its DOM identity while busy polls update con
       if (answerPolls === 2) return { answers: [{ seq: 2, text: "Synthetic result" }], steps: 2,
         step_list: [{ seq: 1, title: "Read docs" }, { seq: 2, title: "Check references" }], next: 2, busy: true };
       if (answerPolls === 3) return { answers: [{ seq: 2, text: "Synthetic result" }], steps: 2,
-        step_list: [{ seq: 1, title: "Read docs" }, { seq: 2, title: "Check references" }], next: 2, busy: true };
+        step_list: [{ seq: 1, title: "Read docs" }, { seq: 2, title: "Check references" }], next: 2, busy: true,
+        pending_permission: { request_id: "permit-1", title: "Read files", options: [{ key: "y", kind: "allow" }] } };
+      if (answerPolls === 4) return { answers: [{ seq: 2, text: "Synthetic result" }], steps: 2,
+        step_list: [{ seq: 1, title: "Read docs" }, { seq: 2, title: "Check references" }], next: 2, busy: true,
+        pending_permission: { request_id: "permit-1", title: "Read files", options: [{ key: "y", kind: "allow" }] } };
       return { answers: [], steps: 2,
         step_list: [{ seq: 1, title: "Read docs" }, { seq: 2, title: "Check references" }], next: 2, busy: false };
     }
@@ -5884,14 +5888,51 @@ test("Genie working indicator keeps its DOM identity while busy polls update con
   assert.match(h.roots.searchfeed.innerHTML, /Check references/);
   h.flush(450); await settle();
   assert.strictEqual(h.roots.searchfield.querySelector(".genieprogress"), firstPulse,
-    "an unchanged busy poll keeps the same working node attached");
+    "a permission row added during a busy poll keeps the same working node attached");
+  assert.match(h.roots.searchfeed.innerHTML, /geniepermission/);
   h.roots.searchoverlay.dispatch("keydown", { key: "ArrowDown", preventDefault(){}, stopPropagation(){} });
   assert.strictEqual(h.roots.searchfield.querySelector(".genieprogress"), firstPulse,
     "selection rendering leaves the running animation node attached");
   assert.match(h.roots.searchfeed.innerHTML, /class="genieanswer selected"/);
   h.flush(450); await settle();
+  assert.strictEqual(h.roots.searchfield.querySelector(".genieprogress"), firstPulse,
+    "an unchanged permission poll keeps the same working node attached");
+  h.flush(450); await settle();
   assert.equal(h.roots.searchfield.querySelector(".genieprogress"), null,
     "an idle response removes the working indicator");
+});
+
+test("Genie progress clears on destroy and safely skips a missing field host", async () => {
+  let releaseWarm;
+  const warm = new Promise(resolve => { releaseWarm = resolve; });
+  const h = createFeature({ extraDeps: { api: async path => {
+    if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+    if (path.endsWith("/warm")) return warm;
+    if (path.includes("/answers?")) return { answers: [], next: 0, busy: false };
+    return {};
+  } } });
+  h.feature.bind(); h.feature.open(); await settle();
+  await inputSearch(h, "Ada: count files");
+  const pulse = h.roots.searchfield.querySelector(".genieprogress");
+  assert.ok(pulse, "warming attaches a progress node to the current field");
+  h.feature.destroy();
+  assert.equal(h.roots.searchfield.querySelector(".genieprogress"), null, "destroy removes the owned progress node");
+  releaseWarm({}); await settle();
+
+  const missing = createFeature({ extraDeps: { api: async path => {
+    if (path === "/api/genies") return { genies: [{ name: "Ada", default: true }] };
+    if (path.endsWith("/warm")) return new Promise(() => {});
+    if (path.includes("/answers?")) return { answers: [], next: 0, busy: false };
+    return {};
+  } } });
+  delete missing.roots.searchfield;
+  missing.feature.bind(); missing.feature.open(); await settle();
+  await inputSearch(missing, "Ada: count files");
+  assert.equal(missing.roots.searchfield, undefined);
+  assert.equal(missing.roots.searchfeed.querySelector(".genieprogress"), null,
+    "a missing field host never falls back to placing progress in the scrolling feed");
+  assert.match(missing.roots.searchfeed.innerHTML, /Ada is starting/);
+  missing.feature.destroy();
 });
 
 test("late final alternatives remain visible after the first answer ends the turn", async () => {

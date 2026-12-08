@@ -153,7 +153,8 @@
 .geniecontextcut { flex: none; white-space: nowrap; font-size: 10px; color: var(--work); }
 .geniecontextremove { flex: none; }
 #searchpanel[data-mode="genie"] #searchinput[readonly] { opacity: .58; -webkit-text-fill-color: var(--dim); }
-.genieprogress { height: 3px; margin: 3px 16px 9px; border-radius: 3px; position: relative; overflow: hidden;
+.genieprogress { position: absolute; z-index: 1; left: 0; right: 0; top: calc(100% + 3px);
+  height: 3px; margin: 0; border-radius: 3px; overflow: hidden; pointer-events: none;
   background: rgba(var(--work-rgb), .16); }
 .genieprogress::after { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 34%;
   border-radius: inherit; background: var(--work); box-shadow: 0 0 8px rgba(var(--work-rgb), .5);
