@@ -164,11 +164,11 @@ func (m *Maintainer) Update(in Input) (Report, error) { return m.Sweep(in, Sweep
 // creation stamp) are taken from in either way.
 func (m *Maintainer) Sweep(in Input, sw Sweep) (Report, error) {
 	var rep Report
-	named, marked := namedLogs(in.Bookmarks, m.marked)
-	deferredUID := map[string]bool{}
+	named := namedLogs(in.Bookmarks, m.marked)
 	marks := bookmarkMarks(in.Bookmarks)
 	next := make(map[string]*logState, len(in.Chats))
 	states := make([]*logState, 0, len(in.Chats))
+	known, decided := map[string]bool{}, map[string]bool{}
 	changed := false
 	for _, src := range in.Chats {
 		old := m.logs[src.Path]
@@ -184,10 +184,8 @@ func (m *Maintainer) Sweep(in Input, sw Sweep) (Report, error) {
 		}
 		if info.deferred {
 			rep.Deferred = append(rep.Deferred, src.Path)
-			if old != nil && old.fr.uid != "" {
-				deferredUID[old.fr.uid] = true
-			}
 		}
+		noteLogMark(known, decided, old, st, info)
 		if info.rebuilt {
 			rep.Rebuilt = append(rep.Rebuilt, src.Path)
 			rep.Purged = true
@@ -222,7 +220,7 @@ func (m *Maintainer) Sweep(in Input, sw Sweep) (Report, error) {
 	changed = changed || peopleChanged
 	partial := len(rep.Skipped) > 0
 	changed = changed || partial != m.partial || !reflect.DeepEqual(central, m.central)
-	m.logs, m.marked, m.states = next, unmarkedDeferred(in.Bookmarks, m.marked, marked, deferredUID), states
+	m.logs, m.marked, m.states = next, settleMarks(in.Bookmarks, m.marked, known, decided), states
 	m.people, m.peopleSt = peopleNext, peopleStates
 	if !changed && m.cur != nil {
 		rep.Gen = m.cur.ID
@@ -343,37 +341,57 @@ func syncLog(src ChatSource, old *logState, marks []Bookmark, named map[string]b
 }
 
 // namedLogs returns the UIDs of the logs that a bookmark added since the last
-// update names, and the IDs of every bookmark now present. Only a bookmark
-// with a UID and a stamp can own a record of a log.
-func namedLogs(bms []Bookmark, marked map[string]bool) (map[string]bool, map[string]bool) {
-	named, now := map[string]bool{}, map[string]bool{}
+// update names. Only a bookmark with a UID and a stamp can own a record.
+func namedLogs(bms []Bookmark, marked map[string]bool) map[string]bool {
+	named := map[string]bool{}
 	for _, bm := range bms {
 		if bm.UID == "" || bm.T == "" {
 			continue
 		}
-		id := bookmarkID(bm)
-		now[id] = true
-		if !marked[id] {
+		if !marked[bookmarkID(bm)] {
 			named[bm.UID] = true
 		}
 	}
-	return named, now
+	return named
 }
 
-// unmarkedDeferred copies marked without a bookmark this pass deferred, unless
-// that bookmark was already marked. The log was not rebuilt, so the next pass
-// that can read it must still see the bookmark as new (F1).
-func unmarkedDeferred(bms []Bookmark, prev, marked, deferred map[string]bool) map[string]bool {
-	if len(deferred) == 0 {
-		return marked
+// noteLogMark records whether a log's uid is in this input (known) and whether
+// this pass decided a bookmark's owner for it (decided). A rebuild does, and so
+// does a log read from the start. A pass that does not examine the log, or that
+// defers it, decides nothing (F1, F2).
+func noteLogMark(known, decided map[string]bool, old, st *logState, info syncInfo) {
+	ref := st
+	if ref == nil {
+		ref = old
 	}
+	if ref == nil || ref.fr.uid == "" {
+		return
+	}
+	known[ref.fr.uid] = true
+	fresh := old == nil && st != nil && info.checked && !info.deferred
+	if info.rebuilt || fresh {
+		decided[ref.fr.uid] = true
+	}
+}
+
+// settleMarks is the bookmark ids whose owner has been decided. A bookmark
+// counts once the log it names was examined and rebuilt, or read from the
+// start, on a pass that did not defer it. A bookmark whose log is not in the
+// input has nothing to wait for and is marked: no later pass can grow an owner
+// for a log that is gone. A bookmark already marked stays marked while it
+// exists. A pass that skips the log or defers it leaves a new bookmark unmarked
+// so a later pass can still rebuild (F1, F2).
+func settleMarks(bms []Bookmark, prev, known, decided map[string]bool) map[string]bool {
+	out := map[string]bool{}
 	for _, bm := range bms {
-		if bm.UID == "" || bm.T == "" || !deferred[bm.UID] || prev[bookmarkID(bm)] {
+		if bm.UID == "" || bm.T == "" {
 			continue
 		}
-		delete(marked, bookmarkID(bm))
+		if prev[bookmarkID(bm)] || !known[bm.UID] || decided[bm.UID] {
+			out[bookmarkID(bm)] = true
+		}
 	}
-	return marked
+	return out
 }
 
 // noteFile is one note file as the last update read it: its size and
