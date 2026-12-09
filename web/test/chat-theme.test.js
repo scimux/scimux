@@ -147,9 +147,12 @@ test("clockText formats a UTC minute and rejects bad input", async () => {
   }
 });
 
-test("clockText without a formatter still returns an hour and minute", async () => {
+test("clockText without a formatter still returns a non-empty time", async () => {
   const { clockText } = await theme();
-  assert.match(clockText(ISO), /^\d\d:\d\d$/);
+  const text = clockText(ISO);
+  assert.equal(typeof text, "string");
+  assert.ok(text.length > 0);
+  assert.match(text, /\d/);
   assert.equal(clockText(""), "");
 });
 
@@ -235,6 +238,28 @@ test("turnHead escapes names and seats and keeps a seat colour across a rename",
   assert.ok(seen.size >= 2);
   const missing = turnHead({ kind: "person", mine: false, name: "Ben", fmt: UTC });
   assert.match(missing.avatarHTML, /class="c0"/);
+});
+
+test("turnHead places an escaped note after the tag and omits an empty note", async () => {
+  const { turnHead } = await theme();
+  const seat = "a".repeat(64);
+  const noted = turnHead({ kind: "user", mine: false, name: "Ada", seat, time: ISO, fmt: UTC, note: 'a <&">' });
+  assert.equal(noted.headHTML, `<span class="tname" data-head-seat="${seat}">Ada</span><span class="ttag">PROMPT</span><span class="tnote">a &lt;&amp;&quot;&gt;</span><time>09:23</time>`);
+  const agent = turnHead({ kind: "agent", name: "codex", time: ISO, fmt: UTC, note: "kept" });
+  assert.equal(agent.headHTML, '<span class="tname">codex</span><span class="ttag">AGENT</span><span class="tnote">kept</span><time>09:23</time>');
+  const blank = turnHead({ kind: "user", mine: true, name: "Ada", time: ISO, fmt: UTC, note: "" });
+  assert.equal(blank.headHTML, '<span class="tname">You</span><span class="ttag">PROMPT</span><time>09:23</time>');
+  assert.doesNotMatch(blank.headHTML, /tnote/);
+});
+
+test("turnHead with no argument is an unnamed person", async () => {
+  const { turnHead } = await theme();
+  const head = turnHead();
+  assert.equal(head.sender, "person:");
+  assert.equal(head.headHTML, '<span class="tname">Someone</span>');
+  assert.equal(head.avatarHTML, '<span class="c0">S</span>');
+  assert.ok(head.t == null || Number.isNaN(head.t));
+  assert.doesNotMatch(head.headHTML, /tnote|<time>/);
 });
 
 test("runFlags groups the same sender across at most five minutes", async () => {
@@ -372,6 +397,15 @@ test("bindThemeMenu reads storage, writes a change, and still applies a class wh
   assert.doesNotThrow(() => bindThemeMenu(themeSection(), { storage: memoryStorage(), root: themeRoot() }));
 });
 
+test("bindThemeMenu with no options applies Bubbles", async () => {
+  const { bindThemeMenu } = await theme();
+  const section = themeSection();
+  assert.doesNotThrow(() => bindThemeMenu(section));
+  assert.equal(section.querySelector('input[value="bubbles"]').checked, true);
+  assert.equal(section.querySelector("input:checked").value, "bubbles");
+  assert.equal(section.querySelector('input[value="compact"]').checked, false);
+});
+
 test("selfNameFrom keeps the first non-blank sharing name", async () => {
   const { selfNameFrom } = await theme();
   assert.equal(selfNameFrom({ servers: [] }), "");
@@ -402,4 +436,24 @@ test("the menu places THEMES before preferences", () => {
   assert.match(slice, /Your prompts on the right, replies on the left\./);
   assert.match(slice, />Compact</);
   assert.match(slice, /Every message left-aligned in rows, with name and time\. More messages fit on screen\./);
+  assert.match(slice, /<input type="radio" name="chat-theme" value="bubbles" aria-describedby="chat-theme-bubbles">/);
+  assert.match(slice, /<p class="hnote" id="chat-theme-bubbles">Your prompts on the right, replies on the left\.<\/p>/);
+  assert.match(slice, /<input type="radio" name="chat-theme" value="compact" aria-describedby="chat-theme-compact">/);
+  assert.match(slice, /<p class="hnote" id="chat-theme-compact">Every message left-aligned in rows, with name and time\. More messages fit on screen\.<\/p>/);
+});
+
+test("compact chrome is not selectable, the note is quiet, and the theme label owns the pointer", () => {
+  const css = readFileSync(new URL("../css/chat.css", import.meta.url), "utf8");
+  const section = css.slice(css.indexOf("/* ---------- chat theme: compact ---------- */"));
+  assert.ok(section.length > 0, "compact section");
+  assert.match(section, /\.tav\s*,\s*\.thead\s*\{[^}]*-webkit-user-select:\s*none/);
+  assert.match(section, /\.tav\s*,\s*\.thead\s*\{[^}]*[^-]user-select:\s*none/);
+  assert.match(section, /\.theme-compact \.tnote\s*\{[^}]*color:\s*var\(--dim\)/);
+  assert.match(section, /\.theme-compact \.turn\.cont:hover \.tnote[^{]*\{[^}]*display:\s*none/);
+  const sheets = readFileSync(new URL("../css/sheets.css", import.meta.url), "utf8");
+  const share = sheets.match(/#sharesheet label\s*\{[^}]*\}/);
+  assert.ok(share, "#sharesheet label keeps its own rule");
+  assert.equal(share[0], "#sharesheet label { min-height: 44px; display: flex; align-items: center; gap: 8px; }");
+  assert.doesNotMatch(share[0], /cursor/);
+  assert.match(sheets, /#m_themes label\s*\{[^}]*cursor:\s*pointer/);
 });

@@ -7282,8 +7282,8 @@ function foldBubble(role, record, text, segment = 0, uid = "log-1"){
   };
 }
 
-/* Same clock options as chat-theme.js, built here so the pin follows the host zone. */
-const foldClock = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+/* Same default clock as chat-theme.js: the runtime short time, so the pin follows the host. */
+const foldClock = new Intl.DateTimeFormat([], { timeStyle: "short" });
 
 function foldHead(role, time){
   const clock = foldClock.format(new Date(time));

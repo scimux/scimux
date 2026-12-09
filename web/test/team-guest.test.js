@@ -7981,6 +7981,71 @@ test("refreshPeople renames the compact head on name-save and name-use without m
   f.feature.destroy();
 });
 
+test("a prov prompt carries the forwarded note on the compact head and a name-save keeps it", async () => {
+  const prov = guestEntryHTML({ t: "user", seq: 1, text: "owner prompt", time: THEME_ISO, prov: true }, "Ada", "lab", THEME_ADA, {}, "read");
+  assert.match(prov, /<span class="ttag">PROMPT<\/span><span class="tnote">includes forwarded AI text<\/span>/);
+  assert.match(prov, /Ada · prompt · includes forwarded AI text/);
+  const plain = guestEntryHTML({ t: "user", seq: 1, text: "owner prompt", time: THEME_ISO }, "Ada", "lab", THEME_ADA, {}, "read");
+  assert.doesNotMatch(plain, /class="tnote"/);
+  assert.doesNotMatch(plain, /includes forwarded AI text/);
+  const owner = guestEntryHTML({ t: "user", seq: 1, text: "mine", time: THEME_ISO, prov: true }, "Ada", "lab", THEME_ADA, {}, "owner");
+  assert.match(owner, /<span class="tnote">includes forwarded AI text<\/span>/);
+
+  const people = { ["lab/" + THEME_ADA]: "Ada" };
+  const view = themeView({ access: "read" });
+  const f = nativeViewFixture(async path => path === "/api/team/subscriptions" ? list([view]) : readAnswer([{ t: "user", seq: 1, text: "owner prompt", time: THEME_ISO, prov: true }], 1, false, view), undefined, undefined, {
+    people: () => people, bookmarks: () => [], openSendTo() {},
+    uiMutate(op) { if (op.name) people[op.key] = op.name; else delete people[op.key]; },
+  });
+  const gwho = { dataset: { seat: THEME_ADA, prompt: "1", prov: "true" }, textContent: "" };
+  const msgs = f.get("msgs");
+  msgs.querySelectorAll = sel => {
+    const out = [];
+    if (/\[data-seat\]/.test(sel)) out.push(gwho);
+    if (!sel.includes("data-head-seat") && !sel.includes("data-head-initial")) return out;
+    const html = msgs.innerHTML;
+    const head = html.match(/<span class="tname" data-head-seat="([^"]*)">([^<]*)<\/span>/);
+    const initial = html.match(/<span class="(c[0-3]|you)" data-head-initial="([^"]*)">([^<]*)<\/span>/);
+    if (head) out.push({
+      dataset: { headSeat: head[1] },
+      get textContent() {
+        const now = msgs.innerHTML.match(/<span class="tname" data-head-seat="[^"]*">([^<]*)<\/span>/);
+        return now ? now[1] : "";
+      },
+      set textContent(value) {
+        msgs.innerHTML = msgs.innerHTML.replace(/<span class="tname" data-head-seat="([^"]*)">[^<]*<\/span>/, `<span class="tname" data-head-seat="$1">${value}</span>`);
+      },
+    });
+    if (initial) out.push({
+      dataset: { headInitial: initial[2] },
+      className: initial[1],
+      get textContent() {
+        const now = msgs.innerHTML.match(/data-head-initial="[^"]*">([^<]*)<\/span>/);
+        return now ? now[1] : "";
+      },
+      set textContent(value) {
+        msgs.innerHTML = msgs.innerHTML.replace(/(<span class="(?:c[0-3]|you)" data-head-initial="[^"]*">)[^<]*(<\/span>)/, `$1${value}$2`);
+      },
+    });
+    return out;
+  };
+  f.feature.tick(); await f.feature.settled();
+  f.open("team/" + guestKey(view)); await f.feature.settled();
+  const rendered = msgs.innerHTML;
+  assert.match(rendered, /<span class="ttag">PROMPT<\/span><span class="tnote">includes forwarded AI text<\/span>/);
+  const colour = rendered.match(/class="(c[0-3])" data-head-initial="/)[1];
+  const bubble = sharedRenameBubble(1, f);
+  f.click("msgs", bubble.bubble);
+  sharedNameAction(f, "rename");
+  bubble.turn.nextElementSibling.querySelector("[data-grename]").value = "Dana";
+  sharedNameAction(f, "name-save");
+  assert.equal(gwho.textContent, "Dana · prompt · includes forwarded AI text");
+  assert.match(msgs.innerHTML, new RegExp(`<span class="tname" data-head-seat="${THEME_ADA}">Dana</span>`));
+  assert.match(msgs.innerHTML, /<span class="tnote">includes forwarded AI text<\/span>/);
+  assert.match(msgs.innerHTML, new RegExp(`class="${colour}" data-head-initial="${THEME_ADA}">D</span>`));
+  f.feature.destroy();
+});
+
 test("rebuilding the sharing notice keeps the comment group", async () => {
   const view = themeView({ access: "read", kind: undefined, title: "Chat" });
   const f = nativeViewFixture(async path => {
