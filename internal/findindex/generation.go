@@ -165,6 +165,7 @@ func (m *Maintainer) Update(in Input) (Report, error) { return m.Sweep(in, Sweep
 func (m *Maintainer) Sweep(in Input, sw Sweep) (Report, error) {
 	var rep Report
 	named, marked := namedLogs(in.Bookmarks, m.marked)
+	deferredUID := map[string]bool{}
 	marks := bookmarkMarks(in.Bookmarks)
 	next := make(map[string]*logState, len(in.Chats))
 	states := make([]*logState, 0, len(in.Chats))
@@ -183,6 +184,9 @@ func (m *Maintainer) Sweep(in Input, sw Sweep) (Report, error) {
 		}
 		if info.deferred {
 			rep.Deferred = append(rep.Deferred, src.Path)
+			if old != nil && old.fr.uid != "" {
+				deferredUID[old.fr.uid] = true
+			}
 		}
 		if info.rebuilt {
 			rep.Rebuilt = append(rep.Rebuilt, src.Path)
@@ -218,7 +222,7 @@ func (m *Maintainer) Sweep(in Input, sw Sweep) (Report, error) {
 	changed = changed || peopleChanged
 	partial := len(rep.Skipped) > 0
 	changed = changed || partial != m.partial || !reflect.DeepEqual(central, m.central)
-	m.logs, m.marked, m.states = next, marked, states
+	m.logs, m.marked, m.states = next, unmarkedDeferred(in.Bookmarks, m.marked, marked, deferredUID), states
 	m.people, m.peopleSt = peopleNext, peopleStates
 	if !changed && m.cur != nil {
 		rep.Gen = m.cur.ID
@@ -282,6 +286,12 @@ func syncLog(src ChatSource, old *logState, marks []Bookmark, named map[string]b
 			info.deferred = true
 			if old == nil {
 				return nil, info, nil
+			}
+			// A forced rebuild that does not fit must keep the indexed state.
+			// An empty state at the old frontier would drop every message, and
+			// that frontier would never be read again (F1).
+			if forced {
+				return old, info, nil
 			}
 			pass = Pass{Next: old.fr}
 		} else if old != nil && !forced && !sw.Verify && serr == nil && fi.Size() == from.offset {
@@ -348,6 +358,22 @@ func namedLogs(bms []Bookmark, marked map[string]bool) (map[string]bool, map[str
 		}
 	}
 	return named, now
+}
+
+// unmarkedDeferred copies marked without a bookmark this pass deferred, unless
+// that bookmark was already marked. The log was not rebuilt, so the next pass
+// that can read it must still see the bookmark as new (F1).
+func unmarkedDeferred(bms []Bookmark, prev, marked, deferred map[string]bool) map[string]bool {
+	if len(deferred) == 0 {
+		return marked
+	}
+	for _, bm := range bms {
+		if bm.UID == "" || bm.T == "" || !deferred[bm.UID] || prev[bookmarkID(bm)] {
+			continue
+		}
+		delete(marked, bookmarkID(bm))
+	}
+	return marked
 }
 
 // noteFile is one note file as the last update read it: its size and
