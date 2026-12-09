@@ -7,6 +7,7 @@ import { createShareFeature, laneCountLine, shareErrorText, shareStatusText } fr
    that should stay green. Through the namespace, the absence fails only the tests
    that call it. */
 import * as shareModule from "../js/team-share.js";
+import * as lanePicker from "../js/lane-picker.js";
 import { createSheetsFeature } from "../js/sheets.js";
 
 const north = { id: "server-north", name: "North", url: "https://north.example/team", seat_name: "Blue" };
@@ -2831,4 +2832,126 @@ test("parseSeats returns the roster, and null for every invalid body", () => {
     { self: "seat-self", seats: [{ id: "seat-ben", name: 7 }] },
   ];
   for (const body of invalid) assert.equal(shareModule.parseSeats(body), null, JSON.stringify(body));
+});
+
+function adoptionLine(chats, shares, lane) {
+  const fn = shareModule.laneAdoptionLine;
+  return typeof fn === "function" ? fn(chats, shares, lane) : "";
+}
+
+function chatShare(node, members, over = {}) {
+  return { node, server: north.id, state: "active", lane: "", members, ...over };
+}
+
+function adoptParagraph(body) {
+  const stack = [...(body.children || [])];
+  while (stack.length) {
+    const node = stack.shift();
+    if (node.dataset && Object.prototype.hasOwnProperty.call(node.dataset, "lane-adopt")) return node;
+    if (node.children) stack.push(...node.children);
+  }
+  return null;
+}
+
+test("T2 laneAdoptionLine names adopted chats and who loses access", () => {
+  const names = { [blue.id]: "Blue", [red.id]: "Red" };
+  const chats = [{ id: "alpha", title: "Alpha" }, { id: "beta", title: "Beta" }];
+  const keepingRed = { server: north.id, members: [{ seat: red.id, access: "read" }], names };
+  assert.equal(adoptionLine(chats, [], keepingRed), "");
+  assert.equal(
+    adoptionLine([{ id: "alpha", title: "Alpha" }], [chatShare("alpha", [{ seat: blue.id, access: "write" }])], keepingRed),
+    "Takes over Alpha. Blue loses access.",
+  );
+  assert.equal(
+    adoptionLine(chats, [
+      chatShare("alpha", [{ seat: blue.id, access: "write" }]),
+      chatShare("beta", [{ seat: blue.id, access: "read" }, { seat: red.id, access: "write" }]),
+    ], { server: north.id, members: [], names }),
+    "Takes over Alpha and Beta. Blue and Red lose access.",
+  );
+  assert.equal(
+    adoptionLine([{ id: "alpha", title: "Alpha" }], [chatShare("alpha", [{ seat: red.id, access: "read" }])], keepingRed),
+    "Takes over Alpha.",
+  );
+  assert.equal(adoptionLine([{ id: "alpha", title: "Alpha" }], [chatShare("alpha", [{ seat: blue.id }], { lane: "index-1" })], keepingRed), "");
+  assert.equal(adoptionLine([{ id: "alpha", title: "Alpha" }], [chatShare("alpha", [{ seat: blue.id }], { server: south.id })], keepingRed), "");
+  assert.equal(adoptionLine([{ id: "alpha", title: "Alpha" }], [chatShare("alpha", [{ seat: blue.id }], { state: "stopping" })], keepingRed), "");
+  assert.equal(adoptionLine([{ id: "alpha", title: "Alpha" }], [chatShare("alpha", [{ seat: blue.id }]), chatShare("alpha", [{ seat: red.id }])], keepingRed), "");
+  assert.equal(
+    adoptionLine([{ id: "alpha", title: "Alpha" }], [chatShare("alpha", [{ seat: "seat-unknown" }])], { server: north.id, members: [], names }),
+    "Takes over Alpha. 1 person loses access.",
+  );
+  assert.equal(
+    adoptionLine(
+      [{ id: "alpha", title: "Alpha" }, { id: "beta", title: "Beta" }],
+      [chatShare("alpha", [{ seat: "seat-unknown" }]), chatShare("beta", [{ seat: "seat-other" }])],
+      { server: north.id, members: [], names: {} },
+    ),
+    "Takes over Alpha and Beta. 2 people lose access.",
+  );
+});
+
+test("T2 laneShareChats names the open chats a lane will share", () => {
+  const chatsOf = lanePicker.laneShareChats;
+  const withChats = lanePicker.laneFactsWithChats;
+  const nodes = [
+    { id: "a", title: "Alpha", lane_id: "north" },
+    { id: "b", lane_id: "north" },
+    { id: "c", title: "Other", lane_id: "south" },
+    null,
+    { lane_id: "north" },
+  ];
+  const chats = typeof chatsOf === "function" ? chatsOf("north", nodes, ["gone"]) : [];
+  assert.deepEqual(chats, [{ id: "a", title: "Alpha" }, { id: "b", title: "b" }]);
+  const facts = typeof withChats === "function"
+    ? withChats("north", { id: "north", name: "North" }, "#aabbcc", nodes, [])
+    : null;
+  assert.equal(facts && facts.open, 3);
+  assert.deepEqual(facts && facts.chats, [{ id: "a", title: "Alpha" }, { id: "b", title: "b" }]);
+  const missing = typeof withChats === "function" ? withChats("north", null, "", nodes, []) : { open: 1 };
+  assert.equal(missing, null);
+});
+
+test("T2 the lane sheet names adopted chats only when a lane will take any over", async () => {
+  const facts = {
+    name: "North", color: "#1a2b3c", open: 2, archived: [],
+    chats: [{ id: "alpha", title: "Alpha" }, { id: "beta", title: "Beta" }],
+  };
+  const answer = (shares, lane) => (call) => {
+    if (call.path === "/api/team/servers") return { servers: [north] };
+    if (call.path === "/api/team/lane-shares") return { lane_shares: lane ? [lane] : [] };
+    if (call.path === "/api/team/lane-shares/north") return lane || rejected(404, JSON.stringify({ error: "not_found" }));
+    if (call.path === "/api/team/shares") return { shares };
+    if (call.path.endsWith("/seats")) return roster([selfSeat(), blue, red]);
+    return rejected(404, JSON.stringify({ error: "not_found" }));
+  };
+  const none = setup(answer([], null), { laneFacts: () => facts });
+  none.feature.select("node-1");
+  await none.feature.settled();
+  none.feature.openLane("north");
+  await none.feature.settled();
+  assert.equal(adoptParagraph(none.body), null);
+
+  const oneLane = laneOf({ members: [{ seat: red.id, access: "read" }] });
+  const one = setup(answer([chatShare("alpha", [{ seat: blue.id, access: "write" }])], oneLane), { laneFacts: () => facts });
+  one.feature.select("node-1");
+  await one.feature.settled();
+  one.feature.openLane("north");
+  await one.feature.settled();
+  assert.equal(adoptParagraph(one.body) && adoptParagraph(one.body).textContent, "Takes over Alpha. Blue loses access.");
+
+  const many = setup(answer([
+    chatShare("alpha", [{ seat: blue.id, access: "write" }]),
+    chatShare("beta", [{ seat: red.id, access: "read" }]),
+  ], laneOf({ members: [] })), { laneFacts: () => facts });
+  many.feature.select("node-1");
+  await many.feature.settled();
+  many.feature.openLane("north");
+  await many.feature.settled();
+  assert.equal(adoptParagraph(many.body) && adoptParagraph(many.body).textContent, "Takes over Alpha and Beta. Blue and Red lose access.");
+});
+
+test("T2 http-api says lane adoption keeps the individual share's scope and start", () => {
+  const doc = fs.readFileSync(new URL("../../docs/http-api.md", import.meta.url), "utf8");
+  assert.match(doc, /adoption keeps that share's scope and start and replaces its members with the lane's/);
 });
