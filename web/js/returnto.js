@@ -173,17 +173,27 @@ export function returnAfterSelection(ctx, how){
 export const JUMP_HISTORY_MAX = 50;
 export const JUMP_SKIPPED_TOAST = "That chat is no longer here, so it was skipped.";
 
-/* jumpEntry({ id, title, scroll, draft, caret }) — the place the user left.
-   The id is required (a chat id or a People "team/" key); everything else has
-   a safe empty default. A caret is a character offset into the draft, or null
-   when the prompt did not hold the caret. */
-export function jumpEntry({ id, title, scroll, draft, caret } = {}){
+/* jumpEntry({ id, title, scroll, draft, caret, scrollHeight, clientHeight })
+   — the place the user left. The id is required (a chat id or a People
+   "team/" key). A caret is a character offset into the draft, or null when
+   the prompt did not hold the caret.
+
+   With scrollHeight and clientHeight, scroll is the list's scrollTop and is
+   stored as the distance from the bottom (scrollHeight − clientHeight −
+   scrollTop, never below 0). Earlier history grows the list only at the top,
+   so a top-offset from the tall window falls off the bottom of the tail.
+   Without both edges the number is stored as given, for callers that already
+   hold a distance. */
+export function jumpEntry({ id, title, scroll, draft, caret, scrollHeight, clientHeight } = {}){
   const key = String(id || "");
   if (!key) return null;
+  const fromBottom = Number.isFinite(scrollHeight) && Number.isFinite(clientHeight)
+    ? Math.max(0, scrollHeight - clientHeight - (Number.isFinite(scroll) ? scroll : 0))
+    : (Number.isFinite(scroll) && scroll > 0 ? scroll : 0);
   return {
     id: key,
     title: String(title || "").trim(),
-    scroll: Number.isFinite(scroll) && scroll > 0 ? scroll : 0,
+    scroll: fromBottom,
     draft: draft == null ? "" : String(draft),
     caret: Number.isInteger(caret) && caret >= 0 ? caret : null,
   };
@@ -258,14 +268,21 @@ export function jumpKeyDecision({ key, altKey, metaKey, ctrlKey, shiftKey, repea
   return decision;
 }
 
-/* What restoring a step must put back, given the prompt's current draft. The
-   shell applies it: the draft only when it differs (so typing is not
-   disturbed), the caret only when one was recorded, and the focus with it. */
-export function jumpRestorePlan(entry, { draft = "" } = {}){
+/* What restoring a step must put back, given the prompt's current draft and
+   the list's current box. The shell applies it: the draft only when it
+   differs (so typing is not disturbed), the caret only when one was recorded,
+   and the focus with it. scroll on the step is a distance from the bottom.
+   The target is that distance below the current max. When the tail is shorter
+   than the distance, the place sat in history that is no longer loaded, and
+   the offset clamps to 0. Without both edges the stored number is the target,
+   which is what callers that omit the box already expect. */
+export function jumpRestorePlan(entry, { draft = "", scrollHeight, clientHeight } = {}){
+  const hasBox = Number.isFinite(scrollHeight) && Number.isFinite(clientHeight);
+  const max = hasBox ? Math.max(0, scrollHeight - clientHeight) : 0;
   return {
     setDraft: entry.draft === draft ? null : entry.draft,
     caret: entry.caret,
-    scroll: entry.scroll,
+    scroll: hasBox ? Math.max(0, max - entry.scroll) : entry.scroll,
     focusPrompt: entry.caret !== null,
   };
 }
@@ -273,15 +290,12 @@ export function jumpRestorePlan(entry, { draft = "" } = {}){
 /* The order a shell applies when putting a step back. jumpRestorePlan decides
    the draft, caret, and offset. Focus, when this step asks for the keyboard
    and a caret was recorded, comes before the offset and tells the browser not
-   to scroll the list. The offset is applied again on the next frame: a touch
-   keyboard moves the list to the bottom after focus, and the restored offset
-   is the one that has to stick. */
-export function jumpRestoreActions(entry, { draft = "", focus = false } = {}){
-  const plan = jumpRestorePlan(entry, { draft });
+   to scroll the list. */
+export function jumpRestoreActions(entry, { draft = "", focus = false, scrollHeight, clientHeight } = {}){
+  const plan = jumpRestorePlan(entry, { draft, scrollHeight, clientHeight });
   const actions = [];
   if (plan.setDraft !== null) actions.push({ type: "draft", text: plan.setDraft });
   if (focus && plan.focusPrompt) actions.push({ type: "focus", caret: plan.caret, preventScroll: true });
   actions.push({ type: "scroll", top: plan.scroll });
-  actions.push({ type: "scroll", top: plan.scroll, afterFrame: true });
   return actions;
 }

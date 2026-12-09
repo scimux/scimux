@@ -1,6 +1,5 @@
 /* R3b: a field behind an open preview or note does not eat ⌥←, and a keyboard
-   jump restore puts the scroll back after focus so a touch browser cannot
-   leave the list at the bottom. */
+   jump restore focuses the prompt without scrolling the list. */
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -55,13 +54,12 @@ test("R3 a field inside the preview still keeps Alt+Left", () => {
   }), NONE);
 });
 
-test("R3 a keyboard jump restore focuses without scrolling, then restores the offset, then again next frame", () => {
+test("R3 a keyboard jump restore focuses without scrolling, then restores the offset", () => {
   const entry = jumpEntry({ id: "chat-a", scroll: 890, draft: "origin draft words", caret: 4 });
   assert.deepEqual(jumpRestoreActions(entry, { draft: "", focus: true }), [
     { type: "draft", text: "origin draft words" },
     { type: "focus", caret: 4, preventScroll: true },
     { type: "scroll", top: 890 },
-    { type: "scroll", top: 890, afterFrame: true },
   ]);
 });
 
@@ -69,12 +67,10 @@ test("R3 a jump restore with no caret and a matching draft only restores the off
   const entry = jumpEntry({ id: "chat-a", scroll: 890, draft: "origin draft words", caret: null });
   assert.deepEqual(jumpRestoreActions(entry, { draft: "origin draft words", focus: true }), [
     { type: "scroll", top: 890 },
-    { type: "scroll", top: 890, afterFrame: true },
   ]);
   assert.deepEqual(jumpRestoreActions(entry, { draft: "other words", focus: false }), [
     { type: "draft", text: "origin draft words" },
     { type: "scroll", top: 890 },
-    { type: "scroll", top: 890, afterFrame: true },
   ]);
 });
 
@@ -88,5 +84,7 @@ test("R3 the shell measures the field against the open surface and applies the r
   assert.match(jumpKey, /inNote/);
   assert.match(restore, /jumpRestoreActions\(/);
   assert.match(restore, /preventScroll/);
-  assert.match(restore, /afterFrame/);
+  assert.match(restore, /scrollHeight/);
+  assert.match(restore, /clientHeight/);
+  assert.doesNotMatch(restore, /afterFrame/);
 });

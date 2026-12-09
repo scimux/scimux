@@ -1649,7 +1649,9 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, readText, doc
   }
   function captureJumpStep(){
     const prompt = $("#prompt");
-    return jumpEntry({ id: sel, title: $("#chattitle")?.textContent, scroll: $("#msgs")?.scrollTop,
+    const msgs = $("#msgs");
+    return jumpEntry({ id: sel, title: $("#chattitle")?.textContent,
+      scroll: msgs?.scrollTop, scrollHeight: msgs?.scrollHeight, clientHeight: msgs?.clientHeight,
       draft: draftTextOf(prompt), caret: promptCaret(prompt) });
   }
   function jumpBack({ keyboard = false } = {}){
@@ -1663,25 +1665,18 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, readText, doc
     selectShowingChat(step.entry.id, "restore");
   }
   /* Runs once the chat it belongs to is on screen. jumpRestoreActions orders the
-     work: the draft, then a focus that does not scroll the list, then the offset,
-     then the same offset on the next frame so a touch keyboard cannot leave the
-     list at the bottom. */
+     work from the list's current box: the draft, then a focus that does not
+     scroll the list, then the offset. */
   function applyJumpRestore(){
     const step = jumpRestore;
     if (!step || step.entry.id !== sel) return;
     jumpRestore = null;
     const prompt = $("#prompt");
     const msgs = $("#msgs");
-    const id = sel;
-    for (const action of jumpRestoreActions(step.entry, { draft: draftTextOf(prompt), focus: step.focus })){
-      if (action.afterFrame){
-        requestAnimationFrame(() => {
-          if (sel !== id) return;
-          const list = $("#msgs");
-          if (list) list.scrollTop = action.top;
-        });
-        continue;
-      }
+    for (const action of jumpRestoreActions(step.entry, {
+      draft: draftTextOf(prompt), focus: step.focus,
+      scrollHeight: msgs?.scrollHeight, clientHeight: msgs?.clientHeight,
+    })){
       if (action.type === "draft" && prompt){
         prompt.textContent = action.text;
         prompt.dispatchEvent(new Event("input"));
