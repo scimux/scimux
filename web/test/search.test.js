@@ -7840,3 +7840,54 @@ test("Genie key routing safely falls through for missing and non-Element event t
   assert.deepEqual(copies, [], "unknown keys with missing or non-Element targets do not copy");
   assert.deepEqual(asks, ["question"], "missing or non-Element targets do not submit");
 });
+
+/* R2: a page whose snapshot is gone keeps the rows already on screen. */
+function r2Row(id) {
+  return {
+    kind: "message", id, field: "text", time: "2026-11-01T08:00:00Z",
+    excerpt: { before: "", match: "poller", after: "" },
+    chat: { kind: "live", node: "poller-timeout", uid: "aaaaaaaaaaaaaaaa", title: "poller timeout", archived: false },
+    address: { segment: 1, record: 2 }, bookmarked: false,
+  };
+}
+
+test("R2 results_changed keeps the rows already shown and appends only unseen ones", async () => {
+  const shown = [r2Row("message|shown-1"), r2Row("message|shown-2")];
+  const fresh = { status: "ok", generation: 9, sections: [], next: "", rows: [r2Row("message|fresh-3"), r2Row("message|fresh-4")] };
+  const h = findFlow({ answers: [
+    { status: "ok", rows: shown, sections: [], next: "1..4.abc", total: 4 },
+    { status: "results_changed" },
+    fresh,
+  ] });
+  await typeQuery(h, "poller");
+  h.roots.searchfeed.scrollTop = 80;
+  key(h, "ArrowDown");
+  key(h, "ArrowDown");
+  await settle();
+  const html = h.roots.searchfeed.innerHTML;
+  assert.match(html, /data-id="message\|shown-1"/, "R2: the first shown row stays");
+  assert.match(html, /data-id="message\|shown-2"/, "R2: the second shown row stays");
+  assert.match(html, /data-id="message\|fresh-3"/, "R2: an unseen row is appended");
+  assert.match(html, /data-row="1"[^>]*data-id="message\|shown-2"[^>]*aria-selected="true"/, "R2: the selection stays on the shown row");
+  assert.equal(h.roots.searchfeed.scrollTop, 80, "R2: the feed keeps its scroll");
+});
+
+test("R2 a held page shows how many newer results arrived and activating that line re-queries", async () => {
+  const shown = [r2Row("message|shown-1"), r2Row("message|shown-2")];
+  const page = { status: "ok", generation: 4, sections: [], next: "", newer: 2, rows: [r2Row("message|page-3")] };
+  const h = findFlow({ answers: [
+    { status: "ok", rows: shown, sections: [], next: "1..4.abc", total: 3 },
+    page,
+    { status: "ok", rows: [r2Row("message|requery")], sections: [], next: "" },
+  ] });
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  await settle();
+  assert.match(h.roots.searchfeed.innerHTML, /class="findnewer"/, "R2: the newer line is on the page");
+  assert.match(h.roots.searchfeed.innerHTML, /2 newer results/);
+  const before = h.requests.length;
+  h.roots.searchfeed.dispatch("click", { target: { closest: sel => sel === "[data-newer]" ? { dataset: { newer: "1" } } : null } });
+  await settle();
+  assert.equal(h.requests.length, before + 1, "R2: activating the line asks the query again");
+  assert.doesNotMatch(h.requests[h.requests.length - 1], /cursor=/, "R2: the new query is a new time-point, not the old page");
+});
