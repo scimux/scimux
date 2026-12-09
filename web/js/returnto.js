@@ -79,6 +79,17 @@ export function returnLabel(ctx){
    item 3), and the shell frames it as a pill. A note's origin is a name the
    user gave it, so it is quoted; Map and Search are places in the UI and are
    not. Without a context the control stays the plain parent-pane back button. */
+
+/* The wording of the jump-back shortcut. The header back control and the note
+   and preview close controls share it, so the tooltip cannot drift. */
+export function jumpBackTitle(mac){
+  return "Back (" + (mac ? "⌥←" : "Alt+←") + ")";
+}
+
+export function jumpShortcutTitle(mac, hasStep){
+  return hasStep ? jumpBackTitle(!!mac) : "";
+}
+
 export function chatBackState(ctx, { mac = false, previous = null } = {}){
   const label = returnLabel(ctx);
   const hasReturn = !!(ctx && ctx.kind);
@@ -92,7 +103,7 @@ export function chatBackState(ctx, { mac = false, previous = null } = {}){
       label: back,
       html: "&#8249; " + esc(back),
       ariaLabel: "back to " + back,
-      title: "Back (" + (mac ? "⌥←" : "Alt+←") + ")",
+      title: jumpBackTitle(mac),
     };
   }
   const named = ctx.kind === RETURN_NOTE && label !== GENERIC_LABEL[RETURN_NOTE];
@@ -179,9 +190,17 @@ export function jumpEntry({ id, title, scroll, draft, caret } = {}){
 }
 
 /* Append a step, dropping the oldest beyond the cap. A missing step leaves the
-   history as it is. Never mutates its input. */
-export function pushJumpEntry(history, entry){
+   history as it is. Never mutates its input.
+
+   sameOrigin keeps one hop when a preview's Open records the place the preview
+   itself just recorded. surface "" is a live chat: select("jump") records that
+   step, so this call must not add another. */
+export function pushJumpEntry(history, entry, { sameOrigin = false, surface } = {}){
+  if (surface === "") return history;
   if (!entry) return history;
+  const top = history.length ? history[history.length - 1] : null;
+  if (sameOrigin && top && top.id === entry.id && top.scroll === entry.scroll && top.draft === entry.draft && top.caret === entry.caret)
+    return history;
   return [...history, entry].slice(-JUMP_HISTORY_MAX);
 }
 
@@ -199,17 +218,37 @@ export function popJumpEntry(history, isLive){
   return { entry: null, history: rest, skipped };
 }
 
+/* Which Find target opens a surface the shell records a step for before it
+   opens. A live chat is "", because select("jump") records that step. People
+   and a bookmark with nowhere to open are "" too. */
+export function findJumpSurface(target, { jumpTarget = "" } = {}){
+  if (!target || target.people) return "";
+  if (target.kind === "note") return "note";
+  if (target.kind === "bookmark" && target.sourceUid) return "preview";
+  if (jumpTarget === "preview") return "preview";
+  if (jumpTarget === "unavailable" && target.node) return "";
+  if (target.node && jumpTarget === "chat") return "";
+  if (target.uid) return "preview";
+  return "";
+}
+
 /* The key decision for ⌥←/Alt+←. Alt only (⌘ and Ctrl are other shortcuts,
-   Shift extends a selection). Inside Find or a pushed preview the key is text
-   editing or a modal's own key, never a jump. A non-empty focused field keeps
-   it as word-left. A held key (event.repeat) never pops, but it is still kept
-   from the browser, so Windows/Linux never leave scimux by accident. */
-export function jumpKeyDecision({ key, altKey, metaKey, ctrlKey, shiftKey, repeat, editable, empty, overlay, historyLength } = {}){
+   Shift extends a selection). Inside Find the key stays text editing. An open
+   preview or note workspace closes on a fresh press, and a history step pops
+   with it. A non-empty focused field keeps the key as word-left. A held key
+   (event.repeat) never pops and never closes, but it is still kept from the
+   browser, so Windows/Linux never leave scimux by accident. close is omitted
+   when nothing should close, so older callers see the same object as before. */
+export function jumpKeyDecision({ key, altKey, metaKey, ctrlKey, shiftKey, repeat, editable, empty, overlay, preview, note, historyLength } = {}){
   const none = { pop: false, preventDefault: false };
   if (key !== "ArrowLeft" || !altKey || metaKey || ctrlKey || shiftKey) return none;
   if (overlay) return none;
   if (editable && !empty) return none;
-  return { pop: !repeat && historyLength > 0, preventDefault: true };
+  if (repeat) return { pop: false, preventDefault: true };
+  const close = preview ? "preview" : (note && historyLength > 0 ? "note" : null);
+  const decision = { pop: historyLength > 0, preventDefault: true };
+  if (close) decision.close = close;
+  return decision;
 }
 
 /* What restoring a step must put back, given the prompt's current draft. The
