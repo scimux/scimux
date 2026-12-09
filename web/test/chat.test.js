@@ -11134,3 +11134,45 @@ test("native question card: missing dialog id and non-array fields", () => {
   assert.doesNotMatch(html, /class="qc-chip"/);
   assert.doesNotMatch(html, /data-key=/);
 });
+
+test("G1 contextForGenie carries an assistant role and a person quote", async () => {
+  const node = { id: "n1", title: "Synthetic chat", agent: "codex", model: "test", live: "quiet", lane_id: "L1" };
+  const assistant = makeFeature({
+    nodes: [node],
+    chatPayload: { turns: [{ role: "assistant", text: "synthetic answer" }], live: "quiet" },
+  });
+  assistant.feature.bind();
+  await assistant.feature.render();
+  tapBubbleTurn(assistant, "i:0");
+  const answer = assistant.feature.contextForGenie();
+  assert.equal(answer.role, "assistant");
+  assert.equal(answer.text, "synthetic answer");
+  assert.equal(String(answer.text).includes("AI-generated"), false);
+  assistant.feature.destroy();
+
+  const person = makeFeature({
+    nodes: [node],
+    chatPayload: { turns: [{ role: "person", text: "from Blue", who: "Blue" }], live: "quiet" },
+  });
+  person.feature.bind();
+  await person.feature.render();
+  tapBubbleTurn(person, "i:0");
+  const quoted = person.feature.contextForGenie();
+  assert.equal(quoted.role, "person");
+  assert.equal(quoted.who, "Blue");
+  assert.equal(quoted.text, "from Blue");
+  person.feature.destroy();
+
+  const forwarded = makeFeature({
+    nodes: [node],
+    chatPayload: { turns: [{ role: "user", text: "forwarded", prov: true }], live: "quiet" },
+  });
+  forwarded.feature.bind();
+  await forwarded.feature.render();
+  tapBubbleTurn(forwarded, "i:0");
+  const mine = forwarded.feature.contextForGenie();
+  assert.equal(mine.role, "user");
+  assert.equal(mine.prov, true);
+  assert.equal(mine.text, "forwarded");
+  forwarded.feature.destroy();
+});
