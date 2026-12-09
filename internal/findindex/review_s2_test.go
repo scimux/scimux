@@ -327,6 +327,44 @@ func TestR2MalformedCursorStaysBad(t *testing.T) {
 	}
 }
 
+// errAfter is a context whose Err stays nil until call n, then reports
+// canceled. The page search checks once; the recount is the next check.
+type errAfter struct{ n, at int }
+
+func (c *errAfter) Deadline() (time.Time, bool) { return time.Time{}, false }
+func (c *errAfter) Done() <-chan struct{}       { return nil }
+func (c *errAfter) Value(any) any               { return nil }
+func (c *errAfter) Err() error {
+	c.n++
+	if c.n >= c.at {
+		return context.Canceled
+	}
+	return nil
+}
+
+// TestR2bCancelledRecountLeavesNewerAtZero: the recount of a held page uses
+// the request's context. A cancel during that recount leaves newer at zero
+// instead of the current generation's growth.
+func TestR2bCancelledRecountLeavesNewerAtZero(t *testing.T) {
+	m := NewMaintainer()
+	in := retryInput(t, 30)
+	mustUpdate(t, m, in)
+	q := findquery.Query{Terms: "retry"}
+	first, err := m.Search(context.Background(), q, Options{Limit: 4})
+	if err != nil || first.Next == "" {
+		t.Fatalf("first page: %+v err %v", first, err)
+	}
+	appendLog(t, in.Chats[0].Path, turnEv("user", minuteAt(71), "Ben: retry later"))
+	mustUpdate(t, m, in)
+	got, err := m.Search(&errAfter{at: 2}, q, Options{Limit: 4, Cursor: first.Next})
+	if err != nil {
+		t.Fatalf("R2b: the page itself failed: %v", err)
+	}
+	if got.Newer != 0 {
+		t.Fatalf("R2b: a cancelled recount left newer %d, want 0", got.Newer)
+	}
+}
+
 func TestR2CancelledSearchReturnsTheError(t *testing.T) {
 	m := NewMaintainer()
 	mustUpdate(t, m, retryInput(t, 3))

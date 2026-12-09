@@ -8113,6 +8113,71 @@ test("R2 mergeFindAnswer appends into a section and follows its cursor", () => {
   assert.equal(noPage.model.newer, 1);
 });
 
+test("R2b a grouped answer draws one newer line from the answer total", () => {
+  const model = find.normalizeFindAnswer({
+    status: "ok", newer: 3, rows: [],
+    sections: [
+      { name: "this_chat", total: 2, more: 0, next: "", newer: 0, rows: [r2Row("message|this-1")] },
+      { name: "other_chats", total: 1, more: 0, next: "", newer: 0, rows: [r2Row("message|other-1")] },
+    ],
+  });
+  const html = find.findSectionsHTML(model, {});
+  assert.match(html, /3 newer results/, "R2b: the answer total is the line, even when every section newer is 0");
+  assert.equal((html.match(/class="findnewer"/g) || []).length, 1, "R2b: one line for the whole answer");
+  assert.ok(html.indexOf("findnewer") < html.indexOf("This chat"), "R2b: the line is at the top of the result list");
+});
+
+test("R2b one Show more follows duplicate pages until unseen rows", async () => {
+  const shown = [];
+  for (let i = 0; i < 60; i++) shown.push(r2Row("message|row-" + i));
+  const fresh = [];
+  for (let i = 60; i < 80; i++) fresh.push(r2Row("message|new-" + i));
+  const page = (rows, next) => ({
+    status: "ok", newer: 0, rows: [],
+    sections: [{ name: "this_chat", total: 80, more: next ? 20 : 0, next, rows }],
+  });
+  const h = findFlow({ answers: [
+    { status: "ok", newer: 0, rows: [], sections: [
+      { name: "this_chat", total: 80, more: 20, next: "4.this_chat.20.abc", rows: shown },
+    ] },
+    page(shown.slice(20, 40), "4.this_chat.40.abc"),
+    page(shown.slice(40, 60), "4.this_chat.60.abc"),
+    page(fresh, ""),
+  ] });
+  await typeQuery(h, "poller");
+  h.roots.searchfeed.dispatch("click", { target: { closest: sel => sel === ".findmore" ? { dataset: { section: "this_chat" } } : null } });
+  await settle(40);
+  const html = h.roots.searchfeed.innerHTML;
+  assert.match(html, /message\|row-0/, "R2b: the rows already shown stay");
+  assert.match(html, /message\|new-60/, "R2b: one Show more follows the duplicate pages to the new rows");
+  assert.match(html, /message\|new-79/);
+});
+
+test("R2b Show more in This chat keeps the selected Other chats row", async () => {
+  const thisRows = [r2Row("message|this-0"), r2Row("message|this-1"), r2Row("message|this-2")];
+  const otherRows = [];
+  for (let i = 0; i < 9; i++) otherRows.push(r2Row("message|other-" + i));
+  const more = [];
+  for (let i = 0; i < 20; i++) more.push(r2Row("message|more-" + i));
+  const h = findFlow({ answers: [
+    { status: "ok", newer: 0, rows: [], sections: [
+      { name: "this_chat", total: 23, more: 20, next: "4.this_chat.3.abc", rows: thisRows },
+      { name: "other_chats", total: 9, more: 0, next: "", rows: otherRows },
+    ] },
+    { status: "ok", newer: 0, rows: [], sections: [
+      { name: "this_chat", total: 23, more: 0, next: "", rows: more },
+    ] },
+  ] });
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  for (let i = 0; i < 5; i++) key(h, "ArrowDown");
+  h.roots.searchfeed.dispatch("click", { target: { closest: sel => sel === ".findmore" ? { dataset: { section: "this_chat" } } : null } });
+  await settle();
+  const html = h.roots.searchfeed.innerHTML;
+  assert.match(html, /data-id="message\|other-2" aria-selected="true"/, "R2b: the same Other chats row stays selected");
+  assert.match(html, /message\|more-0/, "R2b: the This chat page was appended");
+});
+
 test("R2 newer line is absent when the count is zero", () => {
   const html = find.findSectionsHTML(find.normalizeFindAnswer({ status: "ok", rows: [r2Row("message|shown-1")], sections: [] }), {});
   assert.doesNotMatch(html, /findnewer/);
