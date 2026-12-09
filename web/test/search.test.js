@@ -62,9 +62,9 @@ test("GW-14 context chip bounds its label and keeps an accessible removal contro
   assert.match(layout, /\.geniecontextcut \{ flex: none;[^}]*white-space: nowrap/s);
   assert.match(searchSrc, /aria-label="Remove context \$\{esc\(src\)\}"/);
   assert.match(searchSrc, /aria-description="\$\{esc\(src\)\}" title="\$\{esc\(src\)\}"/);
-  assert.match(layout, /\.geniecontext-expand \{[^}]*max-width: 46%/s);
+  assert.match(layout, /#searchcontext \.findtoken \{[^}]*max-width: 46%/s);
   assert.match(layout, /\.geniecontext-preview \{[^}]*text-overflow: ellipsis/s);
-  assert.match(layout, /\.geniecontext-remove \{ flex: none;/);
+  assert.match(searchSrc, /class="findtokenx"[^>]*data-context-remove/);
   assert.match(searchSrc, /const expandable = contextState\.kind === "selection" \|\| contextState\.selected === true/);
 });
 

@@ -2034,7 +2034,7 @@ export function createSearchFeature(deps){
       const body = expandable
         ? `<button type="button" class="geniecontext-expand" data-context-expand aria-label="Paste context: ${esc(src)}" aria-description="${esc(src)}" title="${esc(src)}"${disabled}><span class="geniecontext-preview">${esc(preview)}</span>${cutNotice}</button>`
         : `<span class="geniecontext-static" title="${esc(src)}"><span class="geniecontext-preview">${esc(preview)}</span>${cutNotice}</span>`;
-      html = `${body}<button type="button" class="geniecontext-remove" data-context-remove aria-label="Remove context ${esc(src)}">×</button>`;
+      html = `<span class="findtoken geniecontext">${body}<button type="button" class="findtokenx" data-context-remove aria-label="Remove context ${esc(src)}">&times;</button></span>`;
     }
     if (contextRenderedHTML !== html) el.innerHTML = html;
     contextRenderedHTML = html;

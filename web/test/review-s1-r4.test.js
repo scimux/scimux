@@ -11,9 +11,8 @@ async function openContext(captured){
 }
 
 function pillWrapsRemove(html){
-  return /<span class="findtoken geniecontext">[\s\S]*data-context-remove[\s\S]*<\/span>/.test(html)
-    && /class="findtokenx"/.test(html)
-    && !/<\/span>\s*<button\b[^>]*data-context-remove/.test(html);
+  const wrapped = html.match(/^<span class="findtoken geniecontext">([\s\S]*)<\/span>$/);
+  return !!wrapped && wrapped[1].includes("data-context-remove") && wrapped[1].includes('class="findtokenx"');
 }
 
 test("R4 a selection chip's remove control sits inside the pill", async () => {
