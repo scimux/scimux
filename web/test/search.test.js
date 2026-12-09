@@ -4498,7 +4498,16 @@ function revealRecorder(h){
 }
 
 test("DP-1 ↑/↓ scrolls the selected row into view (block nearest) in the list, and a row loaded by paging too", async () => {
-  const h = findFlow({ answers: [findAnswerFixture(), findAnswerFixture()] });
+  // R2: a page of rows already shown is not appended again. The next page is the
+  // same chats at new addresses, so paging still grows the list and reveals the row.
+  const again = findAnswerFixture();
+  again.sections[0].rows = again.sections[0].rows.map((r, i) => ({
+    ...r,
+    id: r.id + "-page",
+    address: { ...r.address, record: (r.address.record || 0) + 20 },
+    file: r.file ? { ...r.file, asset_id: "page-" + i } : r.file,
+  }));
+  const h = findFlow({ answers: [findAnswerFixture(), again] });
   const revealed = revealRecorder(h);
   await typeQuery(h, "poller");
   key(h, "ArrowDown");
@@ -7843,11 +7852,13 @@ test("Genie key routing safely falls through for missing and non-Element event t
 
 /* R2: a page whose snapshot is gone keeps the rows already on screen. */
 function r2Row(id) {
+  let record = 0;
+  for (const ch of id) record = (record + ch.charCodeAt(0)) % 1000;
   return {
     kind: "message", id, field: "text", time: "2026-11-01T08:00:00Z",
     excerpt: { before: "", match: "poller", after: "" },
     chat: { kind: "live", node: "poller-timeout", uid: "aaaaaaaaaaaaaaaa", title: "poller timeout", archived: false },
-    address: { segment: 1, record: 2 }, bookmarked: false,
+    address: { segment: 1, record: record + 1 }, bookmarked: false,
   };
 }
 
@@ -7890,4 +7901,221 @@ test("R2 a held page shows how many newer results arrived and activating that li
   await settle();
   assert.equal(h.requests.length, before + 1, "R2: activating the line asks the query again");
   assert.doesNotMatch(h.requests[h.requests.length - 1], /cursor=/, "R2: the new query is a new time-point, not the old page");
+});
+
+test("R2 a section page shows one newer result at the top of the section", async () => {
+  const page = { status: "ok", generation: 4, newer: 1, rows: [], sections: [
+    { name: "this_chat", total: 3, more: 0, next: "", newer: 1, rows: [r2Row("message|page-9")] },
+  ] };
+  const h = findFlow({ answers: [findAnswerFixture(), page, { status: "ok", rows: [r2Row("message|requery-2")], sections: [], next: "" }] });
+  await typeQuery(h, "poller");
+  h.roots.searchfeed.dispatch("click", { target: { closest: sel => sel === ".findmore" ? { dataset: { section: "this_chat" } } : null } });
+  await settle();
+  const html = h.roots.searchfeed.innerHTML;
+  assert.match(html, /1 newer result/);
+  assert.doesNotMatch(html, /1 newer results/);
+  assert.ok(html.indexOf("findnewer") < html.indexOf("findsectionhead"), "the line sits at the top of the section");
+  const before = h.requests.length;
+  h.roots.searchfeed.dispatch("click", { target: { closest: sel => sel === "[data-newer]" ? { dataset: { newer: "1" } } : null } });
+  await settle();
+  assert.equal(h.requests.length, before + 1);
+  assert.doesNotMatch(h.requests.at(-1), /cursor=/);
+});
+
+test("R2 results_changed on a section keeps its rows and follows a repeated page", async () => {
+  const first = findAnswerFixture();
+  const repeat = { status: "ok", generation: 8, newer: 0, rows: [], sections: [
+    { name: "this_chat", total: 3, more: 1, next: "8.this_chat.3.abc", rows: first.sections[0].rows },
+    { name: "other_chats", total: 1, more: 0, next: "", rows: first.sections[1].rows },
+  ] };
+  const extra = { status: "ok", generation: 8, rows: [], sections: [
+    { name: "this_chat", total: 3, more: 0, next: "", rows: [r2Row("message|fresh-9")] },
+  ] };
+  const h = findFlow({ answers: [first, { status: "results_changed" }, repeat, extra] });
+  await typeQuery(h, "poller");
+  h.roots.searchfeed.scrollTop = 40;
+  h.roots.searchfeed.dispatch("click", { target: { closest: sel => sel === ".findmore" ? { dataset: { section: "this_chat" } } : null } });
+  await settle();
+  const html = h.roots.searchfeed.innerHTML;
+  assert.match(html, /data-id="message\|aaaa\|0\|2"/, "the row already shown stays");
+  assert.match(html, /data-id="message\|fresh-9"/, "the unseen row of the following page is appended");
+  assert.equal(h.roots.searchfeed.scrollTop, 40);
+});
+
+test("R2 a restart follows at most eight pages of rows already shown", async () => {
+  const shown = [r2Row("message|shown-1")];
+  const answers = [
+    { status: "ok", rows: shown, sections: [], next: "1..1.abc" },
+    { status: "results_changed" },
+  ];
+  for (let i = 0; i < 8; i++) answers.push({ status: "ok", rows: shown.slice(), sections: [], next: "9..1.abc" });
+  answers.push({ status: "ok", rows: [r2Row("message|fresh-9")], sections: [], next: "" });
+  const h = findFlow({ answers });
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  await settle(40);
+  assert.match(h.roots.searchfeed.innerHTML, /message\|shown-1/);
+  assert.doesNotMatch(h.roots.searchfeed.innerHTML, /message\|fresh-9/);
+  assert.equal(h.requests.length, 10);
+});
+
+test("R2 a resume that is told the results changed again keeps the shown rows", async () => {
+  const shown = [r2Row("message|shown-1")];
+  const h = findFlow({ answers: [
+    { status: "ok", rows: shown, sections: [], next: "1..1.abc" },
+    { status: "results_changed" },
+    { status: "results_changed" },
+  ] });
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  await settle();
+  assert.match(h.roots.searchfeed.innerHTML, /message\|shown-1/);
+  assert.equal(h.requests.length, 3);
+});
+
+test("R2 a resume whose body is null keeps the shown rows", async () => {
+  let n = 0;
+  const h = createFeature({ fetch: async () => {
+    n++;
+    if (n === 1) return { ok: true, json: async () => ({ find: { status: "ok", rows: [r2Row("message|shown-1"), r2Row("message|shown-2")], sections: [], next: "1..4.abc" } }) };
+    if (n === 2) return { ok: true, json: async () => ({ find: { status: "results_changed" } }) };
+    return { ok: true, json: async () => null };
+  } });
+  h.feature.bind();
+  h.feature.open();
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  await settle();
+  assert.match(h.roots.searchfeed.innerHTML, /message\|shown-1/);
+  assert.match(h.roots.searchfeed.innerHTML, /message\|shown-2/);
+});
+
+test("R2 a resume with no find object keeps the rows already shown", async () => {
+  const shown = [r2Row("message|shown-1"), r2Row("message|shown-2")];
+  const h = findFlow({ answers: [
+    { status: "ok", rows: shown, sections: [], next: "1..4.abc" },
+    { status: "results_changed" },
+    { groups: [] },
+  ] });
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  await settle();
+  assert.match(h.roots.searchfeed.innerHTML, /message\|shown-1/);
+  assert.match(h.roots.searchfeed.innerHTML, /message\|shown-2/);
+  assert.doesNotMatch(h.roots.searchfeed.innerHTML, /message\|fresh/);
+});
+
+test("R2 a newer query supersedes a restart resume", async () => {
+  const reqs = [];
+  const gate = [];
+  const h = createFeature({ fetch: (url) => {
+    reqs.push(url);
+    if (reqs.length === 3) return new Promise((resolve) => { gate.push(resolve); });
+    const find = reqs.length === 1
+      ? { status: "ok", rows: [r2Row("message|shown-1"), r2Row("message|shown-2")], sections: [], next: "1..4.abc" }
+      : reqs.length === 2
+        ? { status: "results_changed" }
+        : { status: "ok", rows: [r2Row("message|other-q")], sections: [], next: "" };
+    return Promise.resolve({ ok: true, json: async () => ({ find }) });
+  } });
+  h.feature.bind();
+  h.feature.open();
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  for (let i = 0; i < 30 && gate.length === 0; i++) await Promise.resolve();
+  assert.equal(gate.length, 1, "the resume waits");
+  h.roots.searchinput.value = "harbor";
+  h.roots.searchinput.dispatch("input", { target: h.roots.searchinput });
+  h.flush(0);
+  await settle();
+  gate[0]({ ok: true, json: async () => ({ find: { status: "ok", rows: [r2Row("message|stale-resume")], sections: [], next: "" } }) });
+  await settle();
+  const html = h.roots.searchfeed.innerHTML;
+  assert.match(html, /message\|other-q/);
+  assert.doesNotMatch(html, /message\|stale-resume/);
+  assert.doesNotMatch(html, /message\|shown-1/);
+});
+
+test("R2 findRowKey names each kind by its address, and mergeFindRows appends only new keys", () => {
+  assert.equal(find.findRowKey(null), "");
+  assert.equal(find.findRowKey(undefined), "");
+  const msg = r2Row("message|shown-1");
+  assert.equal(find.findRowKey(msg), "message|aaaaaaaaaaaaaaaa|1|" + msg.address.record);
+  assert.equal(find.findRowKey({ kind: "message", chat: {}, address: {} }), "message||0|0");
+  assert.equal(find.findRowKey({ kind: "note", address: { note_id: "n1", section_id: "s1" } }), "note|n1|s1");
+  assert.equal(find.findRowKey({ kind: "note", address: {} }), "note||");
+  assert.equal(find.findRowKey({ kind: "bookmark", id: "bookmark|x" }), "bookmark|x");
+  assert.equal(find.findRowKey({ kind: "bookmark" }), "");
+  assert.equal(find.findRowKey({ kind: "file", chat: { node: "poller-timeout" }, file: { asset_id: "a_1" } }),
+    "/api/nodes/poller-timeout/assets/a_1");
+  assert.equal(find.findRowKey({ kind: "chat", chat: { uid: "aaaaaaaaaaaaaaaa", node: "poller-timeout" } }), "chat|aaaaaaaaaaaaaaaa");
+  assert.equal(find.findRowKey({ kind: "chat", chat: { node: "poller-timeout" } }), "chat|poller-timeout");
+  assert.equal(find.findRowKey({ kind: "chat", chat: {} }), "chat|");
+  assert.equal(find.findRowKey({ kind: "other", id: "x" }), "x");
+  assert.equal(find.findRowKey({ kind: "other" }), "");
+  const people = { server: "s", owner: "o", chat: "c", generation: 0 };
+  const pmsg = { kind: "message", people, address: { log: "log-1", seq: 3 } };
+  assert.equal(find.findRowKey(pmsg), "people|s|o|c|0|log-1|3");
+  assert.equal(find.findRowKey({ kind: "message", people: {}, address: {} }), "people||||||0");
+  const pfile = { kind: "file", people, address: { log: "log-1", seq: 3 }, file: { asset_id: "a_1" } };
+  assert.equal(find.findRowKey(pfile), "people|s|o|c|0|log-1|3|file|a_1");
+  assert.equal(find.findRowKey({ kind: "file", people: { generation: 2 }, address: {} }), "people||||2||0|file|");
+  const merged = find.mergeFindRows([msg], [msg, r2Row("message|fresh-3")]);
+  assert.equal(merged.added, 1);
+  assert.equal(merged.rows.length, 2);
+  assert.deepEqual(find.mergeFindRows(null, null), { rows: [], added: 0 });
+});
+
+test("R2 mergeFindAnswer appends into a section and follows its cursor", () => {
+  const shown = find.normalizeFindAnswer(findAnswerFixture());
+  const same = find.normalizeFindAnswer({ status: "ok", newer: 0, rows: [], sections: [
+    { name: "this_chat", total: 2, next: "8.this_chat.3.abc", rows: shown.sections[0].rows },
+  ] });
+  const held = find.mergeFindAnswer(shown, same, "this_chat");
+  assert.equal(held.added, 0);
+  assert.equal(held.cursor, "8.this_chat.3.abc");
+  assert.equal(held.model.newer, 0);
+  const grown = find.normalizeFindAnswer({ status: "ok", newer: 2, rows: [], sections: [
+    { name: "other_chats", total: 0, next: "", rows: [] },
+    { name: "notes", total: 1, next: "", newer: 2, rows: [{ kind: "note", id: "note|n", address: { note_id: "n", section_id: "" } }] },
+  ] });
+  const more = find.mergeFindAnswer(shown, grown, "notes");
+  assert.equal(more.added, 1);
+  assert.equal(more.model.sections.some((s) => s.name === "notes"), true);
+  assert.equal(more.model.newer, 2);
+  const flat = find.mergeFindAnswer(
+    { status: "ok", rows: [r2Row("message|shown-1")], sections: [], newer: 0 },
+    { rows: [r2Row("message|fresh-3")], next: "2..4.abc", newer: 4 },
+    "");
+  assert.equal(flat.added, 1);
+  assert.equal(flat.cursor, "2..4.abc");
+  const none = find.mergeFindAnswer({ rows: [], sections: [{ name: "this_chat", rows: [], total: 1 }] }, { sections: [] }, "");
+  assert.equal(none.added, 0);
+  assert.equal(none.cursor, "");
+  const bare = find.mergeFindAnswer({}, { rows: [r2Row("message|fresh-3")] }, "");
+  assert.equal(bare.added, 1);
+  assert.equal(bare.model.rows.length, 1);
+  assert.equal(bare.model.sections.length, 0);
+  const gap = find.mergeFindAnswer(
+    { sections: [{ name: "this_chat" }] },
+    { sections: [{ name: "this_chat", next: "9.this_chat.1.abc" }, { name: "notes" }] },
+    "this_chat");
+  assert.equal(gap.added, 0);
+  assert.equal(gap.cursor, "9.this_chat.1.abc");
+  assert.equal(gap.model.sections.find((s) => s.name === "notes").rows.length, 0);
+  assert.equal(gap.model.sections.find((s) => s.name === "notes").more, 0);
+  const noPage = find.mergeFindAnswer(
+    { rows: [], sections: [{ name: "this_chat", rows: [], total: 1 }] },
+    { newer: 1 },
+    "this_chat");
+  assert.equal(noPage.added, 0);
+  assert.equal(noPage.cursor, "");
+  assert.equal(noPage.model.newer, 1);
+});
+
+test("R2 newer line is absent when the count is zero", () => {
+  const html = find.findSectionsHTML(find.normalizeFindAnswer({ status: "ok", rows: [r2Row("message|shown-1")], sections: [] }), {});
+  assert.doesNotMatch(html, /findnewer/);
+  const many = find.findSectionsHTML({ status: "ok", corrections: [], partial: false, rows: [r2Row("message|shown-1")], sections: [], newer: 3 }, {});
+  assert.match(many, /3 newer results/);
 });

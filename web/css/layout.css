@@ -279,10 +279,12 @@
 .findprimary { align-self: flex-start; font: inherit; font-size: 14px; color: var(--work); background: none;
   border: 2px solid var(--work); border-radius: 8px; padding: 6px 14px; min-height: 36px; cursor: pointer; }
 .findprimary:focus-visible, .findrow:focus-visible, .findchoice:focus-visible, .findcand:focus-visible,
-.findrowdl:focus-visible, .findtokenx:focus-visible, .findmore:focus-visible {
+.findrowdl:focus-visible, .findtokenx:focus-visible, .findmore:focus-visible, .findnewer:focus-visible {
   outline: 2px solid var(--work); outline-offset: 2px; }
 .findmore { display: block; width: calc(100% - 32px); margin: 4px 16px 8px; font: inherit; font-size: 13px;
   color: var(--work); background: none; border: none; text-align: left; min-height: 36px; cursor: pointer; }
+.findnewer { display: block; width: calc(100% - 32px); margin: 4px 16px 0; font: inherit; font-size: 13px;
+  color: var(--dim); background: none; border: none; text-align: left; min-height: 36px; cursor: pointer; }
 @media (min-width: 900px) {
   #searchpanel[data-zone="preview"] { width: min(960px, 94vw); grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
     grid-template-areas: "bar preview" "chooser preview" "feed preview"; }

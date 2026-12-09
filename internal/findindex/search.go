@@ -31,6 +31,10 @@ type Options struct {
 	// Chat, when set, is a chat key (a candidate's): the answer is scoped to that chat
 	// and any title scope is overridden (G10F-2). "" means no chat key.
 	Chat string
+	// epoch is the maintainer that published the generation being searched.
+	// An Index search leaves it zero, and its cursors stay four fields. A
+	// maintainer sets it so a cursor from another maintainer is refused.
+	epoch uint64
 }
 
 // Status is the state of one answer. Zero matches with StatusOK is a valid
@@ -100,6 +104,10 @@ type Section struct {
 	Rows  []Row
 	Total int
 	Next  string
+	// Newer is how many matches the current generation has in this section
+	// beyond the snapshot this page was served from. Zero on the current
+	// generation, and when the current generation has no more than the snapshot.
+	Newer int
 }
 
 // Candidate is one chat a title scope could mean.
@@ -125,6 +133,10 @@ type Result struct {
 	Partial    bool
 	Next       string
 	Activity   map[string]time.Time // chat key -> newest message time, for chat rows (U-4)
+	// Newer is how many matches the current generation has beyond the snapshot
+	// this page was served from (current total minus snapshot total, never
+	// negative). Zero when the page is the current generation.
+	Newer int
 }
 
 // thisChatShown is how many of This chat's strongest rows the grouped view
@@ -167,7 +179,7 @@ func searchSegments(ctx context.Context, gen uint64, partial bool, segs []*Index
 	var c cursor
 	if opt.Cursor != "" {
 		var ok bool
-		if c, ok = decodeCursor(opt.Cursor); !ok || c.gen != gen || c.qh != qh || grouped != (c.section != "") ||
+		if c, ok = decodeCursor(opt.Cursor); !ok || c.gen != gen || c.epoch != opt.epoch || c.qh != qh || grouped != (c.section != "") ||
 			(grouped && c.section != SectionThisChat && c.section != SectionOtherChats) {
 			return Result{Status: StatusBadCursor, Gen: gen, Partial: partial}, nil
 		}
@@ -201,7 +213,7 @@ func searchSegments(ctx context.Context, gen uint64, partial bool, segs []*Index
 	res.Rows = rowsOf(hits[start:end], merged, terms, opt)
 	res.Activity = act
 	if end < len(hits) {
-		res.Next = encodeCursor(gen, "", end, qh)
+		res.Next = encodeCursorEpoch(opt.epoch, gen, "", end, qh)
 	}
 	return res, nil
 }
@@ -305,7 +317,7 @@ func sectionPage(name string, hits []hit, merged map[*entry]bool, terms string, 
 	start, end := window(len(hits), off, size)
 	sec := Section{Name: name, Total: len(hits), Rows: rowsOf(hits[start:end], merged, terms, opt)}
 	if end < len(hits) {
-		sec.Next = encodeCursor(gen, name, end, qh)
+		sec.Next = encodeCursorEpoch(opt.epoch, gen, name, end, qh)
 	}
 	return sec, true
 }
@@ -321,21 +333,33 @@ func rowsOf(hits []hit, merged map[*entry]bool, terms string, opt Options) []Row
 
 // cursor is a decoded page position.
 type cursor struct {
+	epoch   uint64
 	gen     uint64
 	section string
 	off     int
 	qh      string
 }
 
-// encodeCursor writes a cursor as "gen.section.offset.queryhash".
+// encodeCursor writes an Index cursor as "gen.section.offset.queryhash".
+// A maintainer cursor appends its epoch, so the section stays the second field.
 func encodeCursor(gen uint64, section string, off int, qh string) string {
-	return fmt.Sprintf("%d.%s.%d.%s", gen, section, off, qh)
+	return encodeCursorEpoch(0, gen, section, off, qh)
 }
 
-// decodeCursor reads a cursor written by encodeCursor.
+// encodeCursorEpoch writes a cursor. Epoch zero keeps the four-field form an
+// Index search has always written. Any other epoch is a fifth field.
+func encodeCursorEpoch(epoch, gen uint64, section string, off int, qh string) string {
+	if epoch == 0 {
+		return fmt.Sprintf("%d.%s.%d.%s", gen, section, off, qh)
+	}
+	return fmt.Sprintf("%d.%s.%d.%s.%d", gen, section, off, qh, epoch)
+}
+
+// decodeCursor reads a cursor written by encodeCursor or encodeCursorEpoch.
+// Four fields are epoch zero. Five fields carry the maintainer's epoch.
 func decodeCursor(s string) (cursor, bool) {
 	parts := strings.Split(s, ".")
-	if len(parts) != 4 {
+	if len(parts) != 4 && len(parts) != 5 {
 		return cursor{}, false
 	}
 	gen, err := strconv.ParseUint(parts[0], 10, 64)
@@ -346,7 +370,14 @@ func decodeCursor(s string) (cursor, bool) {
 	if err != nil || off < 0 {
 		return cursor{}, false
 	}
-	return cursor{gen: gen, section: parts[1], off: off, qh: parts[3]}, true
+	var epoch uint64
+	if len(parts) == 5 {
+		epoch, err = strconv.ParseUint(parts[4], 10, 64)
+		if err != nil {
+			return cursor{}, false
+		}
+	}
+	return cursor{epoch: epoch, gen: gen, section: parts[1], off: off, qh: parts[3]}, true
 }
 
 // queryHash binds a cursor to its query, origin and view, so a cursor cannot

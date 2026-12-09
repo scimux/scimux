@@ -29,6 +29,9 @@ type findAnswerJSON struct {
 	Rows        []findRowJSON          `json:"rows"`
 	Next        string                 `json:"next,omitempty"`
 	Partial     bool                   `json:"partial"`
+	// Newer is how many matches the current generation has beyond this
+	// snapshot. Zero on the current generation, and then the field is absent.
+	Newer int `json:"newer,omitempty"`
 }
 
 // findSectionJSON is one group of the grouped view; More counts the rows the
@@ -39,6 +42,9 @@ type findSectionJSON struct {
 	More  int           `json:"more"`
 	Next  string        `json:"next,omitempty"`
 	Rows  []findRowJSON `json:"rows"`
+	// Newer is how many matches the current generation has in this section
+	// beyond the snapshot. Zero on the current generation, and then absent.
+	Newer int `json:"newer,omitempty"`
 }
 
 // findRowJSON is one hit: kind, stable id, evidence field, raw excerpt, owning
@@ -125,10 +131,11 @@ func findWarmAnswer(res findindex.Result, q findquery.Query, vis findVisit, head
 	ans := &findAnswerJSON{Status: findStatus(res.Status, res.Partial), Generation: res.Gen,
 		Zone: vis.zone, ZoneInvalid: vis.badZone, Tokens: tokensOf(q), Corrections: correctionsOf(q),
 		Total: res.Total, Candidates: res.Candidates, Next: res.Next, Partial: res.Partial,
-		Rows: rowsJSON(res.Rows, heads, res.Activity)}
+		Newer: res.Newer, Rows: rowsJSON(res.Rows, heads, res.Activity)}
 	for _, s := range res.Sections {
 		ans.Sections = append(ans.Sections, findSectionJSON{Name: s.Name, Total: s.Total,
-			More: s.Total - len(s.Rows), Next: s.Next, Rows: rowsJSON(s.Rows, heads, res.Activity)})
+			More: s.Total - len(s.Rows), Next: s.Next, Newer: s.Newer,
+			Rows: rowsJSON(s.Rows, heads, res.Activity)})
 	}
 	return ans
 }

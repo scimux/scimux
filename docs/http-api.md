@@ -513,7 +513,9 @@ Parameters (all optional):
   names the chat, so a scoped cursor is not valid for an unscoped query. A cold
   answer (before the first generation) has no chat identity and ignores `chat`.
 - `cursor`: opaque; it names the generation, the section and the position, and
-  must come from the same query, origin and chat. A cursor of another query is
+  must come from the same query, origin and chat. It also names the index that
+  issued it. A cursor from before a restart, or of a generation that was
+  dropped, is `status: "results_changed"`. A cursor of another query is
   `status: "invalid"`.
 - `tz`: an IANA zone for calendar keywords and `HH:MM`. An unknown zone is not an
   error: the answer uses UTC and sets `zone_invalid: true`. Absent means UTC.
@@ -526,7 +528,14 @@ Parameters (all optional):
   cap tripped), `indexing` (no generation is published yet; see below),
   `invalid` (a bad cursor), `no_current_chat`, `unknown_chat` (an `in:` title no
   chat has, or a `chat` key no chat has), `ambiguous_chat` (with `candidates`), or
-  `results_changed` (the cursor's generation was evicted).
+  `results_changed` (the cursor's generation was evicted, its lease ran out, or
+  the cursor was issued by another index).
+- `newer` (on a page served from a held generation, and on each of its
+  sections): how many matches the current generation has beyond that snapshot
+  for the same query, `max(0, current total − snapshot total)`. A section the
+  current generation does not have counts as zero. Zero on a page of the
+  current generation, and then the field is absent. Rows that arrived after the
+  snapshot are not mixed into the page.
 - `candidates` (with `ambiguous_chat`): one per chat that has the title. Each
   names its `key` (pass it back as `chat`), `title`, `time` (the chat's creation
   time, RFC 3339 UTC), `archived` (the Activities Archived tab) and
