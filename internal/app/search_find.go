@@ -42,9 +42,6 @@ type findSectionJSON struct {
 	More  int           `json:"more"`
 	Next  string        `json:"next,omitempty"`
 	Rows  []findRowJSON `json:"rows"`
-	// Newer is how many matches the current generation has in this section
-	// beyond the snapshot. Zero on the current generation, and then absent.
-	Newer int `json:"newer,omitempty"`
 }
 
 // findRowJSON is one hit: kind, stable id, evidence field, raw excerpt, owning
@@ -134,7 +131,7 @@ func findWarmAnswer(res findindex.Result, q findquery.Query, vis findVisit, head
 		Newer: res.Newer, Rows: rowsJSON(res.Rows, heads, res.Activity)}
 	for _, s := range res.Sections {
 		ans.Sections = append(ans.Sections, findSectionJSON{Name: s.Name, Total: s.Total,
-			More: s.Total - len(s.Rows), Next: s.Next, Newer: s.Newer,
+			More: s.Total - len(s.Rows), Next: s.Next,
 			Rows: rowsJSON(s.Rows, heads, res.Activity)})
 	}
 	return ans

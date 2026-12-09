@@ -4499,7 +4499,8 @@ function revealRecorder(h){
 
 test("DP-1 ↑/↓ scrolls the selected row into view (block nearest) in the list, and a row loaded by paging too", async () => {
   // R2: a page of rows already shown is not appended again. The next page is the
-  // same chats at new addresses, so paging still grows the list and reveals the row.
+  // same chats at new addresses, so paging still grows the list. R2b keeps the
+  // selected bookmark, so the two rows inserted above it move it to find-row-4.
   const again = findAnswerFixture();
   again.sections[0].rows = again.sections[0].rows.map((r, i) => ({
     ...r,
@@ -4522,7 +4523,7 @@ test("DP-1 ↑/↓ scrolls the selected row into view (block nearest) in the lis
   key(h, "ArrowDown");
   await settle();
   assert.equal(h.roots.searchfeed.innerHTML.includes('data-row="4"'), true, "the list grew by paging");
-  assert.deepEqual(revealed.at(-1), { id: "find-row-3", opts: { block: "nearest" } }, "a row loaded by paging is revealed when selected");
+  assert.deepEqual(revealed.at(-1), { id: "find-row-4", opts: { block: "nearest" } }, "the selected bookmark stays selected after rows are inserted above it");
 });
 
 test("DP-1 a wheel scroll that pages the list does not yank the view back to the selected row", async () => {
@@ -8125,13 +8126,19 @@ test("R2b a grouped answer draws one newer line from the answer total", () => {
   assert.match(html, /3 newer results/, "R2b: the answer total is the line, even when every section newer is 0");
   assert.equal((html.match(/class="findnewer"/g) || []).length, 1, "R2b: one line for the whole answer");
   assert.ok(html.indexOf("findnewer") < html.indexOf("This chat"), "R2b: the line is at the top of the result list");
+  const bare = find.normalizeFindAnswer({ sections: [{ name: "notes", total: 2, more: 1, next: "1.notes.0.abc" }] });
+  assert.deepEqual(bare.sections[0].rows, []);
 });
 
 test("R2b one Show more follows duplicate pages until unseen rows", async () => {
   const shown = [];
   for (let i = 0; i < 60; i++) shown.push(r2Row("message|row-" + i));
   const fresh = [];
-  for (let i = 60; i < 80; i++) fresh.push(r2Row("message|new-" + i));
+  for (let i = 60; i < 80; i++) {
+    const row = r2Row("message|new-" + i);
+    row.address.record = 5000 + i;
+    fresh.push(row);
+  }
   const page = (rows, next) => ({
     status: "ok", newer: 0, rows: [],
     sections: [{ name: "this_chat", total: 80, more: next ? 20 : 0, next, rows }],
@@ -8176,6 +8183,38 @@ test("R2b Show more in This chat keeps the selected Other chats row", async () =
   const html = h.roots.searchfeed.innerHTML;
   assert.match(html, /data-id="message\|other-2" aria-selected="true"/, "R2b: the same Other chats row stays selected");
   assert.match(html, /message\|more-0/, "R2b: the This chat page was appended");
+});
+
+test("R2b findSelectedIndex keeps the row and clamps a missing key", () => {
+  const rows = [r2Row("message|keep-a"), r2Row("message|keep-b"), r2Row("message|keep-c")];
+  const key = find.findRowKey(rows[1]);
+  assert.equal(find.findSelectedIndex([rows[0], rows[2], rows[1]], key, 0), 2);
+  assert.equal(find.findSelectedIndex(rows, "", 1), 1);
+  assert.equal(find.findSelectedIndex(rows, "missing", 99), 2);
+  assert.equal(find.findSelectedIndex(rows, "missing", -3), 0);
+  assert.equal(find.findSelectedIndex(null, key, 4), 0);
+  assert.equal(find.findSelectedIndex([], key, -1), 0);
+});
+
+test("R2b a duplicate last page stops, and an empty list has no selected row", async () => {
+  const shown = [r2Row("message|shown-1")];
+  const h = findFlow({ answers: [
+    { status: "ok", rows: shown, sections: [], next: "1..1.abc" },
+    { status: "ok", rows: shown.slice(), sections: [], next: "" },
+  ] });
+  await typeQuery(h, "poller");
+  key(h, "ArrowDown");
+  await settle();
+  assert.match(h.roots.searchfeed.innerHTML, /message\|shown-1/);
+  assert.doesNotMatch(h.roots.searchfeed.innerHTML, /message\|fresh/);
+  const empty = findFlow({ answers: [
+    { status: "ok", rows: [], sections: [{ name: "this_chat", total: 1, more: 1, next: "4.this_chat.0.abc", rows: [] }] },
+    { status: "ok", rows: [], sections: [{ name: "this_chat", total: 1, more: 0, next: "", rows: [r2Row("message|late-1")] }] },
+  ] });
+  await typeQuery(empty, "poller");
+  empty.roots.searchfeed.dispatch("click", { target: { closest: sel => sel === ".findmore" ? { dataset: { section: "this_chat" } } : null } });
+  await settle();
+  assert.match(empty.roots.searchfeed.innerHTML, /message\|late-1/);
 });
 
 test("R2 newer line is absent when the count is zero", () => {

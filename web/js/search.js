@@ -280,7 +280,7 @@ export function normalizeFindAnswer(f) {
     newer: f.newer || 0,
     rows: f.rows || [],
     sections: (f.sections || []).map((s) => ({
-      name: s.name, total: s.total || 0, more: s.more || 0, next: s.next || "", newer: s.newer || 0, rows: s.rows || [],
+      name: s.name, total: s.total || 0, more: s.more || 0, next: s.next || "", rows: s.rows || [],
     })),
   };
 }
@@ -493,19 +493,18 @@ export function findSectionsHTML(model, opts = {}) {
   out += corrections.map((c) => `<div class="findcorrection" role="status"><strong>Check the filter.</strong> ` +
     `${e(correctionText(c.code))}</div>`).join("");
   if (m.partial) out += `<div class="findstatus">Results are not all shown. Refine the search to narrow them.</div>`;
-  let list = "";
+  let list = newerHTML(m.newer, e);
   if (m.sections.length) {
     for (const sec of m.sections) {
       const label = SECTION_LABEL[sec.name] || sec.name;
       const more = !opts.browse && sec.more > 0
         ? `<button class="findmore" type="button" data-section="${e(sec.name)}">Show ${sec.more} more</button>` : "";
       list += `<div class="findsection" role="group" aria-label="${e(label)}">` +
-        newerHTML(sec.newer, e) +
         `<h3 class="findsectionhead">${e(label)} <span class="findcount">(${sec.total})</span></h3>` +
         rowsHTML(sec.rows, ctx) + more + `</div>`;
     }
   } else {
-    list = newerHTML(m.newer, e) + rowsHTML(m.rows, ctx);
+    list += rowsHTML(m.rows, ctx);
   }
   if (!list && m.status === "ok" && !corrections.length && !opts.chooserOpen) out += `<div class="empty">No matches.</div>`;
   return out + `<div role="listbox" id="searchlist" aria-label="Results">${list}</div>`;
@@ -627,8 +626,9 @@ function filePreviewHTML(row, opts, e) {
     `<div class="findactions"><button type="button" data-action="window">Preview <kbd>${k.shift}Enter</kbd></button></div>`;
 }
 
-/* newerHTML is the quiet line a held snapshot shows when the current
-   generation has matches the snapshot does not. Activating it starts a new
+/* newerHTML is the one quiet line at the top of a result list, flat or
+   grouped, when the current generation has matches the snapshot does not.
+   It is the answer's total, not a section's. Activating it starts a new
    query. Zero draws nothing. */
 function newerHTML(n, e) {
   const count = n | 0;
@@ -705,10 +705,9 @@ export function mergeFindAnswer(model, page, sectionName) {
     for (const got of page.sections) {
       let sec = base.sections.find((s) => s.name === got.name);
       if (!sec) {
-        sec = { name: got.name, total: 0, more: 0, next: "", newer: 0, rows: [] };
+        sec = { name: got.name, total: 0, more: 0, next: "", rows: [] };
         base.sections.push(sec);
       }
-      sec.newer = got.newer || 0;
       if (got.total) sec.total = got.total;
       for (const row of got.rows || []) {
         const key = findRowKey(row);
@@ -727,8 +726,27 @@ export function mergeFindAnswer(model, page, sectionName) {
     base.next = page.next || "";
   }
   const named = sectionName ? base.sections.find((s) => s.name === sectionName) : null;
-  const cursor = named ? (named.next || "") : (base.next || "");
+  /* A page that never mentions the section being paged has not moved its
+     cursor. Following the cursor already on screen would ask for that same
+     page again. */
+  const touched = !sectionName || (page.sections || []).some((s) => s.name === sectionName);
+  const cursor = touched ? (named ? (named.next || "") : (base.next || "")) : "";
   return { model: base, added, cursor };
+}
+
+/* findSelectedIndex is where key still sits in rows, so a page that inserts
+   rows above the selection keeps that row. A missing key clamps fallback
+   into the list. findRowKey is the address; row.id and assetPath are the
+   existing names it is built from. */
+export function findSelectedIndex(rows, key, fallback) {
+  const list = rows || [];
+  const last = Math.max(0, list.length - 1);
+  if (key) {
+    for (let i = 0; i < list.length; i++) {
+      if (findRowKey(list[i]) === key) return i;
+    }
+  }
+  return Math.max(0, Math.min(fallback | 0, last));
 }
 
 /* assetPath is the asset route of a file row: the bytes of one version, from its chat. */
@@ -1948,7 +1966,8 @@ export function createSearchFeature(deps){
   /* pageReply merges one page into the answer. A page names its section by its
      cursor (gen.section.offset.hash, epoch last); a flat page extends the flat
      list. A snapshot that is gone keeps the rows already shown and appends only
-     rows the fresh generation has not shown yet. */
+     rows the fresh generation has not shown yet. A page that appends nothing
+     and still has a cursor is followed, the same way, up to FIND_RESUME_PAGES. */
   const FIND_RESUME_PAGES = 8;
   async function pageReply(ef, resp){
     const st = nav.settle(fnav, ef.req);
@@ -1956,58 +1975,47 @@ export function createSearchFeature(deps){
     fnav = st.state;
     if (!resp || !resp.find) return;
     const page = normalizeFindAnswer(resp.find);
+    const feed = root("searchfeed");
+    const key = flat[fnav.selected] ? findRowKey(flat[fnav.selected]) : "";
+    const name = ef.cursor.split(".")[1];
     if (page.status === "results_changed"){
-      const feed = root("searchfeed");
-      await resumeVisit(searchSeq, ef.cursor.split(".")[1], feed.scrollTop, fnav.selected);
+      await resumeVisit(searchSeq, name, feed.scrollTop, key);
       return;
     }
-    const name = ef.cursor.split(".")[1];
-    if (model.sections.length){
-      const sec = model.sections.find((s) => s.name === name);
-      const got = page.sections.find((s) => s.name === name);
-      if (sec && got){
-        sec.rows = mergeFindRows(sec.rows, got.rows).rows;
-        sec.next = got.next;
-        sec.newer = got.newer || 0;
-        sec.more = Math.max(0, sec.total - sec.rows.length);
-      }
-      model.newer = page.newer || 0;
-    } else {
-      model.rows = mergeFindRows(model.rows, page.rows).rows;
-      model.next = page.next;
-      model.newer = page.newer || 0;
-    }
-    flat = flatOf(model);
-    fnav = nav.reRows(fnav, flat.map((r) => r.kind)).state;
-    fnav = { ...fnav, cursor: cursorOf(model) };
-    renderAll();
+    await resumeVisit(searchSeq, name, feed.scrollTop, key, page);
   }
 
-  /* resumeVisit re-asks the current generation after the snapshot is gone and
-     keeps the rows this visit already fetched. A page that adds nothing is
-     followed, up to FIND_RESUME_PAGES, so a restart between Show more clicks
-     still reaches a row that is not on screen. A newer query supersedes it. */
-  async function resumeVisit(seq, sectionName, scroll, selected) {
+  /* resumeVisit keeps the rows this visit already shows and appends rows the
+     page has not shown yet. firstPage is a Show more reply already in hand;
+     without it the current generation is asked from the start. A page that
+     adds nothing is followed while it has a cursor, up to FIND_RESUME_PAGES,
+     so a restart between Show more clicks still reaches a row that is not on
+     screen. The same loop serves both. A newer query supersedes it. The
+     selected row stays the row it was, by findRowKey. */
+  async function resumeVisit(seq, sectionName, scroll, selectedKey, firstPage) {
     let cursor = "";
     let nextModel = model;
+    let page = firstPage || null;
     for (let step = 0; step < FIND_RESUME_PAGES; step++) {
-      const url = cursor ? urlFor(sent) + "&cursor=" + encodeURIComponent(cursor) : urlFor(sent);
-      const r = await fetchFn(url, {});
-      const resp = await r.json();
-      if (seq !== searchSeq) return;
-      if (!resp || !resp.find) return;
-      const page = normalizeFindAnswer(resp.find);
-      if (page.status === "results_changed") return;
+      if (!page) {
+        const url = cursor ? urlFor(sent) + "&cursor=" + encodeURIComponent(cursor) : urlFor(sent);
+        const r = await fetchFn(url, {});
+        const resp = await r.json();
+        if (seq !== searchSeq) return;
+        if (!resp || !resp.find) return;
+        page = normalizeFindAnswer(resp.find);
+        if (page.status === "results_changed") return;
+      }
       const merged = mergeFindAnswer(nextModel, page, sectionName);
       nextModel = merged.model;
       if (merged.added > 0 || !merged.cursor) break;
       cursor = merged.cursor;
+      page = null;
     }
     model = nextModel;
     flat = flatOf(model);
     fnav = nav.reRows(fnav, flat.map((r) => r.kind)).state;
-    const last = Math.max(0, flat.length - 1);
-    fnav = { ...fnav, cursor: cursorOf(model), selected: Math.max(0, Math.min(selected, last)) };
+    fnav = { ...fnav, cursor: cursorOf(model), selected: findSelectedIndex(flat, selectedKey, fnav.selected) };
     renderAll();
     root("searchfeed").scrollTop = scroll;
   }

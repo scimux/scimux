@@ -263,8 +263,9 @@ func TestR2HeldPageReportsNewerMatches(t *testing.T) {
 	}
 }
 
-// TestR2HeldSectionReportsNewerMatches: a grouped page names the newer count
-// on the result and on the section that grew.
+// TestR2HeldSectionReportsNewerMatches: a grouped page of a held generation
+// names the newer count on the answer. The growth may sit in another section
+// than the one being paged; there is no per-section count.
 func TestR2HeldSectionReportsNewerMatches(t *testing.T) {
 	m := NewMaintainer()
 	in, _, b := swLogs(t)
@@ -295,21 +296,15 @@ func TestR2HeldSectionReportsNewerMatches(t *testing.T) {
 	if err != nil || page.Status != StatusOK || len(page.Sections) != 1 {
 		t.Fatalf("held section: status %s sections %d err %v", page.Status, len(page.Sections), err)
 	}
-	if page.Newer < 1 || page.Sections[0].Newer < 1 || page.Sections[0].Name != SectionOtherChats {
-		t.Fatalf("R2: section newer: result %d section %+v, snapshot total %d", page.Newer, page.Sections[0], snap)
+	if page.Newer < 1 || page.Sections[0].Name != SectionOtherChats {
+		t.Fatalf("R2: grouped newer: result %d section %+v, snapshot section total %d", page.Newer, page.Sections[0], snap)
 	}
 	cur, err := m.Search(context.Background(), q, Options{Limit: 1, Origin: opt.Origin, HasOrigin: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var curOther int
-	for _, s := range cur.Sections {
-		if s.Name == SectionOtherChats {
-			curOther = s.Total
-		}
-	}
-	if page.Sections[0].Newer != curOther-snap {
-		t.Fatalf("R2: section newer %d, want %d", page.Sections[0].Newer, curOther-snap)
+	if page.Newer != cur.Total-first.Total {
+		t.Fatalf("R2: newer %d, want %d", page.Newer, cur.Total-first.Total)
 	}
 }
 

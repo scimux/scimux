@@ -514,7 +514,7 @@ func (m *Maintainer) Search(ctx context.Context, q findquery.Query, opt Options)
 		g.leased = m.clock()
 		m.mu.Unlock()
 	}
-	return m.withNewer(g, q, opt, res), nil
+	return m.withNewer(ctx, g, q, opt, res), nil
 }
 
 // clock is the maintainer's clock. Tests set now so a lease can expire without
@@ -583,9 +583,9 @@ func cursorIssued(res Result) bool {
 
 // withNewer sets how many matches the current generation has beyond the
 // snapshot, when the page was served from a held generation. The current
-// generation's own pages leave it zero. The recount reads the current
-// generation with a fresh context; an empty recount clamps the count to zero.
-func (m *Maintainer) withNewer(served *Generation, q findquery.Query, opt Options, res Result) Result {
+// generation's own pages leave it zero. The recount uses the request's
+// context; a cancelled recount leaves the count at zero.
+func (m *Maintainer) withNewer(ctx context.Context, served *Generation, q findquery.Query, opt Options, res Result) Result {
 	m.mu.RLock()
 	cur := m.cur
 	m.mu.RUnlock()
@@ -593,11 +593,11 @@ func (m *Maintainer) withNewer(served *Generation, q findquery.Query, opt Option
 		return res
 	}
 	opt.Cursor = ""
-	fresh, _ := cur.Search(context.Background(), q, opt)
-	res.Newer = newerThan(fresh.Total, res.Total)
-	for i := range res.Sections {
-		res.Sections[i].Newer = newerThan(sectionTotal(fresh.Sections, res.Sections[i].Name), res.Sections[i].Total)
+	fresh, err := cur.Search(ctx, q, opt)
+	if err != nil {
+		return res
 	}
+	res.Newer = newerThan(fresh.Total, res.Total)
 	return res
 }
 
@@ -607,18 +607,6 @@ func newerThan(cur, snap int) int {
 		return cur - snap
 	}
 	return 0
-}
-
-// sectionTotal is the total of the section named name, or 0 when that section
-// is absent from the answer.
-func sectionTotal(sections []Section, name string) int {
-	total := 0
-	for _, s := range sections {
-		if s.Name == name {
-			total = s.Total
-		}
-	}
-	return total
 }
 
 // Current is the generation new queries read.

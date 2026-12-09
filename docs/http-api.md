@@ -530,12 +530,12 @@ Parameters (all optional):
   chat has, or a `chat` key no chat has), `ambiguous_chat` (with `candidates`), or
   `results_changed` (the cursor's generation was evicted, its lease ran out, or
   the cursor was issued by another index).
-- `newer` (on a page served from a held generation, and on each of its
-  sections): how many matches the current generation has beyond that snapshot
-  for the same query, `max(0, current total − snapshot total)`. A section the
-  current generation does not have counts as zero. Zero on a page of the
-  current generation, and then the field is absent. Rows that arrived after the
-  snapshot are not mixed into the page.
+- `newer` (on a page served from a held generation): how many matches the
+  current generation has beyond that snapshot for the same query,
+  `max(0, current total − snapshot total)`. One count for the whole answer,
+  flat or grouped. Zero on a page of the current generation, and then the
+  field is absent. Rows that arrived after the snapshot are not mixed into
+  the page.
 - `candidates` (with `ambiguous_chat`): one per chat that has the title. Each
   names its `key` (pass it back as `chat`), `title`, `time` (the chat's creation
   time, RFC 3339 UTC), `archived` (the Activities Archived tab) and

@@ -104,10 +104,6 @@ type Section struct {
 	Rows  []Row
 	Total int
 	Next  string
-	// Newer is how many matches the current generation has in this section
-	// beyond the snapshot this page was served from. Zero on the current
-	// generation, and when the current generation has no more than the snapshot.
-	Newer int
 }
 
 // Candidate is one chat a title scope could mean.
