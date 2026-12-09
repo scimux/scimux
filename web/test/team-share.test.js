@@ -221,12 +221,13 @@ function applyAttrs(node, raw) {
     else if (key === "selected") node.selected = true;
     else if (key === "hidden") node.hidden = true;
     else if (key === "aria-label") node.ariaLabel = val;
-    else if (key.startsWith("data-")) node.dataset[key.slice(5)] = val;
+    else if (key.startsWith("data-")) node.dataset[key === "data-lane-adopt" ? "laneAdopt" : key.slice(5)] = val;
   }
 }
 
 function match(node, sel) {
   if (sel.startsWith("#")) return node.id === sel.slice(1);
+  if (sel === "[data-lane-adopt]") return Object.prototype.hasOwnProperty.call(node.dataset, "laneAdopt");
   if (sel === "input") return node.tagName === "INPUT";
   if (sel === "select") return node.tagName === "SELECT";
   if (sel === "button") return node.tagName === "BUTTON";
@@ -2844,13 +2845,7 @@ function chatShare(node, members, over = {}) {
 }
 
 function adoptParagraph(body) {
-  const stack = [...(body.children || [])];
-  while (stack.length) {
-    const node = stack.shift();
-    if (node.dataset && Object.prototype.hasOwnProperty.call(node.dataset, "lane-adopt")) return node;
-    if (node.children) stack.push(...node.children);
-  }
-  return null;
+  return body.querySelector("[data-lane-adopt]");
 }
 
 test("T2 laneAdoptionLine names adopted chats and who loses access", () => {
@@ -2949,6 +2944,45 @@ test("T2 the lane sheet names adopted chats only when a lane will take any over"
   many.feature.openLane("north");
   await many.feature.settled();
   assert.equal(adoptParagraph(many.body) && adoptParagraph(many.body).textContent, "Takes over Alpha and Beta. Blue and Red lose access.");
+});
+
+test("T2b a member tick drops that person from the lane adoption line", async () => {
+  const facts = {
+    name: "North", color: "#1a2b3c", open: 1, archived: [],
+    chats: [{ id: "alpha", title: "Alpha" }],
+  };
+  const answer = (shares) => (call) => {
+    if (call.path === "/api/team/servers") return { servers: [north] };
+    if (call.path === "/api/team/lane-shares") return { lane_shares: [] };
+    if (call.path === "/api/team/lane-shares/north") return rejected(404, JSON.stringify({ error: "not_found" }));
+    if (call.path === "/api/team/shares") return { shares };
+    if (call.path.endsWith("/seats")) return roster([selfSeat(), blue, red]);
+    return rejected(404, JSON.stringify({ error: "not_found" }));
+  };
+  const openNew = async (shares) => {
+    const ui = setup(answer(shares), { laneFacts: () => facts });
+    ui.feature.select("node-1");
+    await ui.feature.settled();
+    ui.feature.openFor("node-1");
+    await ui.feature.settled();
+    ui.feature.openLane("north");
+    await ui.feature.settled();
+    return ui;
+  };
+  const tick = (ui, seat) => {
+    const choice = selects(ui.body).find((input) => input.dataset.seat === seat);
+    choice.checked = true;
+    choice.emit("change");
+  };
+  const none = await openNew([]);
+  assert.equal(adoptParagraph(none.body), null);
+  tick(none, blue.id);
+  assert.equal(adoptParagraph(none.body), null);
+
+  const ui = await openNew([chatShare("alpha", [{ seat: blue.id, access: "write" }])]);
+  assert.equal(adoptParagraph(ui.body) && adoptParagraph(ui.body).textContent, "Takes over Alpha. Blue loses access.");
+  tick(ui, blue.id);
+  assert.equal(adoptParagraph(ui.body).textContent, "Takes over Alpha.");
 });
 
 test("T2 http-api says lane adoption keeps the individual share's scope and start", () => {
