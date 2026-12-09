@@ -2541,7 +2541,7 @@ export function guestEntryHTML(entry, ownerName, server = "", seat = "", people 
       who = bubbleSpeaker({agent:plain});
     }
     const head = entry.t === "user"
-      ? turnHead({ kind: "user", mine: false, name: plain, seat, time: entry.time })
+      ? turnHead({ kind: "user", mine: false, name: plain, seat, time: entry.time, note: entry.prov === true ? "includes forwarded AI text" : "" })
       : turnHead({ kind: "agent", name: plain, time: entry.time, logoHTML: agentLogo(String(entry.agent || ""), assetURL) });
     const text = entry.omitted === undefined ? stripAssetRefs(entry.text) : null;
     let tab = "";

@@ -1,9 +1,11 @@
 /* Chat theme: one class on the document, plus the head every turn carries. */
+import { esc } from "./format.js";
+
 export const CHAT_THEMES = ["bubbles", "compact"];
 export const CHAT_THEME_KEY = "scimux-chat-theme";
 export const RUN_GAP_MS = 5 * 60 * 1000;
 
-const CLOCK = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+const CLOCK = new Intl.DateTimeFormat([], { timeStyle: "short" });
 
 export function normalizeChatTheme(value) {
   return value === "compact" ? "compact" : "bubbles";
@@ -38,10 +40,6 @@ export function clockText(iso, fmt) {
   return (fmt || CLOCK).format(new Date(parsed));
 }
 
-function esc(value) {
-  return String(value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
-}
-
 function initialOf(name, fallback) {
   const first = Array.from(String(name || ""))[0];
   return first ? esc(first.toLocaleUpperCase()) : fallback;
@@ -58,18 +56,19 @@ function seatColour(seat) {
   return "c" + ((hash >>> 12) % 4);
 }
 
-export function turnHead({ kind, mine, name, seat, time, logoHTML, fmt } = {}) {
+export function turnHead({ kind, mine, name, seat, time, logoHTML, fmt, note } = {}) {
   const parsed = Date.parse(time);
   const t = Number.isFinite(parsed) ? parsed : null;
   const clock = clockText(time, fmt);
   const timeHTML = clock ? `<time>${clock}</time>` : "";
+  const noted = note ? `<span class="tnote">${esc(note)}</span>` : "";
   if (kind === "agent") {
     const shown = name || "";
     const avatar = logoHTML
       ? `<span class="agent-logo">${logoHTML}</span>`
       : `<span class="tinitial">${initialOf(shown, "A")}</span>`;
     const label = shown ? `<span class="tname">${esc(shown)}</span>` : "";
-    return { avatarHTML: avatar, headHTML: `${label}<span class="ttag">AGENT</span>${timeHTML}`, sender: `agent:${shown}`, t };
+    return { avatarHTML: avatar, headHTML: `${label}<span class="ttag">AGENT</span>${noted}${timeHTML}`, sender: `agent:${shown}`, t };
   }
   const you = !!mine;
   const prompt = kind === "user";
@@ -80,7 +79,7 @@ export function turnHead({ kind, mine, name, seat, time, logoHTML, fmt } = {}) {
   const mark = seat ? ` data-head-initial="${esc(seat)}"` : "";
   return {
     avatarHTML: `<span class="${you ? "you" : seatColour(seat)}"${mark}>${initialOf(you ? name : shown, you ? "Y" : "S")}</span>`,
-    headHTML: `<span class="tname"${seatHTML}>${esc(shown)}</span>${tag}${timeHTML}`,
+    headHTML: `<span class="tname"${seatHTML}>${esc(shown)}</span>${tag}${noted}${timeHTML}`,
     sender,
     t,
   };

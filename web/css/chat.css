@@ -848,7 +848,7 @@ body.cards-open #msgs { overflow: hidden; }
 }
 
 /* ---------- chat theme: compact ---------- */
-.tav, .thead { display: none; }
+.tav, .thead { display: none; -webkit-user-select: none; user-select: none; }
 .theme-compact {
   --c0-bg: #e7f0e4; --c0-ink: #2f6b32;
   --c1-bg: #f8eadf; --c1-ink: #8a4b12;
@@ -900,6 +900,7 @@ body.cards-open #msgs { overflow: hidden; }
 }
 .theme-compact .tname { color: var(--ink); font-weight: 650; }
 .theme-compact .ttag { font-size: 10px; font-weight: 700; letter-spacing: .04em; }
+.theme-compact .tnote { color: var(--dim); font-weight: 400; }
 .theme-compact .prompt-row .bubble { box-shadow: inset 2px 0 0 var(--work); padding-left: 8px; }
 .theme-compact .prompt-row .ttag { color: var(--work); }
 .theme-compact .turn.cont { margin-top: 1px; }
@@ -911,7 +912,8 @@ body.cards-open #msgs { overflow: hidden; }
     margin: 0; text-align: center;
   }
   .theme-compact .turn.cont:hover .tname,
-  .theme-compact .turn.cont:hover .ttag { display: none; }
+  .theme-compact .turn.cont:hover .ttag,
+  .theme-compact .turn.cont:hover .tnote { display: none; }
   .theme-compact .turn.cont:hover time { font-size: 10px; color: var(--dim); }
 }
 .theme-compact .chatseam,
