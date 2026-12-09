@@ -49,18 +49,40 @@ export function readLaneChoiceFromValues(val, name, {
   return { laneID: v };
 }
 
-/** Counts the page uses for a lane share. Null when this computer has no such lane. */
-export function laneShareFacts(id, lane, color, nodes, archivedIds){
-  if (!lane) return null;
+/* Open chats and archived ids for one lane. Lane shares leave archived chats private. */
+function classifyLaneNodes(id, nodes, archivedIds){
   const gone = new Set(Array.isArray(archivedIds) ? archivedIds : []);
   const archived = [];
+  const chats = [];
   let open = 0;
   for (const n of (Array.isArray(nodes) ? nodes : [])) {
     if (!n || n.lane_id !== id) continue;
     if (gone.has(n.id)) archived.push(n.id);
-    else open += 1;
+    else {
+      open += 1;
+      if (n.id) chats.push({ id: n.id, title: n.title || n.id });
+    }
   }
-  return { name: lane.name || id, color: color || "", open, archived };
+  return { open, archived, chats };
+}
+
+/** Counts the page uses for a lane share. Null when this computer has no such lane. */
+export function laneShareFacts(id, lane, color, nodes, archivedIds){
+  if (!lane) return null;
+  const split = classifyLaneNodes(id, nodes, archivedIds);
+  return { name: lane.name || id, color: color || "", open: split.open, archived: split.archived };
+}
+
+/** Open chats in a lane, in page order. Archived chats are left out. */
+export function laneShareChats(id, nodes, archivedIds){
+  return classifyLaneNodes(id, nodes, archivedIds).chats;
+}
+
+/** Lane share facts plus the open chats the adoption line names. Null when there is no lane. */
+export function laneFactsWithChats(id, lane, color, nodes, archivedIds){
+  const facts = laneShareFacts(id, lane, color, nodes, archivedIds);
+  if (!facts) return null;
+  return { ...facts, chats: laneShareChats(id, nodes, archivedIds) };
 }
 
 /** Notice under a lane picker. Empty when the lane is not shared. */

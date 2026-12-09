@@ -76,7 +76,7 @@ import {
   readLaneChoiceFromValues,
   laneShareNotice,
   paintLaneShareNotice,
-  laneShareFacts,
+  laneFactsWithChats,
 } from "./lane-picker.js";
 import {
   hardAttention, orderedNodes as orderedNodesMod,
@@ -1484,7 +1484,7 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, readText, doc
     closeSheets: () => sheetsFeature.closeSheets(),
     now: () => Date.now(),
     onChange: (node, share) => { ownerShareUID = share?.uid || ""; ownerExpected = !!(share && share.state === "active" && share.generation && (!localLogIdentity.uid || localLogIdentity.uid === ownerShareUID)); ownerPending = ownerExpected; guestFeature.setOwnerShare(node, share); if (guestFeature.peopleContext()?.owner) ownerPending = false; composerFeature.contextChanged(); },
-    laneFacts: (id) => laneShareFacts(id, laneByIdMod(id, getUI().lanes), laneColor(id), nodes, getUI().archived),
+    laneFacts: (id) => laneFactsWithChats(id, laneByIdMod(id, getUI().lanes), laneColor(id), nodes, getUI().archived),
     onLanes: () => document.querySelectorAll("[data-lane-select]").forEach(syncLanePicker),
   }));
 

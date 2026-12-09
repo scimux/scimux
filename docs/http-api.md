@@ -2204,6 +2204,7 @@ No lane share yet: Hello, create the index channel titled `Shared lane · `
 plus the name, set its members, and save `rev` 1 and `index_rev` 1.
 Success is `201` and the view. `from_now` records the record count of
 every lane chat that already has a log. `all` records none.
+A chat in the lane that was already shared on its own is adopted: adoption keeps that share's scope and start and replaces its members with the lane's.
 
 A lane share already: `server` and `scope` must equal the stored ones,
 otherwise `409` `share_fixed`. State `active` changes the name, the color,
