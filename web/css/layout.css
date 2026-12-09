@@ -148,14 +148,13 @@
   font: inherit; font-size: 13px; }
 .geniecontextcut { flex: none; white-space: nowrap; font-size: 10px; color: var(--work); }
 #searchcontext { display: contents; }
-.geniecontext-expand { flex: 0 1 46%; min-width: 0; max-width: 46%; display: inline-flex; align-items: center; gap: 4px; overflow: hidden;
-  border: 1px solid var(--hairline); border-radius: 999px; padding: 4px 9px; color: var(--dim); background: var(--surface);
+#searchcontext .findtoken { flex: 0 1 46%; min-width: 0; max-width: 46%; }
+.geniecontext-expand { flex: 1 1 auto; min-width: 0; display: inline-flex; align-items: center; gap: 4px; overflow: hidden;
+  border: 0; background: none; padding: 0; color: var(--dim);
   font: inherit; font-size: 13px; cursor: pointer; }
 .geniecontext-preview { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.geniecontext-static { flex: 0 1 46%; min-width: 0; max-width: 46%; display: inline-flex; align-items: center; gap: 4px; overflow: hidden;
-  border: 1px solid var(--hairline); border-radius: 999px; padding: 4px 9px; color: var(--dim); background: var(--surface); font-size: 13px; }
-.geniecontext-remove { flex: none; border: 1px solid var(--hairline); border-radius: 50%; width: 26px; height: 26px;
-  color: var(--dim); background: var(--surface); cursor: pointer; }
+.geniecontext-static { flex: 1 1 auto; min-width: 0; display: inline-flex; align-items: center; gap: 4px; overflow: hidden;
+  border: 0; background: none; padding: 0; color: var(--dim); font-size: 13px; }
 .geniecontext-expand:disabled { cursor: default; opacity: .6; }
 #searchpanel[data-mode="genie"] #searchinput[readonly] { opacity: .58; -webkit-text-fill-color: var(--dim); }
 .genieprogress { position: absolute; z-index: 1; left: 0; right: 0; top: calc(100% + 5px);
@@ -280,10 +279,12 @@
 .findprimary { align-self: flex-start; font: inherit; font-size: 14px; color: var(--work); background: none;
   border: 2px solid var(--work); border-radius: 8px; padding: 6px 14px; min-height: 36px; cursor: pointer; }
 .findprimary:focus-visible, .findrow:focus-visible, .findchoice:focus-visible, .findcand:focus-visible,
-.findrowdl:focus-visible, .findtokenx:focus-visible, .findmore:focus-visible {
+.findrowdl:focus-visible, .findtokenx:focus-visible, .findmore:focus-visible, .findnewer:focus-visible {
   outline: 2px solid var(--work); outline-offset: 2px; }
 .findmore { display: block; width: calc(100% - 32px); margin: 4px 16px 8px; font: inherit; font-size: 13px;
   color: var(--work); background: none; border: none; text-align: left; min-height: 36px; cursor: pointer; }
+.findnewer { display: block; width: calc(100% - 32px); margin: 4px 16px 0; font: inherit; font-size: 13px;
+  color: var(--dim); background: none; border: none; text-align: left; min-height: 36px; cursor: pointer; }
 @media (min-width: 900px) {
   #searchpanel[data-zone="preview"] { width: min(960px, 94vw); grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
     grid-template-areas: "bar preview" "chooser preview" "feed preview"; }

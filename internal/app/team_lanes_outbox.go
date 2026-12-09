@@ -157,6 +157,15 @@ func (o *shareOutbox) enrollLane(ctx context.Context, entry team.Entry, owner st
 				continue
 			}
 			scope, start = "from_now", n
+		} else if lane.Scope == "from_now" {
+			// A chat already open when the lane was shared has no start cursor.
+			// Members see only later turns. A chat created at or after SharedAt,
+			// or a stamp that cannot be read, is shared from the first record.
+			createdMS := unixMSStamp(snap.createdAt)
+			sharedMS := unixMSStamp(lane.SharedAt)
+			if createdMS != 0 && sharedMS != 0 && createdMS < sharedMS {
+				scope, start = "from_now", records
+			}
 		}
 		if lane.IndexRev == lane.Rev && !refreshed {
 			next, kept := o.noteLeavers(ctx, entry, owner, lane, seen)

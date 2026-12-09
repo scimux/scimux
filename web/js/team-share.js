@@ -57,6 +57,55 @@ export function sharedWithText(names, count) {
   return sorted.slice(0, -1).join(", ") + " and " + sorted[sorted.length - 1];
 }
 
+function sharesForNode(shares, node) {
+  const have = [];
+  for (const share of shares) {
+    if (share.node === node) have.push(share);
+  }
+  return have;
+}
+
+/* A lane adopts an individual share only when it is the chat's one active share on this server.
+   sharedWithText joins the chat titles and the people who then lose access. */
+export function laneAdoptionLine(chats, shares, lane) {
+  const taken = [];
+  for (const chat of chats) {
+    const have = sharesForNode(shares, chat.id);
+    if (have.length !== 1) continue;
+    const share = have[0];
+    if (!share.lane && share.state === "active" && share.server === lane.server) taken.push(chat);
+  }
+  if (taken.length === 0) return "";
+  const titles = [];
+  for (const chat of taken) titles.push(chat.title);
+  let line = "Takes over " + sharedWithText(titles, titles.length) + ".";
+  const keep = new Set();
+  for (const member of lane.members) keep.add(member.seat);
+  const seen = new Set();
+  const losers = [];
+  for (const chat of taken) {
+    for (const member of sharesForNode(shares, chat.id)[0].members) {
+      const seat = member.seat;
+      if (keep.has(seat) || seen.has(seat)) continue;
+      seen.add(seat);
+      losers.push(seat);
+    }
+  }
+  if (losers.length === 0) return line;
+  const named = [];
+  for (const seat of losers) {
+    const name = lane.names[seat];
+    if (typeof name !== "string") {
+      const verb = losers.length === 1 ? " loses access." : " lose access.";
+      const who = losers.length === 1 ? "1 person" : losers.length + " people";
+      return line + " " + who + verb;
+    }
+    named.push(name);
+  }
+  const verb = losers.length === 1 ? " loses access." : " lose access.";
+  return line + " " + sharedWithText(named, named.length) + verb;
+}
+
 export function shareStatusText(view, serverName, names) {
   const count = (view.members || []).length;
   const name = serverName;
@@ -120,6 +169,7 @@ export function createShareFeature({ api, doc, openSheet, closeSheets, now, onCh
   let laneShares = [];
   let laneFlight = false;
   let laneTicket = 0;
+  let chatShares = [];
   const side = new Set();
   const cleanups = [];
   const names = new Map();
@@ -445,11 +495,46 @@ export function createShareFeature({ api, doc, openSheet, closeSheets, now, onCh
     title.textContent = sheetKind === "lane" ? "Share lane" : "Share chat";
   }
 
+  function nameObject(server) {
+    const known = names.get(server);
+    const out = {};
+    if (!known) return out;
+    for (const [seat, name] of known) out[seat] = name;
+    return out;
+  }
+
+  function adoptionLane() {
+    const current = activeView();
+    const server = current ? current.server : checkedValue("sh_server", firstServerId());
+    const members = current ? current.members : chosenMembers();
+    return { server, members, names: nameObject(server) };
+  }
+
+  function adoptionText() {
+    const facts = laneFacts(laneTarget);
+    const chats = Array.isArray(facts.chats) ? facts.chats : [];
+    return laneAdoptionLine(chats, chatShares, adoptionLane());
+  }
+
+  function adoptHTML() {
+    const text = adoptionText();
+    if (!text) return "";
+    return '<p data-lane-adopt>' + esc(text) + '</p>';
+  }
+
+  function paintAdoption() {
+    if (sheetKind !== "lane") return;
+    const node = $("#sh_body").querySelector("[data-lane-adopt]");
+    if (!node) return;
+    node.textContent = adoptionText();
+  }
+
   function countHTML(sharedView) {
     if (sheetKind !== "lane") return "";
-    if (sharedView) return "<p>" + esc(laneCountLine(sharedView.chats, sharedView.excluded, true)) + "</p>";
+    const adopt = adoptHTML();
+    if (sharedView) return "<p>" + esc(laneCountLine(sharedView.chats, sharedView.excluded, true)) + "</p>" + adopt;
     const facts = laneFacts(laneTarget);
-    return "<p>" + esc(laneCountLine(facts.open || 0, facts.archived.length)) + "</p>";
+    return "<p>" + esc(laneCountLine(facts.open || 0, facts.archived.length)) + "</p>" + adopt;
   }
 
   function renderNew(body) {
@@ -681,6 +766,7 @@ export function createShareFeature({ api, doc, openSheet, closeSheets, now, onCh
     }
     rememberNames(serverId, roster.seats);
     paintHeader();
+    paintAdoption();
     const others = roster.seats.filter(seat => seat.id !== roster.self);
     if (drawnMembers.some(member => (member && (member.access === "read" || member.access === "write")) && !others.some(seat => seat.id === member.seat))) {
       host.textContent = shareErrorText("unknown_member");
@@ -717,7 +803,10 @@ export function createShareFeature({ api, doc, openSheet, closeSheets, now, onCh
       loadSeats(target.value);
       return;
     }
-    if (target.type === "checkbox" && target.dataset.seat) syncApply();
+    if (target.type === "checkbox" && target.dataset.seat) {
+      syncApply();
+      if (sheetKind === "lane" && !activeView()) paintAdoption();
+    }
   }
 
   function onSheetClick(ev) {
@@ -896,6 +985,7 @@ export function createShareFeature({ api, doc, openSheet, closeSheets, now, onCh
     const id = laneTarget;
     const ticket = ++laneTicket;
     const pending = api("/api/team/lane-shares/" + id);
+    const listed = api("/api/team/shares");
     enqueue(async () => {
       let body = null;
       let err = null;
@@ -904,7 +994,14 @@ export function createShareFeature({ api, doc, openSheet, closeSheets, now, onCh
       } catch (e) {
         err = e;
       }
+      let sharesBody = null;
+      try {
+        sharesBody = await listed;
+      } catch {
+        sharesBody = null;
+      }
       if (ticket !== laneTicket || destroyed) return;
+      chatShares = sharesBody && Array.isArray(sharesBody.shares) ? sharesBody.shares : [];
       if (err) {
         if (err.status === 404) laneView = null;
         else {

@@ -2206,6 +2206,8 @@ export function createNotesFeature(deps){
     const handle = t && t.closest ? t.closest(".wsdivider") : (t && t.classList && t.classList.contains("wsdivider") ? t : null);
     if (!handle) return;
     if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    /* ⌥←/Alt+← is the jump-back key. Leave it for the document listener. */
+    if (e.altKey) return;
     if (typeof e.preventDefault === "function") e.preventDefault();
     const boundary = handle.dataset && handle.dataset.boundary;
     if (boundary !== "inbox" && boundary !== "nav") return;

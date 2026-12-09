@@ -76,7 +76,7 @@ import {
   readLaneChoiceFromValues,
   laneShareNotice,
   paintLaneShareNotice,
-  laneShareFacts,
+  laneFactsWithChats,
 } from "./lane-picker.js";
 import {
   hardAttention, orderedNodes as orderedNodesMod,
@@ -125,7 +125,8 @@ import {
   makeReturnContext, returnAfterSelection, chatBackState, returnPillState,
   mapJumpReturnKind,
   RETURN_MAP, RETURN_SEARCH, RETURN_NOTE,
-  jumpEntry, pushJumpEntry, popJumpEntry, jumpKeyDecision, jumpRestorePlan, JUMP_SKIPPED_TOAST,
+  jumpEntry, pushJumpEntry, popJumpEntry, jumpKeyDecision, jumpRestoreActions, JUMP_SKIPPED_TOAST,
+  findJumpSurface, jumpShortcutTitle,
 } from "./returnto.js";
 import { createSheetsFeature } from "./sheets.js";
 import { createGenieSettingsFeature } from "./genie-settings.js";
@@ -1285,9 +1286,11 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, readText, doc
      section, its bookmark's source, or a chat by uid. G8 completes open-and-return. */
   function findJump(t){
     if (t.people) return findJumpPeople(t);
+    const jumpTarget = findJumpTarget(t, id => !!nodeById(id));
+    jumpHistory = pushJumpEntry(jumpHistory, captureJumpStep(), { sameOrigin: true, surface: findJumpSurface(t, { jumpTarget }) });
+    renderChatBack();
     if (t.kind === "note") return void notesFeature.openAt({ note_id: t.noteId, section_id: t.sectionId });
     if (t.kind === "bookmark" && t.sourceUid) return void openPreview(t.sourceUid, t.segment, t.record, t.time, RETURN_SEARCH);
-    const jumpTarget = findJumpTarget(t, id => !!nodeById(id));
     if (jumpTarget === "preview") return void openPreview(t.uid, t.segment, t.record, t.time, RETURN_SEARCH);
     if (jumpTarget === "unavailable"){
       /* the chat was removed and has no retained log address */
@@ -1333,7 +1336,6 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, readText, doc
     return captureGenieContextFromSources({
       activeElement: active, noteContext, selection,
       messageContext: chatFeature?.contextForGenie?.(),
-      draft: composerFeature?.promptText?.() || "",
       chat: node?.title || node?.agent || "Chat",
     });
   }
@@ -1482,7 +1484,7 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, readText, doc
     closeSheets: () => sheetsFeature.closeSheets(),
     now: () => Date.now(),
     onChange: (node, share) => { ownerShareUID = share?.uid || ""; ownerExpected = !!(share && share.state === "active" && share.generation && (!localLogIdentity.uid || localLogIdentity.uid === ownerShareUID)); ownerPending = ownerExpected; guestFeature.setOwnerShare(node, share); if (guestFeature.peopleContext()?.owner) ownerPending = false; composerFeature.contextChanged(); },
-    laneFacts: (id) => laneShareFacts(id, laneByIdMod(id, getUI().lanes), laneColor(id), nodes, getUI().archived),
+    laneFacts: (id) => laneFactsWithChats(id, laneByIdMod(id, getUI().lanes), laneColor(id), nodes, getUI().archived),
     onLanes: () => document.querySelectorAll("[data-lane-select]").forEach(syncLanePicker),
   }));
 
@@ -1620,6 +1622,9 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, readText, doc
     if (st.title) btn.setAttribute("title", st.title);
     else btn.removeAttribute("title");
     btn.classList.toggle("hasreturn", st.hasReturn);
+    const shortcut = jumpShortcutTitle(isApplePlatform(), jumpHistory.length > 0);
+    $("#wsclose").setAttribute("title", shortcut);
+    $("#previewclose").setAttribute("title", shortcut);
   }
   /* U-17: the place the user left, read from the field and the chat at the moment of the jump. */
   function draftTextOf(el){ return el ? el.textContent || "" : ""; }
@@ -1644,7 +1649,9 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, readText, doc
   }
   function captureJumpStep(){
     const prompt = $("#prompt");
-    return jumpEntry({ id: sel, title: $("#chattitle")?.textContent, scroll: $("#msgs")?.scrollTop,
+    const msgs = $("#msgs");
+    return jumpEntry({ id: sel, title: $("#chattitle")?.textContent,
+      scroll: msgs?.scrollTop, scrollHeight: msgs?.scrollHeight, clientHeight: msgs?.clientHeight,
       draft: draftTextOf(prompt), caret: promptCaret(prompt) });
   }
   function jumpBack({ keyboard = false } = {}){
@@ -1657,19 +1664,29 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, readText, doc
     jumpRestore = { entry: step.entry, focus: keyboard };
     selectShowingChat(step.entry.id, "restore");
   }
-  /* Runs once the chat it belongs to is on screen: the draft and caret are put back
-     (the draft only if it differs, so a restored chat keeps what the composer saved),
-     then the scroll. The prompt takes focus only for a keyboard step (no soft keyboard on a tap). */
+  /* Runs once the chat it belongs to is on screen. jumpRestoreActions orders the
+     work from the list's current box: the draft, then a focus that does not
+     scroll the list, then the offset. */
   function applyJumpRestore(){
     const step = jumpRestore;
     if (!step || step.entry.id !== sel) return;
     jumpRestore = null;
     const prompt = $("#prompt");
-    const plan = jumpRestorePlan(step.entry, { draft: draftTextOf(prompt) });
-    if (plan.setDraft !== null && prompt){ prompt.textContent = plan.setDraft; prompt.dispatchEvent(new Event("input")); }
-    if (plan.focusPrompt && step.focus && prompt){ prompt.focus(); placeCaret(prompt, plan.caret); }
     const msgs = $("#msgs");
-    if (msgs) msgs.scrollTop = plan.scroll;
+    for (const action of jumpRestoreActions(step.entry, {
+      draft: draftTextOf(prompt), focus: step.focus,
+      scrollHeight: msgs?.scrollHeight, clientHeight: msgs?.clientHeight,
+    })){
+      if (action.type === "draft" && prompt){
+        prompt.textContent = action.text;
+        prompt.dispatchEvent(new Event("input"));
+      } else if (action.type === "focus" && prompt){
+        prompt.focus({ preventScroll: action.preventScroll });
+        placeCaret(prompt, action.caret);
+      } else if (action.type === "scroll" && msgs){
+        msgs.scrollTop = action.top;
+      }
+    }
   }
   function returnFromChat(){
     if (!returnCtx && jumpHistory.length){ jumpBack(); return; }
@@ -1684,7 +1701,7 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, readText, doc
   }
 
   function select(id, how){
-    if (how === "jump" && sel) jumpHistory = pushJumpEntry(jumpHistory, captureJumpStep());
+    if (how === "jump" && sel) jumpHistory = pushJumpEntry(jumpHistory, captureJumpStep(), { sameOrigin: true });
     returnCtx = returnAfterSelection(returnCtx, how);
     /* U-7: only a jump keeps Find's visit; any other chat chosen ends it */
     if (how !== "jump" && searchFeature) searchFeature.dropVisit();
@@ -1734,11 +1751,22 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, readText, doc
     const el = e.target;
     const editable = !!el && (el.isContentEditable || el.tagName === "TEXTAREA" || el.tagName === "INPUT");
     const fieldText = editable ? ("value" in el ? el.value : el.textContent) : "";
+    const inPreview = !!(editable && el.closest("#previewview"));
+    const inNote = !!(editable && el.closest("#notesworkspace"));
     const d = jumpKeyDecision({ key: e.key, altKey: e.altKey, metaKey: e.metaKey, ctrlKey: e.ctrlKey, shiftKey: e.shiftKey,
       repeat: e.repeat, editable, empty: !fieldText,
-      overlay: !!searchFeature?.isOpen() || previewOpen(), historyLength: jumpHistory.length });
+      overlay: !!searchFeature?.isOpen(),
+      preview: previewOpen(),
+      note: wsOpen(),
+      inPreview, inNote,
+      historyLength: jumpHistory.length });
     if (!d.preventDefault) return;
     e.preventDefault();
+    if (d.close === "preview"){
+      previewReturn = null;
+      closePreview();
+    }
+    if (d.close === "note") closeWorkspace();
     if (d.pop) jumpBack({ keyboard: true });
   });
   teardown.on(document, "keydown", e => {

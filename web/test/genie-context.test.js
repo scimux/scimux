@@ -19,7 +19,7 @@ test("context capture names section, message, and draft sources", () => {
   assert.equal(captureGenieContext({ kind: "section", text: "body", note: "Plan", section: "Next" }).label,
     "Section · Plan › Next");
   assert.equal(captureGenieContext({ kind: "message", text: "hello", chat: "Ada" }).label, "Message · Ada");
-  assert.equal(captureGenieContext({ kind: "draft", text: "draft" }).label, "Draft");
+  assert.equal(captureGenieContext({ kind: "draft", text: "draft" }), null);
 });
 
 test("selection seeds plain search and survives replacing the query in a visit", () => {
@@ -32,13 +32,11 @@ test("selection seeds plain search and survives replacing the query in a visit",
 });
 
 test("context helper fallbacks and ask metadata are bounded and serializable", () => {
-  assert.equal(captureGenieContext().text, "");
-  const fallback = captureGenieContext({ kind: "unknown", text: "abc", limit: 0.5 });
-  assert.equal(fallback.kind, "draft");
-  assert.equal(fallback.text, "abc");
-  assert.equal(fallback.label, "Draft");
+  assert.equal(captureGenieContext(), null);
+  assert.equal(captureGenieContext({ kind: "unknown", text: "abc", limit: 0.5 }), null);
+  assert.equal(captureGenieContext({ kind: "section" }).text, "");
   assert.equal(genieContextChip(null), "");
-  assert.equal(plainSearchSeed(fallback), "");
+  assert.equal(plainSearchSeed(null), "");
   assert.equal(addContextToVisit(null, null).context, null);
   assert.equal(genieAskContext(null), undefined);
 
@@ -75,23 +73,28 @@ test("context source priority preserves note, selection, message, and draft sema
     kind: "message", text: "chosen message", chat: "Ada", selected: true,
   });
   assert.equal(plainSearchSeed(captureGenieContext(captureGenieContextFromSources({ selection: selectedInChat, chat: "Ada" }))), "chosen message");
+  const prompt = {
+    id: "prompt", isContentEditable: true,
+    contains(n){ return n === prompt || n === promptText || n === child; },
+  };
+  const promptText = { nodeType: 3, parentElement: prompt };
+  const child = { id: "", isContentEditable: true, parentElement: prompt, contains(n){ return n === child || n === promptText; } };
   const selectedInComposer = {
-    isCollapsed: false, toString: () => "selected draft", anchorNode: { nodeType: 3, parentElement: null },
+    isCollapsed: false, toString: () => "selected draft", anchorNode: promptText,
+    getRangeAt: () => ({ commonAncestorContainer: promptText }),
   };
   assert.deepEqual(captureGenieContextFromSources({
-    activeElement: { id: "prompt" }, selection: selectedInComposer,
-  }), { kind: "draft", text: "selected draft", selected: true });
+    activeElement: prompt, selection: selectedInComposer,
+  }), { promptText: "selected draft" });
   assert.deepEqual(captureGenieContextFromSources({
-    activeElement: { closest: selector => selector === "#prompt" ? {} : null }, selection: selectedInComposer,
-  }), { kind: "draft", text: "selected draft", selected: true });
+    activeElement: child, selection: selectedInComposer,
+  }), { promptText: "selected draft" });
   const collapsed = { isCollapsed: true, toString: () => "ignored" };
   const message = { kind: "message", text: "tapped", chat: "Ada" };
   assert.equal(captureGenieContextFromSources({ selection: collapsed, messageContext: message }), message);
-  assert.deepEqual(captureGenieContextFromSources({
+  assert.equal(captureGenieContextFromSources({
     selection: { isCollapsed: false, toString: () => "" }, draft: "composer draft",
-  }), { kind: "draft", text: "composer draft" });
-  assert.deepEqual(captureGenieContextFromSources({ draft: "composer draft" }), {
-    kind: "draft", text: "composer draft",
-  });
+  }), null);
+  assert.equal(captureGenieContextFromSources({ draft: "composer draft" }), null);
   assert.equal(captureGenieContextFromSources({}), null);
 });

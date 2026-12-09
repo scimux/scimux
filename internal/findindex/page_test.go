@@ -208,6 +208,10 @@ func TestCursorOfAHeldGenerationIsServedFromThatGeneration(t *testing.T) {
 
 func TestCursorOfAnEvictedGenerationRestarts(t *testing.T) {
 	m := NewMaintainer()
+	// The cursor's generation is leased, so MaxHeld alone no longer drops it.
+	// Push it past MaxHeld, then let the lease expire. Exactly leaseTTL is gone.
+	now := time.Date(2026, 11, 1, 8, 0, 0, 0, time.UTC)
+	m.now = func() time.Time { return now }
 	in := retryInput(t, 9)
 	if _, err := m.Update(in); err != nil {
 		t.Fatal(err)
@@ -223,6 +227,7 @@ func TestCursorOfAnEvictedGenerationRestarts(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	now = now.Add(leaseTTL)
 	res, err := m.Search(context.Background(), q, Options{Limit: 4, Cursor: first.Next})
 	if err != nil {
 		t.Fatal(err)

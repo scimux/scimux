@@ -29,6 +29,8 @@ const ALLOWED_TEST_LOCAL = new Set([
   "./s2-helpers.js",
   // CLI coverage-verification scaffolding; exports no browser/product behavior.
   "./menu-coverage-ranges.mjs",
+  // S1 review harness: a DOM stub and a timer. It asserts no product behaviour.
+  "./review-s1-dom.js",
 ]);
 
 // The other kind of waiver, matching the Go half's reachOpenFindings: a

@@ -4060,3 +4060,20 @@ test("note reference send handles a missing snapshot", async () => {
   ctx.roots.wssections.dispatch("click", { target: btn });
   assert.equal(calls[0].who, ""); assert.equal(calls[0].prov, undefined); assert.equal(calls[0].role, "");
 });
+
+test("R3 Alt+ArrowLeft on a note divider does not nudge and leaves the key alone", async () => {
+  const ctx = createFeature({});
+  const { feature, roots } = ctx;
+  feature.bind();
+  feature.open();
+  await settle();
+  const handle = roots.divInbox;
+  const before = roots.wszones.style.getPropertyValue("--wsinbox-w");
+  let prevented = false;
+  handle.dispatch("keydown", {
+    target: handle, key: "ArrowLeft", altKey: true,
+    preventDefault(){ prevented = true; },
+  });
+  assert.equal(prevented, false);
+  assert.equal(roots.wszones.style.getPropertyValue("--wsinbox-w"), before);
+});

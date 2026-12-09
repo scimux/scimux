@@ -3866,7 +3866,11 @@ export function createChatFeature(deps){
       const turn = bubbleTurns[tappedTurn];
       if (!turn) return null;
       const node = typeof d.nodeById === "function" ? d.nodeById(g("sel", "")) : null;
-      return { kind: "message", text: turn.text || "", chat: node?.title || node?.agent || "Chat" };
+      const out = { kind: "message", text: turn.text || "", chat: node?.title || node?.agent || "Chat" };
+      if (turn.role === "assistant" || turn.role === "person" || (turn.role === "user" && turn.prov === true)) out.role = turn.role;
+      if (turn.who) out.who = turn.who;
+      if (turn.prov === true) out.prov = true;
+      return out;
     },
     isEditingDesc: () => editingChatDesc,
   };

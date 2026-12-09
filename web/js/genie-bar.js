@@ -5,6 +5,7 @@
  */
 import { keyCompletion, reservedFindWord } from "./find-query.js";
 import { esc as escDefault, md } from "./format.js";
+import { discloseQuoted } from "./bookmarks.js";
 
 function normalizedGenies(genies) {
   return Array.isArray(genies) ? genies.filter((g) => g && typeof g.name === "string" && g.name !== "") : [];
@@ -56,7 +57,8 @@ export function genieNameCompletion(text, genies = []) {
 export const GENIE_CONTEXT_LIMIT = 8000;
 
 export function captureGenieContext(value = {}){
-  const kind = ["selection", "section", "message", "draft"].includes(value.kind) ? value.kind : "draft";
+  const kind = value.kind === "selection" || value.kind === "section" || value.kind === "message" ? value.kind : "";
+  if (!kind) return null;
   const snapshotText = String(value.text ?? "");
   const chars = Array.from(snapshotText);
   const limit = Number.isInteger(value.limit) && value.limit >= 0 ? value.limit : GENIE_CONTEXT_LIMIT;
@@ -66,6 +68,10 @@ export function captureGenieContext(value = {}){
   if (value.note) context.note = String(value.note);
   if (value.section) context.section = String(value.section);
   if (value.chat) context.chat = String(value.chat);
+  const role = keptRole(value.role);
+  if (role) context.role = role;
+  if (value.who) context.who = String(value.who);
+  if (value.prov === true) context.prov = true;
   for (const key of ["noteId", "sectionId", "originalBody", "start", "end"]){
     if (value[key] !== undefined) context[key] = value[key];
   }
@@ -79,8 +85,7 @@ function contextChipLabel(context, limit = GENIE_CONTEXT_LIMIT){
   const cut = context.clipped ? ` (first ${limit.toLocaleString("en-US")} characters)` : "";
   if (context.kind === "selection") return `📝 Selection · ${context.note || "Note"} › ${context.section || "Section"}${cut}`;
   if (context.kind === "section") return `Section · ${context.note || "Note"} › ${context.section || "Section"}${cut}`;
-  if (context.kind === "message") return `Message · ${context.chat || "Chat"}${cut}`;
-  return `Draft${cut}`;
+  return `Message · ${context.chat || "Chat"}${cut}`;
 }
 
 export function genieContextChip(context){ return context?.label || ""; }
@@ -90,27 +95,155 @@ export function addContextToVisit(visit = {}, context){
   return { ...visit, context: context || null };
 }
 
+function keptRole(role){
+  if (role === "assistant" || role === "user" || role === "person") return role;
+  return "";
+}
+
+/* The ask payload is where a quoted turn is marked. The chip and the paste
+   keep the plain text stored on the context. */
 export function genieAskContext(context){
   if (!context) return undefined;
-  const out = { kind: context.kind, text: context.text };
+  let text = context.text;
+  if (context.kind === "message") text = discloseQuoted(text, { role: context.role, who: context.who, prov: context.prov });
+  const out = { kind: context.kind, text };
   for (const key of ["note", "section", "chat"]) if (context[key]) out[key] = context[key];
+  if (context.role) out.role = context.role;
+  return out;
+}
+
+const PROMPT_IDS = new Set(["prompt", "nc_prompt", "bookmarkprompt"]);
+const PROMPT_CHROME = new Set(["promptbar", "bookmarkbar"]);
+
+function asElement(node){
+  if (!node) return null;
+  if (node.nodeType === 1 || node.tagName || typeof node.id === "string") return node;
+  return node.parentElement;
+}
+
+function isField(el){
+  const tag = String(el.tagName || "").toUpperCase();
+  return tag === "TEXTAREA" || el.isContentEditable === true;
+}
+
+/* A prompt lives on #prompt (also the wall map's composer), #nc_prompt, or
+   #bookmarkprompt, including a field nested in that bar. */
+function insidePromptChrome(el){
+  let node = el.parentElement;
+  while (node){
+    if (PROMPT_CHROME.has(node.id) || PROMPT_IDS.has(node.id)) return true;
+    node = node.parentElement;
+  }
+  return false;
+}
+
+function promptControl(start){
+  let node = asElement(start);
+  while (node){
+    if (PROMPT_IDS.has(node.id)) return node;
+    if (isField(node) && insidePromptChrome(node)) return node;
+    node = node.parentElement;
+  }
+  return null;
+}
+
+function fieldSelectionText(el){
+  if (!el) return "";
+  const start = el.selectionStart;
+  const end = el.selectionEnd;
+  if (!(end > start)) return "";
+  return String(el.value).slice(start, end);
+}
+
+function rangeNode(selection){
+  try {
+    return selection.getRangeAt(0).commonAncestorContainer;
+  } catch {
+    return selection.anchorNode;
+  }
+}
+
+function rangeInside(host, selection){
+  const node = rangeNode(selection);
+  if (host.contains(node)) return true;
+  return asElement(node) === host;
+}
+
+/* promptFieldSelection is the selected text of a prompt field, or "".
+   A textarea reports the range with selectionStart/selectionEnd;
+   window.getSelection() does not. A contenteditable reports the range whose
+   bounds lie inside the field. The wall map reuses #prompt. */
+export function promptFieldSelection({ activeElement, selection } = {}){
+  const activeHost = promptControl(activeElement);
+  const fromActive = fieldSelectionText(activeHost);
+  if (fromActive) return fromActive;
+  const active = asElement(activeElement);
+  if (active && typeof active.selectionStart === "number") return "";
+  if (!selection || selection.isCollapsed) return "";
+  const host = promptControl(selection.anchorNode) || activeHost;
+  if (!host || !rangeInside(host, selection)) return "";
+  return String(selection.toString());
+}
+
+/* findCapturePlan is what Find's open does with one capture.
+   Prompt text is ordinary field text. A selection, section, or message stays
+   a chip. Anything else, including an unselected composer, is ignored. */
+export function findCapturePlan(captured){
+  if (!captured || typeof captured !== "object") return { context: null, fieldText: null, fresh: false };
+  if (typeof captured.promptText === "string"){
+    if (captured.promptText === "") return { context: null, fieldText: null, fresh: false };
+    return { context: null, fieldText: captured.promptText, fresh: true };
+  }
+  const kind = captured.kind;
+  if (kind !== "selection" && kind !== "section" && kind !== "message")
+    return { context: null, fieldText: null, fresh: false };
+  const fresh = kind === "selection" || kind === "section" || captured.selected === true;
+  return { context: captured, fieldText: null, fresh };
+}
+
+function classContains(turn, name){
+  const list = turn && turn.classList;
+  return !!list && typeof list.contains === "function" && list.contains(name);
+}
+
+/* A local user bubble is "user". Another person's comment is "gmsg".
+   An agent bubble is "assistant". Anything else has no role. */
+function turnRole(turn){
+  if (classContains(turn, "user")) return "user";
+  if (classContains(turn, "gmsg")) return "person";
+  if (classContains(turn, "assistant")) return "assistant";
+  return "";
+}
+
+function turnWho(turn){
+  const who = typeof turn?.querySelector === "function" ? turn.querySelector(".gwho") : null;
+  if (!who || typeof who.textContent !== "string") return "";
+  return who.textContent.trim();
+}
+
+function messageFromTurn(turn, text, chat){
+  const out = { kind: "message", text, chat, selected: true };
+  const role = turnRole(turn);
+  if (role) out.role = role;
+  const who = role === "person" ? turnWho(turn) : "";
+  if (who) out.who = who;
   return out;
 }
 
 /* Resolve the frozen context source from snapshots supplied by the app shell.
    DOM selection is read once by the caller; this helper does not store it. */
-export function captureGenieContextFromSources({ activeElement, noteContext, selection, messageContext, draft = "", chat = "Chat" } = {}){
+export function captureGenieContextFromSources({ activeElement, noteContext, selection, messageContext, chat = "Chat" } = {}){
   if (noteContext) return noteContext;
+  const promptText = promptFieldSelection({ activeElement, selection });
+  if (promptText) return { promptText };
   const selectedText = selection && !selection.isCollapsed ? String(selection.toString() || "") : "";
   if (selectedText){
     const anchor = selection.anchorNode?.nodeType === 1 ? selection.anchorNode : selection.anchorNode?.parentElement;
     const turn = anchor?.closest?.(".turn");
-    if (turn) return { kind: "message", text: selectedText, chat, selected: true };
-    if (activeElement?.id === "prompt" || activeElement?.closest?.("#prompt"))
-      return { kind: "draft", text: selectedText, selected: true };
+    if (turn) return messageFromTurn(turn, selectedText, chat);
   }
   if (messageContext) return messageContext;
-  return draft ? { kind: "draft", text: draft } : null;
+  return null;
 }
 
 /* genieBarAction handles primary actions; find-nav.js owns arrow navigation

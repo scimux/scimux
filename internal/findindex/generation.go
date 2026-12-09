@@ -2,24 +2,33 @@ package findindex
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/binary"
 	"os"
 	"path/filepath"
 	"reflect"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/scimux/scimux/internal/findquery"
 	"github.com/scimux/scimux/internal/notestore"
 )
 
-// Page and generation bounds. A page holds at most MaxLimit rows; the store
-// holds the current generation and at most MaxHeld older ones, so a cursor of an
-// evicted generation is refused with StatusRestart.
+// Page and generation bounds. A page holds at most MaxLimit rows. The store
+// always keeps the current generation and the MaxHeld newest older ones. An
+// older generation also stays while a cursor of it was issued or used within
+// leaseTTL, and the held list never grows past maxLeased. A cursor of a
+// generation that is no longer held, or whose lease has run out, is refused
+// with StatusRestart. Segments are shared, so a held generation costs only the
+// segments a later publish replaced.
 const (
 	DefaultLimit = 20
 	MaxLimit     = 50
 	MaxHeld      = 4
+	maxLeased    = 16
+	leaseTTL     = 10 * time.Minute
 )
 
 // Generation is one immutable answer state: its segments and whether a source
@@ -30,6 +39,8 @@ type Generation struct {
 	segs     []*Index
 	chats    []ChatInfo
 	activity map[string]time.Time // chat key -> newest message time (U-4 ranks chats by it)
+	epoch    uint64               // the maintainer that published it; 0 on an Index search
+	leased   time.Time            // last time a cursor of it was issued or used; zero is unleased
 }
 
 // chatActivity maps each chat that has a message to its newest message time. It
@@ -70,6 +81,7 @@ func chatInfos(states []*logState) []ChatInfo {
 
 // Search answers q from this generation. A cursor must name this generation.
 func (g *Generation) Search(ctx context.Context, q findquery.Query, opt Options) (Result, error) {
+	opt.epoch = g.epoch
 	return searchSegments(ctx, g.ID, g.Partial, g.segs, g.activity, q, opt)
 }
 
@@ -125,7 +137,7 @@ type Sweep struct {
 type Maintainer struct {
 	mu       sync.RWMutex
 	cur      *Generation
-	held     []*Generation // older generations, newest first, at most MaxHeld
+	held     []*Generation // older generations, newest first; MaxHeld always, leased ones up to maxLeased
 	logs     map[string]*logState
 	states   []*logState             // the logs' states in input order, as of the last update
 	people   map[string]*peopleState // the People copies by chat key, as of the last update
@@ -136,10 +148,28 @@ type Maintainer struct {
 	marked   map[string]bool         // bookmark IDs as of the last successful update
 	partial  bool
 	next     uint64
+	epoch    uint64           // carried in every cursor this maintainer issues
+	now      func() time.Time // nil means time.Now; tests set it and do not sleep
+}
+
+// epochSeq keeps two maintainers built in the same nanosecond apart even when
+// the random read fails. It is not the epoch: a restart begins again at one.
+var epochSeq uint64
+
+// newEpoch is unique to one maintainer. The high bit keeps it off the zero an
+// Index search encodes. Random bytes, the clock and a counter keep two
+// maintainers in one process, and a process that starts again, from issuing
+// the same value. A cursor that carries another epoch is refused, so a cursor
+// from before a restart cannot page a later snapshot at its old offset.
+func newEpoch() uint64 {
+	var b [8]byte
+	_, _ = rand.Read(b[:])
+	n := binary.BigEndian.Uint64(b[:]) ^ uint64(time.Now().UnixNano()) ^ atomic.AddUint64(&epochSeq, 1)
+	return n | (1 << 63)
 }
 
 // NewMaintainer returns an empty maintainer; its first Update publishes.
-func NewMaintainer() *Maintainer { return &Maintainer{} }
+func NewMaintainer() *Maintainer { return &Maintainer{epoch: newEpoch()} }
 
 // syncInfo is what one log's sync did.
 type syncInfo struct {
@@ -164,10 +194,11 @@ func (m *Maintainer) Update(in Input) (Report, error) { return m.Sweep(in, Sweep
 // creation stamp) are taken from in either way.
 func (m *Maintainer) Sweep(in Input, sw Sweep) (Report, error) {
 	var rep Report
-	named, marked := namedLogs(in.Bookmarks, m.marked)
+	named := namedLogs(in.Bookmarks, m.marked)
 	marks := bookmarkMarks(in.Bookmarks)
 	next := make(map[string]*logState, len(in.Chats))
 	states := make([]*logState, 0, len(in.Chats))
+	known, decided := map[string]bool{}, map[string]bool{}
 	changed := false
 	for _, src := range in.Chats {
 		old := m.logs[src.Path]
@@ -184,6 +215,7 @@ func (m *Maintainer) Sweep(in Input, sw Sweep) (Report, error) {
 		if info.deferred {
 			rep.Deferred = append(rep.Deferred, src.Path)
 		}
+		noteLogMark(known, decided, old, st, info)
 		if info.rebuilt {
 			rep.Rebuilt = append(rep.Rebuilt, src.Path)
 			rep.Purged = true
@@ -218,7 +250,7 @@ func (m *Maintainer) Sweep(in Input, sw Sweep) (Report, error) {
 	changed = changed || peopleChanged
 	partial := len(rep.Skipped) > 0
 	changed = changed || partial != m.partial || !reflect.DeepEqual(central, m.central)
-	m.logs, m.marked, m.states = next, marked, states
+	m.logs, m.marked, m.states = next, settleMarks(in.Bookmarks, m.marked, known, decided), states
 	m.people, m.peopleSt = peopleNext, peopleStates
 	if !changed && m.cur != nil {
 		rep.Gen = m.cur.ID
@@ -233,13 +265,11 @@ func (m *Maintainer) Sweep(in Input, sw Sweep) (Report, error) {
 	}
 	segs = append(segs, Build(central))
 	m.next++
-	g := &Generation{ID: m.next, Partial: partial, segs: segs, chats: chatInfos(states), activity: chatActivity(states)}
+	g := &Generation{ID: m.next, epoch: m.epoch, Partial: partial, segs: segs, chats: chatInfos(states), activity: chatActivity(states)}
 	m.mu.Lock()
 	if m.cur != nil {
 		m.held = append([]*Generation{m.cur}, m.held...)
-		if len(m.held) > MaxHeld {
-			m.held = m.held[:MaxHeld]
-		}
+		m.pruneHeld(m.clock())
 	}
 	m.cur, m.central, m.partial = g, central, partial
 	m.mu.Unlock()
@@ -282,6 +312,12 @@ func syncLog(src ChatSource, old *logState, marks []Bookmark, named map[string]b
 			info.deferred = true
 			if old == nil {
 				return nil, info, nil
+			}
+			// A forced rebuild that does not fit must keep the indexed state.
+			// An empty state at the old frontier would drop every message, and
+			// that frontier would never be read again (F1).
+			if forced {
+				return old, info, nil
 			}
 			pass = Pass{Next: old.fr}
 		} else if old != nil && !forced && !sw.Verify && serr == nil && fi.Size() == from.offset {
@@ -333,21 +369,57 @@ func syncLog(src ChatSource, old *logState, marks []Bookmark, named map[string]b
 }
 
 // namedLogs returns the UIDs of the logs that a bookmark added since the last
-// update names, and the IDs of every bookmark now present. Only a bookmark
-// with a UID and a stamp can own a record of a log.
-func namedLogs(bms []Bookmark, marked map[string]bool) (map[string]bool, map[string]bool) {
-	named, now := map[string]bool{}, map[string]bool{}
+// update names. Only a bookmark with a UID and a stamp can own a record.
+func namedLogs(bms []Bookmark, marked map[string]bool) map[string]bool {
+	named := map[string]bool{}
 	for _, bm := range bms {
 		if bm.UID == "" || bm.T == "" {
 			continue
 		}
-		id := bookmarkID(bm)
-		now[id] = true
-		if !marked[id] {
+		if !marked[bookmarkID(bm)] {
 			named[bm.UID] = true
 		}
 	}
-	return named, now
+	return named
+}
+
+// noteLogMark records whether a log's uid is in this input (known) and whether
+// this pass decided a bookmark's owner for it (decided). A rebuild does, and so
+// does a log read from the start. A pass that does not examine the log, or that
+// defers it, decides nothing (F1, F2).
+func noteLogMark(known, decided map[string]bool, old, st *logState, info syncInfo) {
+	ref := st
+	if ref == nil {
+		ref = old
+	}
+	if ref == nil || ref.fr.uid == "" {
+		return
+	}
+	known[ref.fr.uid] = true
+	fresh := old == nil && st != nil && info.checked && !info.deferred
+	if info.rebuilt || fresh {
+		decided[ref.fr.uid] = true
+	}
+}
+
+// settleMarks is the bookmark ids whose owner has been decided. A bookmark
+// counts once the log it names was examined and rebuilt, or read from the
+// start, on a pass that did not defer it. A bookmark whose log is not in the
+// input has nothing to wait for and is marked: no later pass can grow an owner
+// for a log that is gone. A bookmark already marked stays marked while it
+// exists. A pass that skips the log or defers it leaves a new bookmark unmarked
+// so a later pass can still rebuild (F1, F2).
+func settleMarks(bms []Bookmark, prev, known, decided map[string]bool) map[string]bool {
+	out := map[string]bool{}
+	for _, bm := range bms {
+		if bm.UID == "" || bm.T == "" {
+			continue
+		}
+		if prev[bookmarkID(bm)] || !known[bm.UID] || decided[bm.UID] {
+			out[bookmarkID(bm)] = true
+		}
+	}
+	return out
 }
 
 // noteFile is one note file as the last update read it: its size and
@@ -408,27 +480,133 @@ func (m *Maintainer) listNotes(s *notestore.Store, full bool) ([]notestore.Note,
 }
 
 // Search answers q from the generation its cursor names, or from the current
-// one without a cursor. A cursor of an evicted generation restarts.
+// one without a cursor. A cursor whose epoch is not this maintainer's, or whose
+// generation is no longer servable, restarts. Using a cursor renews its lease.
 func (m *Maintainer) Search(ctx context.Context, q findquery.Query, opt Options) (Result, error) {
-	m.mu.RLock()
-	g := m.cur
-	held := m.held
-	m.mu.RUnlock()
-	if g == nil {
+	m.mu.Lock()
+	if m.cur == nil {
+		m.mu.Unlock()
 		return Result{Status: StatusEmpty}, nil
 	}
-	if c, ok := decodeCursor(opt.Cursor); ok && c.gen != g.ID {
-		g = nil
-		for _, h := range held {
-			if h.ID == c.gen {
-				g = h
-			}
-		}
-		if g == nil {
+	g := m.cur
+	now := m.clock()
+	if c, ok := decodeCursor(opt.Cursor); ok {
+		if c.epoch != m.epoch {
+			m.mu.Unlock()
 			return Result{Status: StatusRestart}, nil
 		}
+		if c.gen != m.cur.ID {
+			g = m.heldFor(c.gen, now)
+			if g == nil {
+				m.mu.Unlock()
+				return Result{Status: StatusRestart}, nil
+			}
+		}
+		g.leased = now
 	}
-	return g.Search(ctx, q, opt)
+	m.mu.Unlock()
+	res, err := g.Search(ctx, q, opt)
+	if err != nil {
+		return res, err
+	}
+	if cursorIssued(res) {
+		m.mu.Lock()
+		g.leased = m.clock()
+		m.mu.Unlock()
+	}
+	return m.withNewer(ctx, g, q, opt, res), nil
+}
+
+// clock is the maintainer's clock. Tests set now so a lease can expire without
+// sleeping; a nil now reads the wall clock.
+func (m *Maintainer) clock() time.Time {
+	if m.now != nil {
+		return m.now()
+	}
+	return time.Now()
+}
+
+// pruneHeld keeps the MaxHeld newest generations, then leased ones whose lease
+// is still inside leaseTTL, and stops at maxLeased. An unleased generation
+// past MaxHeld is dropped. The newest MaxHeld stay either way.
+func (m *Maintainer) pruneHeld(now time.Time) {
+	if len(m.held) <= MaxHeld {
+		return
+	}
+	out := make([]*Generation, 0, maxLeased)
+	for i, h := range m.held {
+		if i < MaxHeld || (leaseLive(h, now) && len(out) < maxLeased) {
+			out = append(out, h)
+		}
+	}
+	m.held = out
+}
+
+// heldFor is the held generation id when it may still answer a cursor. A
+// generation inside the newest MaxHeld answers even after its lease expires.
+// An older one answers only while its lease is live.
+func (m *Maintainer) heldFor(id uint64, now time.Time) *Generation {
+	for i, h := range m.held {
+		if h.ID != id {
+			continue
+		}
+		if i < MaxHeld || leaseLive(h, now) {
+			return h
+		}
+		return nil
+	}
+	return nil
+}
+
+// leaseLive reports a lease that was stamped and is still inside leaseTTL.
+// Exactly leaseTTL has expired.
+func leaseLive(g *Generation, now time.Time) bool {
+	if g.leased.IsZero() {
+		return false
+	}
+	return now.Sub(g.leased) < leaseTTL
+}
+
+// cursorIssued reports an answer that handed the caller a cursor, which leases
+// the generation that produced it.
+func cursorIssued(res Result) bool {
+	if res.Next != "" {
+		return true
+	}
+	for _, s := range res.Sections {
+		if s.Next != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// withNewer sets how many matches the current generation has beyond the
+// snapshot, when the page was served from a held generation. The current
+// generation's own pages leave it zero. The recount uses the request's
+// context; a cancelled recount leaves the count at zero.
+func (m *Maintainer) withNewer(ctx context.Context, served *Generation, q findquery.Query, opt Options, res Result) Result {
+	m.mu.RLock()
+	cur := m.cur
+	m.mu.RUnlock()
+	if cur == nil || cur == served {
+		return res
+	}
+	opt.Cursor = ""
+	fresh, err := cur.Search(ctx, q, opt)
+	if err != nil {
+		return res
+	}
+	res.Newer = newerThan(fresh.Total, res.Total)
+	return res
+}
+
+// newerThan is how many matches current has beyond the snapshot, never negative.
+func newerThan(cur, snap int) int {
+	if cur > snap {
+		return cur - snap
+	}
+	return 0
 }
 
 // Current is the generation new queries read.
