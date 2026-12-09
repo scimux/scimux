@@ -31,11 +31,11 @@ test('structural parsing skips comments without joining fragments into new eleme
   assert.equal(ids.get('visible').text, 'kept');
 });
 
-test('six native menu sections have exact order, defaults, unique IDs and content ownership', () => {
+test('seven native menu sections have exact order, defaults, unique IDs and content ownership', () => {
   const { ids } = markup(), menu = ids.get('menu');
   const sections = menu.children.filter(e => e.tag === 'details');
-  assert.deepEqual(sections.map(e => e.children[0].text.trim()), ['ABOUT', 'REMOTE', 'SHARING', 'HARNESSES', 'GENIES', 'PREFERENCES']);
-  assert.deepEqual(sections.map(e => 'open' in e.attrs), [true, false, false, false, false, false]);
+  assert.deepEqual(sections.map(e => e.children[0].text.trim()), ['ABOUT', 'REMOTE', 'SHARING', 'HARNESSES', 'GENIES', 'THEMES', 'PREFERENCES']);
+  assert.deepEqual(sections.map(e => 'open' in e.attrs), [true, false, false, false, false, false, false]);
   assert.ok('hidden' in ids.get('m_remote').attrs);
   assert.ok('hidden' in ids.get('m_sharing').attrs);
   assert.ok(sections.every(e => !('name' in e.attrs)), 'sections must expand independently');

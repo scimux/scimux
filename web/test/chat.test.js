@@ -6476,12 +6476,12 @@ test("live bubble keys stay segment-absolute as a hard-cut window advances", asy
     status: 200, etag: `"${++poll}"`, data: poll === 1 ? payloadA : payloadB,
   }) });
   ctx.feature.bind(); await ctx.feature.render();
-  const record21 = ctx.roots.msgs.innerHTML.match(/<div class="turn user" data-i="\d+" data-bk="([^"]+)">\s*<div class="bubble"[^>]*><p>record 21/);
+  const record21 = ctx.roots.msgs.innerHTML.match(/<div class="turn user prompt-row" data-i="\d+" data-bk="([^"]+)"[^>]*>(?:(?!<div class="turn )[\s\S])*?<p>record 21/);
   assert.ok(record21, "record 21 is rendered as a live bubble");
   const selected = tapBubbleTurn(ctx, record21[1]);
   assert.equal(bubActionRows(ctx).length, 1);
   await ctx.feature.render();
-  const record21After = ctx.roots.msgs.innerHTML.match(/<div class="turn user" data-i="\d+" data-bk="([^"]+)">\s*<div class="bubble"[^>]*><p>record 21/);
+  const record21After = ctx.roots.msgs.innerHTML.match(/<div class="turn user prompt-row" data-i="\d+" data-bk="([^"]+)"[^>]*>(?:(?!<div class="turn )[\s\S])*?<p>record 21/);
   assert.ok(record21After, "record 21 remains in the advanced window");
   assert.equal(selected.classList.contains("bubble-selected"), true);
   assert.equal(selected.dataset.bk, record21After[1], "the open action row remains attached to record 21");
@@ -7282,9 +7282,30 @@ function foldBubble(role, record, text, segment = 0, uid = "log-1"){
   };
 }
 
+/* Same clock options as chat-theme.js, built here so the pin follows the host zone. */
+const foldClock = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+
+function foldHead(role, time){
+  const clock = foldClock.format(new Date(time));
+  const user = role === "user";
+  const sender = user ? "user:me" : "agent:claude";
+  const avatar = user ? '<span class="you">Y</span>' : '<span class="agent-logo">LOGO</span>';
+  const name = user
+    ? '<span class="tname">You</span><span class="ttag">PROMPT</span>'
+    : '<span class="tname">claude</span><span class="ttag">AGENT</span>';
+  return {
+    row: user ? " prompt-row" : "",
+    attrs: ' data-sender="' + sender + '" data-t="' + Date.parse(time) + '"',
+    before: '<span class="tav" aria-hidden="true">' + avatar + "</span>",
+    inner: '<div class="thead">' + name + "<time>" + clock + "</time></div>",
+  };
+}
+
 function foldTurnHTML(i, role, time, text){
-  return '\n      <div class="turn ' + role + '" data-i="' + i + '" data-bk="i:' + i + '">'
-    + '\n\t\t<div class="bubble" title="' + role + "|" + time + '" tabindex="0">' + text + "</div>"
+  const head = foldHead(role, time);
+  return '\n      <div class="turn ' + role + head.row + '" data-i="' + i + '" data-bk="i:' + i + '"' + head.attrs + ">"
+    + head.before
+    + '\n\t\t<div class="bubble" title="' + role + "|" + time + '" tabindex="0">' + head.inner + text + "</div>"
     + "\n      </div>";
 }
 
@@ -7296,7 +7317,11 @@ const FOLD_BASE_HTML =
   + foldTurnHTML(3, "assistant", "2026-01-01T00:04:00Z", "gamma")
   + foldTurnHTML(4, "assistant", "2026-01-01T00:05:00Z", "delta")
   + '<div class="pending chaterr" role="status">channel down</div>'
-  + '\n      <div class="turn user echo">\n        <div class="bubble" title="you — delivering">in flight</div>\n      </div>';
+  + (function(){
+      const head = foldHead("user", new Date(1_000_000).toISOString());
+      return '\n      <div class="turn user echo' + head.row + '"' + head.attrs + ">" + head.before
+        + '\n        <div class="bubble" title="you — delivering">' + head.inner + "in flight</div>\n      </div>";
+    })();
 
 function foldShowHTML(count, key){
   const noun = count === 1 ? "bubble" : "bubbles";
@@ -11401,6 +11426,29 @@ test("paintEcho carries the prompt head on the delivering bubble", () => {
   assert.match(painted.innerHTML, /PROMPT/);
   assert.match(painted.innerHTML, /<span class="you">Y<\/span>/);
   ctx.feature.destroy();
+});
+
+test("an echo with no text still carries the head, and tiles alone make it media", () => {
+  const empty = echoBubbleHTML("");
+  assert.match(empty, /turn user echo prompt-row/);
+  assert.doesNotMatch(empty, /echo media/);
+  assert.match(empty, /<span class="you">Y<\/span>/);
+  const caption = echoBubbleHTML("caption", "<i class=\"tile\"></i>");
+  assert.match(caption, /turn user echo prompt-row/);
+  assert.doesNotMatch(caption, /echo media/);
+  assert.match(caption, /<i class="tile"><\/i>/);
+  const tiles = echoBubbleHTML("", "<i class=\"tile\"></i>");
+  assert.match(tiles, /turn user echo media prompt-row/);
+  assert.match(tiles, /<span class="you">Y<\/span>/);
+  const painted = makeFeature();
+  painted.feature.setSentEcho({ node: "n1", text: "", atts: [{ path: "shot.png" }], at: 1_000_000, seen: null });
+  painted.feature.paintEcho("n1");
+  const node = painted.roots.msgs.children.find(item => String(item.className).includes("echo"));
+  assert.match(node.className, /turn user echo media/);
+  assert.match(node.className, /prompt-row/);
+  assert.match(node.innerHTML, /<span class="you">Y<\/span>/);
+  assert.match(node.innerHTML, /attrow|attthumb|attfile/);
+  painted.feature.destroy();
 });
 
 test("a sharing name is the initial on your prompt, your echo, and your unnamed comment", async () => {

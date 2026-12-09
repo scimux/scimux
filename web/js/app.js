@@ -141,6 +141,7 @@ import { installInsetRefresh } from "./insets.js";
 import { APP_SLOT, claimAppSlot, createTeardown, createTimerBook } from "./lifecycle.js";
 import { focusAtEnd } from "./caret.js";
 import { createStorage } from "./storage.js";
+import { applyChatTheme, bindThemeMenu, readChatTheme, selfNameFrom } from "./chat-theme.js";
 import { createBookmarkCapture } from "./bookmark-capture.js";
 import { createLegacyMediaResolver } from "./reference-media.js";
 
@@ -230,6 +231,7 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, readText, doc
      refusal is a blank page. storage.js keeps the promise, in memory when it
      has to, and says which it managed. */
   const store = createStorage(window.localStorage);
+  applyChatTheme(document.documentElement, readChatTheme(store));
   const foldStore = createStorage(window.sessionStorage);
 
   let nodes = [];              // last /api/state nodes
@@ -860,6 +862,7 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, readText, doc
     document,
     overlay: $("#assetpreview"),
   }));
+  let selfSeatName = "";
   const chatFeature = own(createChatFeature({
     bubbleController,
     requireChatIdentity: true,
@@ -919,6 +922,8 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, readText, doc
     hardAttention,
     laneColor,
     agentLogo,
+    selfName: () => selfSeatName,
+    now: () => Date.now(),
     icons: {
       ICON_TERM, ICON_CHECK, ICON_CHEV_UP, ICON_CHEV_DOWN,
       ICON_BRANCH, ICON_INTO, ICON_BUBBLE_BOOKMARK, ICON_COPY, ICON_FOLD, ICON_DOWNALL, ICON_FILE,
@@ -1956,6 +1961,8 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, readText, doc
   mapFeature.bind();
   /* Chat-local listeners (head/details, msgs, keys, terminal, scroll, longpress). */
   chatFeature.bind();
+  bindThemeMenu(document.getElementById("m_themes"), { storage: store, root: document.documentElement, onChange() {} });
+  api("/api/team/servers").then(answer => { selfSeatName = selfNameFrom(answer); chatFeature.invalidate(); return refreshChat(); }).catch(() => {});
   /* Composer singleton listeners (prompt, send, attach menu/drop, drafts). */
   composerFeature.bind();
   /* Bookmarks pane/flags/composer/peek/longpress (Packet 7E). */

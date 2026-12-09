@@ -1688,7 +1688,7 @@ test("a later shared entry does not split the action row", async () => {
   });
   f.feature.tick(); await f.feature.settled(); f.open(); await f.feature.settled();
   const body = f.get("msgs");
-  body.innerHTML = body.innerHTML.replace('<div class="turn assistant" data-seq="3"', '<div class="bubactions" data-gactions><button>bookmark</button></div><div class="turn assistant" data-seq="3"');
+  body.innerHTML = body.innerHTML.replace('<div class="turn assistant prompt-row" data-seq="3"', '<div class="bubactions" data-gactions><button>bookmark</button></div><div class="turn assistant prompt-row" data-seq="3"');
   f.setTime(5000); f.feature.tick(); await f.feature.settled();
   assert.match(body.innerHTML, /data-seq="1"[\s\S]*data-gactions[\s\S]*data-seq="2"[\s\S]*data-seq="3"/);
 });

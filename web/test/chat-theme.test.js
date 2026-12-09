@@ -390,7 +390,7 @@ test("the menu places THEMES before preferences", () => {
   const prefs = html.indexOf('id="m_attachment_settings"');
   assert.notEqual(themes, -1, "menu is missing #m_themes");
   assert.ok(themes > genies && themes < prefs, "#m_themes belongs after GENIES and before PREFERENCES");
-  const slice = html.slice(themes, prefs);
+  const slice = html.slice(html.lastIndexOf("<details", themes), prefs);
   assert.match(slice, /<details class="sect menu-section" id="m_themes">/);
   assert.match(slice, /<summary>THEMES<\/summary>/);
   assert.match(slice, /How chats look on this device\. The Activities list stays the same\./);

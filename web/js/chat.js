@@ -90,6 +90,7 @@ import { focusAtEnd } from "./caret.js";
 import { ownerCommentAnchors, ownerUnplacedComments, guestMessageHTML, ownerDiscussionSignature } from "./team-guest.js";
 import { attachmentTileHTML, replaceFailedAttachmentPreview, retryAttachmentDownload } from "./attachment-tile.js";
 import { activateBubbleKey, routeBubbleClick, renderBubbleTurn, renderActionRow, createBubbleActionController, dispatchBubbleAction } from "./menu.js";
+import { markRuns, turnChrome, turnHead } from "./chat-theme.js";
 import { usageAgentDisplayName, vibeMetricLabels } from "./usage.js";
 import {
   interactionSignature,
@@ -1144,11 +1145,12 @@ export function peekBlockHTML({
         `</div>`;
 }
 
-export function echoBubbleHTML(text, tilesHTML = "", { markdown = md } = {}){
+export function echoBubbleHTML(text, tilesHTML = "", { markdown = md, name = "", time = "" } = {}){
   const media = tilesHTML && !text ? " media" : "";
+  const chrome = turnChrome(turnHead({ kind: "user", mine: true, name, time: time || new Date().toISOString() }));
   return `
-      <div class="turn user echo${media}">
-        <div class="bubble" title="you — delivering">${markdown(text || "")}${tilesHTML || ""}</div>
+      <div class="turn user echo${media}${chrome.cls}"${chrome.attrs}>${chrome.before}
+        <div class="bubble" title="you — delivering">${chrome.inner}${markdown(text || "")}${tilesHTML || ""}</div>
       </div>`;
 }
 
@@ -1605,6 +1607,7 @@ export function createChatFeature(deps){
   function agentLogo(agent){
     return typeof d.agentLogo === "function" ? d.agentLogo(agent) : "";
   }
+  const selfName = () => typeof d.selfName === "function" ? d.selfName() : "";
   function api(path, opts){
     if (typeof d.api !== "function") throw new Error("chat feature requires api");
     return d.api(path, opts);
@@ -1787,13 +1790,16 @@ export function createChatFeature(deps){
     const a = splitAssetRefs(t.text, nodeId, assets, tileDeps());
 	const blocked = splitImportRefs(a.clean, nodeId, { ...tileDeps(), externalAllowed });
     const markers = turnMarkerHTML(t, nodeId);
-    const speaker = t.role === "user" ? bubbleSpeaker({mine:true}) : t.role === "assistant" ? bubbleSpeaker({agent:t.agent || nodeById(nodeId)?.agent || "Agent"}) : "";
+    const agentName = t.agent || nodeById(nodeId)?.agent || "Agent";
+    const speaker = t.role === "user" ? bubbleSpeaker({mine:true}) : t.role === "assistant" ? bubbleSpeaker({agent:agentName}) : "";
+    const head = t.role === "user" ? turnHead({ kind: "user", mine: true, name: selfName(), time: t.time })
+      : t.role === "assistant" ? turnHead({ kind: "agent", name: agentName, time: t.time, logoHTML: agentLogo(agentName) }) : null;
     bubbleTurns[bk] = t;
     const cls = turnRoleClass(t.role, { hist, media: !!((a.html || blocked.html) && !blocked.clean) });
     const dataAttrs = hist
       ? `data-bk="${bk}" data-time="${escape(t.time || "")}" data-uid="${escape(t.uid || "")}" data-segment="${t.segment || 0}" data-record="${t.record || 0}"`
       : `data-i="${bk.startsWith("i:") ? bk.slice(2) : ""}" data-bk="${bk}"`;
-    return renderBubbleTurn({turnClass:cls, turnAttributes:dataAttrs, bubbleAttributes:`title="${escape(titleFn(t.role, t.time))}" tabindex="0"`, markers, speakerName:shared ? speaker : "", indented:true,
+    return renderBubbleTurn({turnClass:cls, turnAttributes:dataAttrs, bubbleAttributes:`title="${escape(titleFn(t.role, t.time))}" tabindex="0"`, markers, speakerName:shared ? speaker : "", indented:true, head,
       text:blocked.clean, formatText:text => renderMissingImportText(renderMissingImportText(markdown(text), blocked.missing), a.labels), suffix:a.html + blocked.html});
   }
 
@@ -1849,7 +1855,7 @@ export function createChatFeature(deps){
     const source = {...copy.view, log:"comments", seq:comment.seq};
     discussionSources[`${copy.key}/${comment.seq}`] = source;
     const markers = discussionMarkerHTML(source, nodeId);
-    return guestMessageHTML({...comment, access:copy.view.access, state:copy.view.state, edit:copy.editState?.get(comment.seq)}, copy.names, copy.view.server, copy.people, copy.key, markers, copy.key, d.assetURL, copy.reactionCopyInstance || "", copy.reactionState || [], copy.online === true);
+    return guestMessageHTML({...comment, access:copy.view.access, state:copy.view.state, edit:copy.editState?.get(comment.seq)}, copy.names, copy.view.server, copy.people, copy.key, markers, copy.key, d.assetURL, copy.reactionCopyInstance || "", copy.reactionState || [], copy.online === true, selfName());
   }
 
   function discussionMarkerHTML(source, nodeId){
@@ -2760,13 +2766,21 @@ export function createChatFeature(deps){
     const div = doc && doc.createElement ? doc.createElement("div") : null;
     if (!div) return;
     const tiles = refTilesHTML(sentEcho.atts, sentEcho.node, tileDeps());
-    div.className = "turn user echo" + (tiles && !sentEcho.text ? " media" : "");
-    div.innerHTML = `<div class="bubble" title="you — delivering">${markdown(sentEcho.text)}${tiles}</div>`;
+    const when = new Date(d.now()).toISOString();
+    const head = turnHead({ kind: "user", mine: true, name: selfName(), time: when });
+    const chrome = turnChrome(head);
+    div.className = "turn user echo" + (tiles && !sentEcho.text ? " media" : "") + chrome.cls;
+    div.dataset.sender = head.sender;
+    div.dataset.t = String(head.t);
+    div.setAttribute("data-sender", head.sender);
+    div.setAttribute("data-t", String(head.t));
+    div.innerHTML = `${chrome.before}<div class="bubble" title="you — delivering">${chrome.inner}${markdown(sentEcho.text)}${tiles}</div>`;
     const peek = q(msgs, ".peekblock");
     if (typeof msgs.insertBefore === "function")
       msgs.insertBefore(div, peek);
     else if (typeof msgs.appendChild === "function")
       msgs.appendChild(div);
+    markRuns(msgs);
     msgs.scrollTop = msgs.scrollHeight;
   }
 
@@ -3144,7 +3158,7 @@ export function createChatFeature(deps){
       (data.error
         ? `<div class="pending ${data.reason === "claude_unsupported" ? "chatnotice" : "chaterr"}" role="status">${escape(data.error)}</div>`
         : "") +
-      (!activeDetached && echo ? echoBubbleHTML(echo.text, "", { markdown }) : "") +
+      (!activeDetached && echo ? echoBubbleHTML(echo.text, "", { markdown, name: selfName(), time: new Date(d.now()).toISOString() }) : "") +
       (data.compacting ? compactingStatusHTML() : "") +
       elicitationStatusHTML(data, { escape }) + laterHTML;
     /* A skipped render never reaches this point, so its pending target stays
@@ -3208,6 +3222,7 @@ export function createChatFeature(deps){
     if (shouldRestoreFoldFocus) restoreFoldFocus(el, pendingFoldFocus);
     /* Keep the live editor on poll rebuilds, but never undo explicit navigation. */
     restoreDiscussionEditor(el, editor, !historyScrolled && !jumpScrolled, bubbleController);
+    markRuns(el);
     if (previousHighlight && activeHighlight === previousHighlight){
       const now = typeof d.now === "function" ? d.now() : Date.now();
       const sameLog = !data.log_uid || data.log_uid === previousHighlight.uid;

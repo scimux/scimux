@@ -1,4 +1,5 @@
 import { esc, stripAssetRefs } from "./format.js";
+import { turnChrome } from "./chat-theme.js";
 
 /* Shared popover menu: pure placement + open/close controller + item HTML.
  *
@@ -250,12 +251,13 @@ export function dispatchBubbleAction(action, capture, adapter) {
   });
   return true;
 }
-export function renderBubbleTurn({ turnClass, turnAttributes, bubbleAttributes, markers, speakerName = "", speakerAttributes = "", text = "", formatText, suffix = "", indented = false }) {
-  const turn = `<div class="${turnClass}" ${turnAttributes}>`;
+export function renderBubbleTurn({ turnClass, turnAttributes, bubbleAttributes, markers, speakerName = "", speakerAttributes = "", text = "", formatText, suffix = "", indented = false, head }) {
+  const chrome = turnChrome(head);
+  const turn = `<div class="${turnClass}${chrome.cls}" ${turnAttributes}${chrome.attrs}>`;
   const speaker = speakerName ? `<div class="gwho"${speakerAttributes ? " " + speakerAttributes : ""}>${esc(speakerName)}</div>` : "";
   const body = formatText(text) + suffix;
-  const bubble = `<div class="bubble" ${bubbleAttributes}>${markers}${speaker}${body}</div>`;
-  return indented ? `\n      ${turn}\n\t\t${bubble}\n      </div>` : `${turn}${bubble}</div>`;
+  const bubble = `<div class="bubble" ${bubbleAttributes}>${chrome.inner}${markers}${speaker}${body}</div>`;
+  return indented ? `\n      ${turn}${chrome.before}\n\t\t${bubble}\n      </div>` : `${turn}${chrome.before}${bubble}</div>`;
 }
 
 export function renderActionRow({doc, turn, html, shared = false}) {
