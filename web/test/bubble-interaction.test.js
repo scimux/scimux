@@ -231,3 +231,28 @@ test('closing a chooser retires its outstanding action unless the choice owns th
  const c=commonBubble.createBubbleActionController();let token=c.beginAction();c.sheetClosed(c);assert.equal(c.isCurrentAction(token),true);
  c.sheetClosed();assert.equal(c.isCurrentAction(token),false);token=c.beginAction();c.sheetClosed({});assert.equal(c.isCurrentAction(token),false);
 });
+
+test('renderBubbleTurn stays byte-identical without a head and emits the head when one is passed', () => {
+ const plain = commonBubble.renderBubbleTurn({ turnClass: 'turn user', turnAttributes: 'data-id="1"', bubbleAttributes: 'title="t"', markers: '<i></i>', speakerName: 'You', text: 'hello', formatText: text => '<p>' + text + '</p>', indented: true });
+ assert.equal(plain, '\n      <div class="turn user" data-id="1">\n\t\t<div class="bubble" title="t"><i></i><div class="gwho">You</div><p>hello</p></div>\n      </div>');
+ const head = { avatarHTML: '<span class="you">Y</span>', headHTML: '<span class="tname">You</span><span class="ttag">PROMPT</span><time>09:23</time>', sender: 'user:me', t: 1781515380000 };
+ const html = commonBubble.renderBubbleTurn({ turnClass: 'turn user', turnAttributes: 'data-id="1"', bubbleAttributes: 'title="t"', markers: '<i></i>', speakerName: 'You', text: 'hello', formatText: text => '<p>' + text + '</p>', indented: true, head });
+ assert.match(html, /class="turn user[^"]*prompt-row/, 'a user head adds prompt-row on the turn');
+ assert.match(html, /data-sender="user:me"/);
+ assert.match(html, /data-t="1781515380000"/);
+ const tav = html.indexOf('<span class="tav" aria-hidden="true">');
+ const bubble = html.indexOf('<div class="bubble"');
+ const thead = html.indexOf('<div class="thead">');
+ const markers = html.indexOf('<i></i>');
+ const who = html.indexOf('<div class="gwho">');
+ assert.ok(tav >= 0 && tav < bubble, 'the avatar stands before the bubble');
+ assert.ok(thead >= 0 && thead < markers && markers < who, 'the head is the bubble\'s first child');
+ assert.match(html, /<span class="tav" aria-hidden="true"><span class="you">Y<\/span><\/span>/);
+ const nasty = commonBubble.renderBubbleTurn({ turnClass: 'turn assistant', turnAttributes: 'data-id="2"', bubbleAttributes: 'title="t"', markers: '', speakerName: 'A < B', speakerAttributes: 'data-seat="s"', text: 'x', formatText: text => '<p>' + text + '</p>', head: { avatarHTML: '<span class="c0">&lt;</span>', headHTML: '<span class="tname">A &lt;&amp;&quot;</span>', sender: 'a"<&', t: null } });
+ assert.match(nasty, /data-sender="a&quot;&lt;&amp;"/);
+ assert.doesNotMatch(nasty, /data-t=/);
+ assert.match(nasty, /<span class="tav" aria-hidden="true"><span class="c0">&lt;<\/span><\/span>/);
+ assert.doesNotMatch(nasty, /&amp;lt;/);
+ assert.doesNotMatch(nasty, /prompt-row/);
+ assert.match(nasty, /<div class="gwho" data-seat="s">A &lt; B<\/div>/);
+});

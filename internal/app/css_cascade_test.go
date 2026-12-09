@@ -1090,6 +1090,7 @@ func TestProductionChatSheetsCSSOwnership(t *testing.T) {
 		".fielderr {",
 		".sheet [aria-invalid=\"true\"]",
 		"#syncwarn {",
+		"/* ---------- chat theme: compact ---------- */",
 	} {
 		if !strings.Contains(ch, sig) {
 			t.Fatalf("chat.css missing signature %q", sig)
