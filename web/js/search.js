@@ -2666,18 +2666,18 @@ export function createSearchFeature(deps){
       if (closest(t, "pre") || closest(t, "table")) return;
       const genieRow = closest(t, "[data-genie-row]");
       if (genieRow) {
-        const activate = () => {
-          const index = Number(genieRow.dataset.genieRow);
+        const index = Number(genieRow.dataset.genieRow);
+        const row = genieRows()[index];
+        const selectRow = () => {
           fnav = { ...fnav, zone: nav.ZONE_LIST, selected: index };
-          const row = genieRows()[index];
-          if (row?.kind === "answer") performGenieAction("copy");
-          else if (row?.kind === "permission") performGenieAction("allow");
-          else if (row?.kind === "trust") performGenieAction("trust");
           renderAll();
         };
-        if (genieRows()[Number(genieRow.dataset.genieRow)]?.kind === "answer")
-          activateBubble({ target: t, doc, win: d.window, activate });
-        else activate();
+        if (row?.kind === "answer") {
+          activateBubble({ target: t, doc, win: d.window, activate: () => {
+            selectRow();
+            performGenieAction("copy");
+          } });
+        } else selectRow();
       }
       return;
     }
