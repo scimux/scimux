@@ -522,19 +522,9 @@ export function createShareFeature({ api, doc, openSheet, closeSheets, now, onCh
     return '<p data-lane-adopt>' + esc(text) + '</p>';
   }
 
-  function findAdopt(root) {
-    const stack = [...root.children];
-    while (stack.length) {
-      const node = stack.shift();
-      if (Object.prototype.hasOwnProperty.call(node.dataset, "lane-adopt")) return node;
-      for (const child of node.children) stack.push(child);
-    }
-    return null;
-  }
-
   function paintAdoption() {
     if (sheetKind !== "lane") return;
-    const node = findAdopt($("#sh_body"));
+    const node = $("#sh_body").querySelector("[data-lane-adopt]");
     if (!node) return;
     node.textContent = adoptionText();
   }
