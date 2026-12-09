@@ -125,7 +125,7 @@ import {
   makeReturnContext, returnAfterSelection, chatBackState, returnPillState,
   mapJumpReturnKind,
   RETURN_MAP, RETURN_SEARCH, RETURN_NOTE,
-  jumpEntry, pushJumpEntry, popJumpEntry, jumpKeyDecision, jumpRestorePlan, JUMP_SKIPPED_TOAST,
+  jumpEntry, pushJumpEntry, popJumpEntry, jumpKeyDecision, jumpRestoreActions, JUMP_SKIPPED_TOAST,
   findJumpSurface, jumpShortcutTitle,
 } from "./returnto.js";
 import { createSheetsFeature } from "./sheets.js";
@@ -1662,19 +1662,36 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, readText, doc
     jumpRestore = { entry: step.entry, focus: keyboard };
     selectShowingChat(step.entry.id, "restore");
   }
-  /* Runs once the chat it belongs to is on screen: the draft and caret are put back
-     (the draft only if it differs, so a restored chat keeps what the composer saved),
-     then the scroll. The prompt takes focus only for a keyboard step (no soft keyboard on a tap). */
+  /* Runs once the chat it belongs to is on screen. jumpRestoreActions orders the
+     work: the draft, then a focus that does not scroll the list, then the offset,
+     then the same offset on the next frame so a touch keyboard cannot leave the
+     list at the bottom. */
   function applyJumpRestore(){
     const step = jumpRestore;
     if (!step || step.entry.id !== sel) return;
     jumpRestore = null;
     const prompt = $("#prompt");
-    const plan = jumpRestorePlan(step.entry, { draft: draftTextOf(prompt) });
-    if (plan.setDraft !== null && prompt){ prompt.textContent = plan.setDraft; prompt.dispatchEvent(new Event("input")); }
-    if (plan.focusPrompt && step.focus && prompt){ prompt.focus(); placeCaret(prompt, plan.caret); }
     const msgs = $("#msgs");
-    if (msgs) msgs.scrollTop = plan.scroll;
+    const id = sel;
+    for (const action of jumpRestoreActions(step.entry, { draft: draftTextOf(prompt), focus: step.focus })){
+      if (action.afterFrame){
+        requestAnimationFrame(() => {
+          if (sel !== id) return;
+          const list = $("#msgs");
+          if (list) list.scrollTop = action.top;
+        });
+        continue;
+      }
+      if (action.type === "draft" && prompt){
+        prompt.textContent = action.text;
+        prompt.dispatchEvent(new Event("input"));
+      } else if (action.type === "focus" && prompt){
+        prompt.focus({ preventScroll: action.preventScroll });
+        placeCaret(prompt, action.caret);
+      } else if (action.type === "scroll" && msgs){
+        msgs.scrollTop = action.top;
+      }
+    }
   }
   function returnFromChat(){
     if (!returnCtx && jumpHistory.length){ jumpBack(); return; }
@@ -1739,11 +1756,14 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, readText, doc
     const el = e.target;
     const editable = !!el && (el.isContentEditable || el.tagName === "TEXTAREA" || el.tagName === "INPUT");
     const fieldText = editable ? ("value" in el ? el.value : el.textContent) : "";
+    const inPreview = !!(editable && el.closest("#previewview"));
+    const inNote = !!(editable && el.closest("#notesworkspace"));
     const d = jumpKeyDecision({ key: e.key, altKey: e.altKey, metaKey: e.metaKey, ctrlKey: e.ctrlKey, shiftKey: e.shiftKey,
       repeat: e.repeat, editable, empty: !fieldText,
       overlay: !!searchFeature?.isOpen(),
       preview: previewOpen(),
       note: wsOpen(),
+      inPreview, inNote,
       historyLength: jumpHistory.length });
     if (!d.preventDefault) return;
     e.preventDefault();

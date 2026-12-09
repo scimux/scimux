@@ -235,15 +235,22 @@ export function findJumpSurface(target, { jumpTarget = "" } = {}){
 /* The key decision for ⌥←/Alt+←. Alt only (⌘ and Ctrl are other shortcuts,
    Shift extends a selection). Inside Find the key stays text editing. An open
    preview or note workspace closes on a fresh press, and a history step pops
-   with it. A non-empty focused field keeps the key as word-left. A held key
-   (event.repeat) never pops and never closes, but it is still kept from the
-   browser, so Windows/Linux never leave scimux by accident. close is omitted
-   when nothing should close, so older callers see the same object as before. */
-export function jumpKeyDecision({ key, altKey, metaKey, ctrlKey, shiftKey, repeat, editable, empty, overlay, preview, note, historyLength } = {}){
+   with it. A non-empty focused field keeps the key as word-left when the user
+   can type in it. A field outside the open surface cannot be typed in while
+   the surface is up, so it does not keep the key. inPreview and inNote count
+   only when the caller passes false; omitted, the field still keeps the key.
+   A held key (event.repeat) never pops and never closes, but it is still kept
+   from the browser, so Windows/Linux never leave scimux by accident. close is
+   omitted when nothing should close, so older callers see the same object as
+   before. */
+export function jumpKeyDecision({ key, altKey, metaKey, ctrlKey, shiftKey, repeat, editable, empty, overlay, preview, note, historyLength, inPreview, inNote } = {}){
   const none = { pop: false, preventDefault: false };
   if (key !== "ArrowLeft" || !altKey || metaKey || ctrlKey || shiftKey) return none;
   if (overlay) return none;
-  if (editable && !empty) return none;
+  if (editable && !empty){
+    const behind = preview ? inPreview === false : note ? inNote === false : false;
+    if (!behind) return none;
+  }
   if (repeat) return { pop: false, preventDefault: true };
   const close = preview ? "preview" : (note && historyLength > 0 ? "note" : null);
   const decision = { pop: historyLength > 0, preventDefault: true };
@@ -261,4 +268,20 @@ export function jumpRestorePlan(entry, { draft = "" } = {}){
     scroll: entry.scroll,
     focusPrompt: entry.caret !== null,
   };
+}
+
+/* The order a shell applies when putting a step back. jumpRestorePlan decides
+   the draft, caret, and offset. Focus, when this step asks for the keyboard
+   and a caret was recorded, comes before the offset and tells the browser not
+   to scroll the list. The offset is applied again on the next frame: a touch
+   keyboard moves the list to the bottom after focus, and the restored offset
+   is the one that has to stick. */
+export function jumpRestoreActions(entry, { draft = "", focus = false } = {}){
+  const plan = jumpRestorePlan(entry, { draft });
+  const actions = [];
+  if (plan.setDraft !== null) actions.push({ type: "draft", text: plan.setDraft });
+  if (focus && plan.focusPrompt) actions.push({ type: "focus", caret: plan.caret, preventScroll: true });
+  actions.push({ type: "scroll", top: plan.scroll });
+  actions.push({ type: "scroll", top: plan.scroll, afterFrame: true });
+  return actions;
 }
