@@ -79,6 +79,23 @@ test("G1 a selection inside an assistant turn carries role assistant", () => {
   assert.equal(other.role, undefined);
   assert.equal(genieAskContext(other).text, "plain");
 
+  const unnamed = captureGenieContextFromSources({
+    selection: turnSelection("anon", { classList: classList(["gmsg"]) }),
+    chat: "Chat A",
+  });
+  assert.equal(unnamed.role, "person");
+  assert.equal(unnamed.who, undefined);
+
+  const nameless = captureGenieContextFromSources({
+    selection: turnSelection("anon", {
+      classList: classList(["gmsg"]),
+      querySelector: () => ({ textContent: null }),
+    }),
+    chat: "Chat A",
+  });
+  assert.equal(nameless.role, "person");
+  assert.equal(nameless.who, undefined);
+
   const blank = captureGenieContextFromSources({
     selection: turnSelection("words", { classList: classList([]) }),
     chat: "Chat A",

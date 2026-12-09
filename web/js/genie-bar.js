@@ -5,6 +5,7 @@
  */
 import { keyCompletion, reservedFindWord } from "./find-query.js";
 import { esc as escDefault, md } from "./format.js";
+import { discloseQuoted } from "./bookmarks.js";
 
 function normalizedGenies(genies) {
   return Array.isArray(genies) ? genies.filter((g) => g && typeof g.name === "string" && g.name !== "") : [];
@@ -67,6 +68,10 @@ export function captureGenieContext(value = {}){
   if (value.note) context.note = String(value.note);
   if (value.section) context.section = String(value.section);
   if (value.chat) context.chat = String(value.chat);
+  const role = keptRole(value.role);
+  if (role) context.role = role;
+  if (value.who) context.who = String(value.who);
+  if (value.prov === true) context.prov = true;
   for (const key of ["noteId", "sectionId", "originalBody", "start", "end"]){
     if (value[key] !== undefined) context[key] = value[key];
   }
@@ -90,10 +95,20 @@ export function addContextToVisit(visit = {}, context){
   return { ...visit, context: context || null };
 }
 
+function keptRole(role){
+  if (role === "assistant" || role === "user" || role === "person") return role;
+  return "";
+}
+
+/* The ask payload is where a quoted turn is marked. The chip and the paste
+   keep the plain text stored on the context. */
 export function genieAskContext(context){
   if (!context) return undefined;
-  const out = { kind: context.kind, text: context.text };
+  let text = context.text;
+  if (context.kind === "message") text = discloseQuoted(text, { role: context.role, who: context.who, prov: context.prov });
+  const out = { kind: context.kind, text };
   for (const key of ["note", "section", "chat"]) if (context[key]) out[key] = context[key];
+  if (context.role) out.role = context.role;
   return out;
 }
 
@@ -186,6 +201,35 @@ export function findCapturePlan(captured){
   return { context: captured, fieldText: null, fresh };
 }
 
+function classContains(turn, name){
+  const list = turn && turn.classList;
+  return !!list && typeof list.contains === "function" && list.contains(name);
+}
+
+/* A local user bubble is "user". Another person's comment is "gmsg".
+   An agent bubble is "assistant". Anything else has no role. */
+function turnRole(turn){
+  if (classContains(turn, "user")) return "user";
+  if (classContains(turn, "gmsg")) return "person";
+  if (classContains(turn, "assistant")) return "assistant";
+  return "";
+}
+
+function turnWho(turn){
+  const who = typeof turn?.querySelector === "function" ? turn.querySelector(".gwho") : null;
+  if (!who || typeof who.textContent !== "string") return "";
+  return who.textContent.trim();
+}
+
+function messageFromTurn(turn, text, chat){
+  const out = { kind: "message", text, chat, selected: true };
+  const role = turnRole(turn);
+  if (role) out.role = role;
+  const who = role === "person" ? turnWho(turn) : "";
+  if (who) out.who = who;
+  return out;
+}
+
 /* Resolve the frozen context source from snapshots supplied by the app shell.
    DOM selection is read once by the caller; this helper does not store it. */
 export function captureGenieContextFromSources({ activeElement, noteContext, selection, messageContext, chat = "Chat" } = {}){
@@ -196,7 +240,7 @@ export function captureGenieContextFromSources({ activeElement, noteContext, sel
   if (selectedText){
     const anchor = selection.anchorNode?.nodeType === 1 ? selection.anchorNode : selection.anchorNode?.parentElement;
     const turn = anchor?.closest?.(".turn");
-    if (turn) return { kind: "message", text: selectedText, chat, selected: true };
+    if (turn) return messageFromTurn(turn, selectedText, chat);
   }
   if (messageContext) return messageContext;
   return null;
