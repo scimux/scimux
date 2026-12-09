@@ -39,6 +39,12 @@ export function el(tag, props = {}){
     appendChild(child){
       child.parentNode = node; child.parentElement = node; node.children.push(child); return child;
     },
+    remove(){
+      const parent = node.parentNode;
+      if (parent && parent.children) parent.children = parent.children.filter((child) => child !== node);
+      node.parentNode = null;
+      node.parentElement = null;
+    },
     get classList(){
       return {
         add(c){ const p = new Set((node.className || "").split(/\s+/).filter(Boolean)); p.add(c); node.className = [...p].join(" "); },
