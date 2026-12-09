@@ -46,7 +46,7 @@ import {
 } from "./find-query.js";
 import * as nav from "./find-nav.js";
 import { parseGenieCommand, genieNameCompletion, genieBarAction, genieFeedHTML,
-  captureGenieContext, plainSearchSeed, addContextToVisit, genieAskContext } from "./genie-bar.js";
+  captureGenieContext, plainSearchSeed, addContextToVisit, genieAskContext, findCapturePlan } from "./genie-bar.js";
 import { assetInlineHTML, isImageName, isTextName, fileFormatLabel } from "./asset-preview.js";
 import { sha256Hex } from "./people-preparation.js";
 import { activateBubble } from "./menu.js";
@@ -1591,6 +1591,7 @@ export function createSearchFeature(deps){
     searchReturnFocus = activeEl();
     searchReturnSel = selectionOf(searchReturnFocus);
     const capturedContext = typeof d.captureContext === "function" ? d.captureContext() : null;
+    const plan = findCapturePlan(capturedContext);
     const quiet = !!(opts && opts.nopop);
     for (const name of ["searchpanel", "searchscrim"]){
       const el = root(name);
@@ -1602,7 +1603,7 @@ export function createSearchFeature(deps){
     /* The focus starts in the field. A visit that was left comes back as it was (U-7);
        any other open is a new visit with its own frozen origin. */
     const visit = fnav.returnTo;
-    const freshSelection = capturedContext && (capturedContext.kind === "selection" || capturedContext.kind === "section" || capturedContext.selected === true);
+    const freshSelection = plan.fresh;
     fnav = { ...fnav, zone: nav.ZONE_FIELD, chooser: null };
     syncWide();
     if (visit && !freshSelection) restoreVisit(visit);
@@ -1614,10 +1615,11 @@ export function createSearchFeature(deps){
       }
       origin = typeof d.origin === "function" ? d.origin() : null;
       visitNow = now();
-      contextState = capturedContext ? captureGenieContext(capturedContext) : null;
+      contextState = plan.context ? captureGenieContext(plan.context) : null;
       contextSeed = plainSearchSeed(contextState);
       const input = root("searchinput");
-      if (capturedContext) input.value = "";
+      if (typeof plan.fieldText === "string") input.value = plan.fieldText;
+      else if (plan.context) input.value = "";
       const val = composed();
       if (freshSelection && val) { renderAll(); runFind(val, false); }
       else if (normalizeSearchQuery(val).length < SEARCH_MIN && !bareCategory(val)) {

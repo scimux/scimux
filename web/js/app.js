@@ -1333,7 +1333,6 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, readText, doc
     return captureGenieContextFromSources({
       activeElement: active, noteContext, selection,
       messageContext: chatFeature?.contextForGenie?.(),
-      draft: composerFeature?.promptText?.() || "",
       chat: node?.title || node?.agent || "Chat",
     });
   }

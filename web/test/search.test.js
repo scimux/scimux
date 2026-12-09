@@ -2507,14 +2507,14 @@ test("G4 return from a note result gives fresh section context priority over its
   assert.equal(h.requests.length, requestCount, "the old filter-chip query is not restored or dispatched");
 });
 
-test("selected message or draft context also starts a fresh Find visit", async () => {
+test("a draft context does not start a fresh Find visit", async () => {
   let context = null;
   const h = findFlow({ captureContext: () => context });
   await typeQuery(h, "poller"); key(h, "ArrowDown"); key(h, "Enter");
   context = { kind: "draft", text: "fresh words", selected: true };
   h.feature.open(); await settle();
-  assert.equal(h.roots.searchinput.value, "", "selection stays out of the visible query field");
-  assert.match(h.roots.searchcontext.innerHTML, /Draft/);
+  assert.equal(h.roots.searchinput.value, "poller", "a draft is not a Find context, so the visit returns");
+  assert.doesNotMatch(h.roots.searchcontext.innerHTML, /Draft/);
   h.feature.destroy();
 });
 

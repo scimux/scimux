@@ -56,7 +56,8 @@ export function genieNameCompletion(text, genies = []) {
 export const GENIE_CONTEXT_LIMIT = 8000;
 
 export function captureGenieContext(value = {}){
-  const kind = ["selection", "section", "message", "draft"].includes(value.kind) ? value.kind : "draft";
+  const kind = value.kind === "selection" || value.kind === "section" || value.kind === "message" ? value.kind : "";
+  if (!kind) return null;
   const snapshotText = String(value.text ?? "");
   const chars = Array.from(snapshotText);
   const limit = Number.isInteger(value.limit) && value.limit >= 0 ? value.limit : GENIE_CONTEXT_LIMIT;
@@ -79,8 +80,7 @@ function contextChipLabel(context, limit = GENIE_CONTEXT_LIMIT){
   const cut = context.clipped ? ` (first ${limit.toLocaleString("en-US")} characters)` : "";
   if (context.kind === "selection") return `📝 Selection · ${context.note || "Note"} › ${context.section || "Section"}${cut}`;
   if (context.kind === "section") return `Section · ${context.note || "Note"} › ${context.section || "Section"}${cut}`;
-  if (context.kind === "message") return `Message · ${context.chat || "Chat"}${cut}`;
-  return `Draft${cut}`;
+  return `Message · ${context.chat || "Chat"}${cut}`;
 }
 
 export function genieContextChip(context){ return context?.label || ""; }
@@ -97,20 +97,109 @@ export function genieAskContext(context){
   return out;
 }
 
+const PROMPT_IDS = new Set(["prompt", "nc_prompt", "bookmarkprompt"]);
+const PROMPT_CHROME = new Set(["promptbar", "bookmarkbar"]);
+
+function asElement(node){
+  if (!node) return null;
+  if (node.nodeType === 1 || node.tagName || typeof node.id === "string") return node;
+  return node.parentElement;
+}
+
+function isField(el){
+  const tag = String(el.tagName || "").toUpperCase();
+  return tag === "TEXTAREA" || el.isContentEditable === true;
+}
+
+/* A prompt lives on #prompt (also the wall map's composer), #nc_prompt, or
+   #bookmarkprompt, including a field nested in that bar. */
+function insidePromptChrome(el){
+  let node = el.parentElement;
+  while (node){
+    if (PROMPT_CHROME.has(node.id) || PROMPT_IDS.has(node.id)) return true;
+    node = node.parentElement;
+  }
+  return false;
+}
+
+function promptControl(start){
+  let node = asElement(start);
+  while (node){
+    if (PROMPT_IDS.has(node.id)) return node;
+    if (isField(node) && insidePromptChrome(node)) return node;
+    node = node.parentElement;
+  }
+  return null;
+}
+
+function fieldSelectionText(el){
+  if (!el) return "";
+  const start = el.selectionStart;
+  const end = el.selectionEnd;
+  if (!(end > start)) return "";
+  return String(el.value).slice(start, end);
+}
+
+function rangeNode(selection){
+  try {
+    return selection.getRangeAt(0).commonAncestorContainer;
+  } catch {
+    return selection.anchorNode;
+  }
+}
+
+function rangeInside(host, selection){
+  const node = rangeNode(selection);
+  if (host.contains(node)) return true;
+  return asElement(node) === host;
+}
+
+/* promptFieldSelection is the selected text of a prompt field, or "".
+   A textarea reports the range with selectionStart/selectionEnd;
+   window.getSelection() does not. A contenteditable reports the range whose
+   bounds lie inside the field. The wall map reuses #prompt. */
+export function promptFieldSelection({ activeElement, selection } = {}){
+  const activeHost = promptControl(activeElement);
+  const fromActive = fieldSelectionText(activeHost);
+  if (fromActive) return fromActive;
+  const active = asElement(activeElement);
+  if (active && typeof active.selectionStart === "number") return "";
+  if (!selection || selection.isCollapsed) return "";
+  const host = promptControl(selection.anchorNode) || activeHost;
+  if (!host || !rangeInside(host, selection)) return "";
+  return String(selection.toString());
+}
+
+/* findCapturePlan is what Find's open does with one capture.
+   Prompt text is ordinary field text. A selection, section, or message stays
+   a chip. Anything else, including an unselected composer, is ignored. */
+export function findCapturePlan(captured){
+  if (!captured || typeof captured !== "object") return { context: null, fieldText: null, fresh: false };
+  if (typeof captured.promptText === "string"){
+    if (captured.promptText === "") return { context: null, fieldText: null, fresh: false };
+    return { context: null, fieldText: captured.promptText, fresh: true };
+  }
+  const kind = captured.kind;
+  if (kind !== "selection" && kind !== "section" && kind !== "message")
+    return { context: null, fieldText: null, fresh: false };
+  const fresh = kind === "selection" || kind === "section" || captured.selected === true;
+  return { context: captured, fieldText: null, fresh };
+}
+
 /* Resolve the frozen context source from snapshots supplied by the app shell.
    DOM selection is read once by the caller; this helper does not store it. */
-export function captureGenieContextFromSources({ activeElement, noteContext, selection, messageContext, draft = "", chat = "Chat" } = {}){
+export function captureGenieContextFromSources({ activeElement, noteContext, selection, messageContext, chat = "Chat" } = {}){
   if (noteContext) return noteContext;
+  const promptText = promptFieldSelection({ activeElement, selection });
+  if (promptText) return { promptText };
   const selectedText = selection && !selection.isCollapsed ? String(selection.toString() || "") : "";
   if (selectedText){
     const anchor = selection.anchorNode?.nodeType === 1 ? selection.anchorNode : selection.anchorNode?.parentElement;
     const turn = anchor?.closest?.(".turn");
     if (turn) return { kind: "message", text: selectedText, chat, selected: true };
-    if (activeElement?.id === "prompt" || activeElement?.closest?.("#prompt"))
-      return { kind: "draft", text: selectedText, selected: true };
   }
   if (messageContext) return messageContext;
-  return draft ? { kind: "draft", text: draft } : null;
+  return null;
 }
 
 /* genieBarAction handles primary actions; find-nav.js owns arrow navigation

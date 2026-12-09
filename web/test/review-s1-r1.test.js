@@ -242,6 +242,24 @@ test("R1 promptFieldSelection reads a contenteditable range and a textarea range
   }), "beta");
   assert.equal(promptFieldSelection({ activeElement: null, selection: collapsed }), "");
   assert.equal(promptFieldSelection({}), "");
+  const host = contentEditable("prompt");
+  const span = { id: "", parentElement: host };
+  const nested = { nodeType: 3, parentElement: span };
+  host.contains = (n) => n === host || n === span || n === nested;
+  assert.equal(promptFieldSelection({
+    activeElement: null,
+    selection: {
+      isCollapsed: false, anchorNode: nested, toString: () => "beta",
+      getRangeAt: () => ({ commonAncestorContainer: nested }),
+    },
+  }), "beta");
+  const inner = contentEditable("", host);
+  assert.equal(promptFieldSelection({ activeElement: inner, selection: selectionIn(inner, "beta") }), "beta");
+  const bookmarkBar = { id: "bookmarkbar", parentElement: null };
+  const bookmarkField = contentEditable("", bookmarkBar);
+  assert.equal(promptFieldSelection({
+    activeElement: bookmarkField, selection: selectionIn(bookmarkField, "beta"),
+  }), "beta");
 });
 
 test("R1 a non-prompt field selection is not carried", () => {
