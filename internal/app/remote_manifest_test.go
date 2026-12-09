@@ -125,7 +125,7 @@ func TestRemoteBootstrapManifestAntiVacuityCounts(t *testing.T) {
 	}
 	for kind, want := range map[string]int{
 		"index": 1,
-		"js":    55, // merged served graph includes both main's question view and Genie's modules.
+		"js":    56, // merged served graph includes both main's question view and Genie's modules.
 		"css":   10,
 		"asset": 20,
 	} {

@@ -11177,34 +11177,10 @@ test("G1 contextForGenie carries an assistant role and a person quote", async ()
   forwarded.feature.destroy();
 });
 
-/* Compact heads are absent until the theme renderer lands. A passing check of
-   today's bytes comes first, so a fixture problem shows up before the miss. */
+/* Heads ride on the turn in both themes. The theme is one class flip, so these
+   checks do not read the saved theme. */
 const THEME_ISO = "2026-06-15T09:23:00.000Z";
 const THEME_LATER = "2026-06-15T09:24:00.000Z";
-
-function themeStorage(theme) {
-  return {
-    getItem(key) { return key === "scimux-chat-theme" ? theme : null; },
-    setItem() {},
-    removeItem() {},
-  };
-}
-
-function themeDocument(compact) {
-  const classes = new Set(compact ? ["theme-compact"] : []);
-  return {
-    createElement: tag => el(tag),
-    querySelector: () => null,
-    documentElement: {
-      classList: {
-        contains: name => classes.has(name),
-        add(name) { classes.add(name); },
-        remove(name) { classes.delete(name); },
-        toggle(name, on) { if (on) classes.add(name); else classes.delete(name); },
-      },
-    },
-  };
-}
 
 function watchThemeDOM(msgs) {
   const orig = Object.getOwnPropertyDescriptor(msgs, "innerHTML");
@@ -11269,7 +11245,6 @@ function turnOpen(html, text) {
 test("a private transcript heads your prompt and the agent, and leaves any other role alone", async () => {
   const ctx = makeFeature({
     nodes: [{ id: "n1", title: "Alpha", agent: "codex", model: "test", live: "quiet", attention: "", lane_id: "L1", description: "" }],
-    storage: themeStorage(null),
     chatPayload: {
       turns: [
         { role: "user", text: "hello ada", time: THEME_ISO },
@@ -11279,7 +11254,6 @@ test("a private transcript heads your prompt and the agent, and leaves any other
       live: "quiet",
     },
     deps: {
-      document: themeDocument(false),
       agentLogo(agent) { return `<img class="badge-mono" data-probe="${agent}" alt="">`; },
     },
   });
@@ -11313,13 +11287,11 @@ test("people comments on your chat keep a person head and a five-minute group", 
     { seq: 3, anchor: 1, text: "ben again", author: seat, mine: false, at: "2026-06-15T09:26:00.000Z" },
   ];
   const ctx = makeFeature({
-    storage: themeStorage("compact"),
     chatPayload: {
       turns: [{ role: "assistant", uid: "u", segment: 0, record: 1, text: "source ada", agent: "codex", time: THEME_ISO }],
       log_uid: "u", live: "quiet", source: "codex",
     },
     deps: {
-      document: themeDocument(true),
       ownerDiscussion: () => [{
         uid: "u", key: "lab/owner/chat/g1",
         view: { server: "lab", access: "owner", state: "live" },
@@ -11354,13 +11326,11 @@ test("an edited comment keeps its sender and stays in the group", async () => {
     { seq: 2, anchor: 1, text: "ben again", author: seat, mine: false, at: "2026-06-15T09:26:00.000Z" },
   ];
   const ctx = makeFeature({
-    storage: themeStorage("compact"),
     chatPayload: {
       turns: [{ role: "assistant", uid: "u", segment: 0, record: 1, text: "source ada", agent: "codex", time: THEME_ISO }],
       log_uid: "u", live: "quiet", source: "codex",
     },
     deps: {
-      document: themeDocument(true),
       ownerDiscussion: () => [{
         uid: "u", key: "lab/owner/chat/g1",
         view: { server: "lab", access: "owner", state: "live" },
@@ -11396,45 +11366,84 @@ test("an edited comment keeps its sender and stays in the group", async () => {
   ctx.feature.destroy();
 });
 
-test("the optimistic echo stays today's bubble and gains a prompt head in compact", async () => {
+test("the optimistic echo carries the same prompt head in either theme", async () => {
   const echo = { node: "n1", text: "hi there", atts: [], at: 1_000_000, seen: null };
   const payload = { turns: [{ role: "assistant", text: "reply ada", agent: "codex", time: THEME_ISO }], live: "quiet" };
-  const bubbles = makeFeature({ storage: themeStorage(null), chatPayload: payload, deps: { document: themeDocument(false) } });
-  bubbles.feature.bind();
-  bubbles.feature.setSentEcho(echo);
-  await bubbles.feature.render();
-  assert.ok(bubbles.roots.msgs.innerHTML.includes(echoBubbleHTML("hi there")), "bubbles echo stays byte-identical");
-  bubbles.feature.destroy();
-  const compact = makeFeature({ storage: themeStorage("compact"), chatPayload: payload, deps: { document: themeDocument(true) } });
-  compact.feature.bind();
-  compact.feature.setSentEcho({ ...echo });
-  await compact.feature.render();
-  const html = compact.roots.msgs.innerHTML;
-  assert.match(html, /data-sender="user:me"/, "compact echo carries the prompt head");
-  assert.match(html, /PROMPT/);
-  assert.match(html, /class="you">Y</);
+  const ctx = makeFeature({ chatPayload: payload });
+  ctx.feature.bind();
+  ctx.feature.setSentEcho(echo);
+  await ctx.feature.render();
+  const html = ctx.roots.msgs.innerHTML;
+  assert.match(html, /class="turn user echo[^"]*"/);
   assert.match(turnOpen(html, "hi there"), /prompt-row/);
-  compact.feature.destroy();
+  assert.match(html, /title="you — delivering"/);
+  assert.match(html, /hi there/);
+  assert.match(html, /data-sender="user:me"/);
+  assert.match(html, /data-t="1000000"/);
+  assert.match(html, /PROMPT/);
+  assert.match(html, /<span class="you">Y<\/span>/);
+  ctx.feature.destroy();
 });
 
-test("paintEcho keeps today's bubble and carries the prompt head when the theme is compact", () => {
+test("paintEcho carries the prompt head on the delivering bubble", () => {
   const echo = { node: "n1", text: "hello ada", atts: [], at: 1_000_000, seen: null };
-  const bubbles = makeFeature({ storage: themeStorage(null), deps: { document: themeDocument(false) } });
-  bubbles.feature.setSentEcho(echo);
-  bubbles.feature.paintEcho("n1");
-  const painted = bubbles.roots.msgs.children.find(node => String(node.className).includes("echo"));
+  const ctx = makeFeature();
+  ctx.feature.setSentEcho(echo);
+  ctx.feature.paintEcho("n1");
+  const painted = ctx.roots.msgs.children.find(node => String(node.className).includes("echo"));
   assert.ok(painted);
-  assert.equal(painted.className, "turn user echo");
-  assert.equal(painted.innerHTML, '<div class="bubble" title="you — delivering"><p>hello ada</p></div>');
-  assert.equal(painted.dataset.sender || painted.getAttribute("data-sender") || "", "");
-  bubbles.feature.destroy();
-  const compact = makeFeature({ storage: themeStorage("compact"), deps: { document: themeDocument(true) } });
-  compact.feature.setSentEcho({ ...echo });
-  compact.feature.paintEcho("n1");
-  const next = compact.roots.msgs.children.find(node => String(node.className).includes("echo"));
-  assert.equal(next.dataset.sender || next.getAttribute("data-sender"), "user:me");
-  assert.match(next.innerHTML, /PROMPT/);
-  assert.match(next.innerHTML, /class="you">Y</);
-  assert.match(`${next.className} ${next.getAttribute("class") || ""}`, /prompt-row/);
-  compact.feature.destroy();
+  assert.match(painted.className, /turn user echo/);
+  assert.match(painted.className, /prompt-row/);
+  assert.match(painted.innerHTML, /title="you — delivering"/);
+  assert.match(painted.innerHTML, /<p>hello ada<\/p>/);
+  assert.equal(painted.dataset.sender || painted.getAttribute("data-sender"), "user:me");
+  assert.equal(String(painted.dataset.t || painted.getAttribute("data-t") || ""), "1000000");
+  assert.match(painted.innerHTML, /PROMPT/);
+  assert.match(painted.innerHTML, /<span class="you">Y<\/span>/);
+  ctx.feature.destroy();
+});
+
+test("a sharing name is the initial on your prompt, your echo, and your unnamed comment", async () => {
+  const mineSeat = "a".repeat(64);
+  const prompt = makeFeature({
+    chatPayload: { turns: [{ role: "user", text: "hello dana", time: THEME_ISO }], live: "quiet" },
+    deps: { selfName: () => "Dana" },
+  });
+  prompt.feature.bind();
+  await prompt.feature.render();
+  assert.match(prompt.roots.msgs.innerHTML, /<span class="you">D<\/span>/);
+  prompt.feature.setSentEcho({ node: "n1", text: "sending dana", atts: [], at: 1_000_000, seen: null });
+  await prompt.feature.render();
+  assert.match(prompt.roots.msgs.innerHTML, /sending dana/);
+  assert.match(prompt.roots.msgs.innerHTML, /<span class="you">D<\/span>/);
+  prompt.feature.destroy();
+  const painted = makeFeature({ deps: { selfName: () => "Dana" } });
+  painted.feature.setSentEcho({ node: "n1", text: "paint dana", atts: [], at: 1_000_000, seen: null });
+  painted.feature.paintEcho("n1");
+  const node = painted.roots.msgs.children.find(item => String(item.className).includes("echo"));
+  assert.match(node.innerHTML, /<span class="you">D<\/span>/);
+  painted.feature.destroy();
+  const people = makeFeature({
+    chatPayload: {
+      turns: [{ role: "assistant", uid: "u", segment: 0, record: 1, text: "source ada", agent: "codex", time: THEME_ISO }],
+      log_uid: "u", live: "quiet", source: "codex",
+    },
+    deps: {
+      selfName: () => "Dana",
+      ownerDiscussion: () => [{
+        uid: "u", key: "lab/owner/chat/g1",
+        view: { server: "lab", access: "owner", state: "live" },
+        names: {}, people: {},
+        mirrors: [{ seq: 1, local_segment: 0, local_record: 1, t: "assistant" }],
+        comments: [{ seq: 1, anchor: 1, text: "bare note", author: mineSeat, mine: true, at: THEME_ISO }],
+        reactionCopyInstance: "", reactionState: [], online: true,
+      }],
+    },
+  });
+  people.feature.bind();
+  await people.feature.render();
+  const html = people.roots.msgs.innerHTML;
+  assert.match(html, /bare note/);
+  assert.match(html, new RegExp(`<span class="you" data-head-initial="${mineSeat}">D</span>`));
+  people.feature.destroy();
 });

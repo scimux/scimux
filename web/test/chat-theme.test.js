@@ -369,6 +369,18 @@ test("bindThemeMenu reads storage, writes a change, and still applies a class wh
   assert.doesNotThrow(() => throwSection.fire("compact"));
   assert.deepEqual(thrown, ["compact"]);
   assert.equal(throwRoot.classList.contains("theme-compact"), true);
+  assert.doesNotThrow(() => bindThemeMenu(themeSection(), { storage: memoryStorage(), root: themeRoot() }));
+});
+
+test("selfNameFrom keeps the first non-blank sharing name", async () => {
+  const { selfNameFrom } = await theme();
+  assert.equal(selfNameFrom({ servers: [] }), "");
+  assert.equal(selfNameFrom({ servers: [{ seat_name: "" }, { seat_name: "   " }] }), "");
+  assert.equal(selfNameFrom({ servers: [{ seat_name: "  " }, { seat_name: " Dana " }, { seat_name: "Ada" }] }), "Dana");
+  for (const junk of [null, undefined, 0, "nope", {}, { servers: null }, { servers: "nope" }]) {
+    assert.equal(selfNameFrom(junk), "", String(junk));
+  }
+  assert.equal(selfNameFrom({ servers: [{ seat_name: 1 }, { seat_name: " Ben " }] }), "Ben");
 });
 
 test("the menu places THEMES before preferences", () => {

@@ -7757,13 +7757,13 @@ test("another person's comment uses the seat colour and no tag", () => {
   assert.doesNotMatch(html, /AGENT|PROMPT/);
 });
 
-test("a comment with no name or seat says Someone on the first colour", () => {
+test("a comment with no name or seat says Unknown person on the first colour", () => {
   const html = guestMessageHTML({ seq: 3, anchor: 0, author: "", mine: false, text: "anon note", at: "" }, {}, "lab");
   assert.match(html, /anon note/);
   assert.match(html, /Unknown person/);
   assert.match(html, /data-sender="person:"/);
-  assert.match(html, /<span class="tname">Someone<\/span>/);
-  assert.match(html, /<span class="c0">S<\/span>/);
+  assert.match(html, /<span class="tname">Unknown person<\/span>/);
+  assert.match(html, /<span class="c0">U<\/span>/);
   assert.doesNotMatch(html, /<time>/);
 });
 
