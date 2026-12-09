@@ -68,8 +68,10 @@ export function laneShareNotice(share, serverName){
   if (!share || share.state !== "active") return "";
   const n = Array.isArray(share.members) ? share.members.length : 0;
   const people = n === 1 ? "1 person" : n + " people";
-  return "This lane is shared with " + people + " on " + serverName +
-    ". This chat will be shared as soon as it starts.";
+  const when = share.scope === "from_now"
+    ? "This chat is shared from its next message on."
+    : "This chat will be shared as soon as it starts.";
+  return "This lane is shared with " + people + " on " + serverName + ". " + when;
 }
 
 /** Write the notice into the picker. False when the element is absent. */

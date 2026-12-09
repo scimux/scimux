@@ -157,6 +157,9 @@ func (o *shareOutbox) enrollLane(ctx context.Context, entry team.Entry, owner st
 				continue
 			}
 			scope, start = "from_now", n
+		} else if lane.Scope == "from_now" {
+			// The chat joined after the lane was shared, so it has no start cursor.
+			scope, start = "from_now", records
 		}
 		if lane.IndexRev == lane.Rev && !refreshed {
 			next, kept := o.noteLeavers(ctx, entry, owner, lane, seen)
