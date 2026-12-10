@@ -364,6 +364,24 @@ export function routeBubbleClick({target, actionSelector, findTurn, onAction, on
   return activateBubble({target, doc, win, activate:() => onTurn(turn)});
 }
 
+/* Copy button on a fenced block (format.js md(…, {codeCopy:true})). The block's
+   code text is the source bytes: md() escapes it and the DOM decodes it back.
+   The click is not stopped: it is a <button>, so activateBubble already keeps
+   the bubble's selection, and the reaction picker still sees an outside click.
+   Confirmation matches Find's copy wording; a refusal says so. */
+export function codeCopyClick(event, {copy, toast}) {
+  const button = event?.target?.closest?.("[data-code-copy]");
+  const code = button?.closest(".codeblock")?.querySelector("pre > code");
+  if (!code) return false;
+  const copied = () => toast("Copied.");
+  const refused = () => toast("Could not copy.");
+  let result;
+  try { result = copy(code.textContent); } catch { refused(); return true; }
+  if (result && typeof result.then === "function") result.then(copied, refused);
+  else copied();
+  return true;
+}
+
 export function activateBubbleKey(event, {doc, win, activate}) {
   if (event.key !== "Enter" && event.key !== " ") return false;
   if (!event.target || typeof event.target.closest !== "function") return false;

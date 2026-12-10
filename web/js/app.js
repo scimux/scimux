@@ -52,7 +52,7 @@
 import {
   esc, mdInline, md, ageText, fmtDur, fmtStamp, fmtBubbleTime, fmtWhen,
   fmtNoteMeta, bubbleTitle, cssRGB as cssRGBMod,
-  contrastText as contrastTextMod,
+  contrastText as contrastTextMod, ICON_COPY,
 } from "./format.js";
 import {
   usageBadge,
@@ -135,7 +135,7 @@ import { createSharingSection } from "./team-ui.js";
 import { createShareFeature, SHARE_ICON } from "./team-share.js";
 import { createGuestFeature, refusalWatchingFetch } from "./team-guest.js";
 import { hubSections } from "./team-hub.js";
-import { createBubbleActionController } from "./menu.js";
+import { createBubbleActionController, codeCopyClick } from "./menu.js";
 import { createPollingFeature } from "./polling.js";
 import { installInsetRefresh } from "./insets.js";
 import { APP_SLOT, claimAppSlot, createTeardown, createTimerBook } from "./lifecycle.js";
@@ -295,12 +295,8 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, readText, doc
   const getUI = () => pollingFeature.getUI();
   const uiLoaded = () => pollingFeature.isUILoaded();
 
-  /* copy glyph: fa-regular fa-clone (two offset rounded squares), inlined */
-  const ICON_COPY = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none"
-    stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true">
-    <rect x="2" y="8" width="14" height="14" rx="3"/>
-    <path d="M8 4.5A2.5 2.5 0 0 1 10.5 2h9A2.5 2.5 0 0 1 22 4.5v9a2.5 2.5 0 0 1-2.5 2.5H19"/>
-  </svg>`;
+  /* copy glyph (fa-regular fa-clone): ICON_COPY lives in format.js, shared
+     with md()'s code-block copy button */
   /* Two vertical arrows pointing at a centre line: collapse (FA arrows-to-line) */
   const ICON_FOLD = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none"
     stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -2027,6 +2023,9 @@ export async function createApp({ fetchImpl, assetURL, retryAsset, readText, doc
     }
   }
   $("#chatback").addEventListener("click", returnFromChat);
+  /* A fenced block's copy button in a chat bubble; local and shared bubbles
+     both render into #msgs. */
+  $("#msgs").addEventListener("click", e => codeCopyClick(e, { copy: copyText, toast }));
   /* The dock's × — visible only under body.map-full.map-dock. Bound here rather
      than in chatFeature because the state it changes belongs to the map. */
   $("#dockclose").addEventListener("click", () => mapFeature.setDock(false));

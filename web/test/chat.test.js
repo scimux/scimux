@@ -11495,3 +11495,39 @@ test("a sharing name is the initial on your prompt, your echo, and your unnamed 
   assert.match(html, new RegExp(`<span class="you" data-head-initial="${mineSeat}">D</span>`));
   people.feature.destroy();
 });
+
+/* ---------- copy button on fenced code in chat bubbles ---------- */
+
+test("code copy: user and agent bubbles render their fenced blocks with a copy button", async () => {
+  const { md, ICON_COPY } = await import("../js/format.js");
+  const userText = "run this:\n```sh\nmake test && echo \"<ok>\"\n```";
+  const agentText = "```\nfirst\n```\nthen\n```\nsecond\n```";
+  const { feature, roots } = makeFeature({ chatPayload: {
+    turns: [{ role: "user", text: userText, time: "2026-01-01T00:00:00Z" },
+            { role: "assistant", text: agentText, time: "2026-01-01T00:01:00Z" }],
+    live: "quiet", delivery: "ok", source: "tmux", chat_started: "2026-01-01T00:00:00Z", prior_turns: 0, assets: {},
+  } });
+  feature.bind();
+  await feature.render();
+  const html = roots.msgs.innerHTML;
+  assert.ok(html.includes(md(userText, { codeCopy: true })), "the user bubble body is md() with codeCopy");
+  assert.ok(html.includes(md(agentText, { codeCopy: true })), "the agent bubble body is md() with codeCopy");
+  assert.equal((html.match(/data-code-copy/g) || []).length, 3);
+  assert.ok(html.includes('<pre><code>make test &amp;&amp; echo &quot;&lt;ok&gt;&quot;</code></pre><button type="button" class="code-copy" data-code-copy aria-label="Copy code" title="Copy code">' + ICON_COPY + "</button>"));
+  feature.destroy();
+});
+
+test("code copy: bubbles without a fence, the delivering echo and the chat description stay bare", async () => {
+  const { md } = await import("../js/format.js");
+  const fenced = "```\nls\n```";
+  const { feature, roots } = makeFeature({
+    nodes: [{ id: "n1", title: "Alpha", agent: "claude", model: "sonnet", live: "quiet", attention: "", lane_id: "L1", description: fenced }],
+  });
+  feature.bind();
+  await feature.render();
+  feature.renderHead();
+  assert.doesNotMatch(roots.msgs.innerHTML, /data-code-copy|codeblock/, "default turns have no fence");
+  assert.equal(roots.chatdesc.innerHTML, md(fenced), "the description is not a bubble");
+  assert.doesNotMatch(chatmod.echoBubbleHTML(fenced), /data-code-copy/, "the echo is replaced by the real turn within a poll");
+  feature.destroy();
+});

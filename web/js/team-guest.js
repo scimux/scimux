@@ -382,7 +382,7 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
     if (body && body.dataset.editShown !== shown) {
       if (shown === undefined) delete body.dataset.editShown;
       else body.dataset.editShown = shown;
-      body.innerHTML = md(bubbleText(entry, edit));
+      body.innerHTML = md(bubbleText(entry, edit), {codeCopy:true});
     }
     const html = editedLabelHTML(edit);
     if (label && label.innerHTML !== html) label.innerHTML = html;
@@ -2478,7 +2478,7 @@ export function guestMessageHTML(entry, names, server = "", people = {}, ownerKe
   const head = turnHead({ kind: "person", mine: !!entry.mine, name: entry.mine && !listed ? selfName : resolved, seat: entry.author || "", time: entry.at || "" });
   return renderBubbleTurn({turnClass:cls, turnAttributes:`data-cseq="${esc(entry.seq)}" data-anchor="${esc(entry.anchor)}"${ownerKey ? ` data-gkey="${esc(ownerKey)}"` : ""}`,
     bubbleAttributes:`title="${esc(entry.at)}"${tab}`, markers, speakerName:who, speakerAttributes, text:bubbleText(entry, edit),
-    formatText:shown => `<div class="gtext" data-edit-body${editShown}>${md(shown)}</div><span data-edit-label>${editedLabelHTML(edit)}</span>`,
+    formatText:shown => `<div class="gtext" data-edit-body${editShown}>${md(shown, {codeCopy:true})}</div><span data-edit-label>${editedLabelHTML(edit)}</span>`,
     suffix:tiles + (chips ? `<span class="reaction-chips" data-reaction-chips>${chips}</span>` : '<span class="reaction-chips" data-reaction-chips></span>') + controls, head});
 }
 function sharedAttachmentDescriptors(entry) {
@@ -2547,7 +2547,7 @@ export function guestEntryHTML(entry, ownerName, server = "", seat = "", people 
     let tab = "";
     if (entry.omitted === undefined) { if (entry.text) tab = ' tabindex="0"'; }
     return renderBubbleTurn({turnClass:"turn assistant", turnAttributes:`data-seq="${esc(entry.seq)}"`, bubbleAttributes:`title="${esc(bubbleTitle(entry.t, entry.time))}"${tab}`,
-      markers, speakerName:who, speakerAttributes:seatAttrs, text, formatText:value => value === null ? "This message was too large to share." : md(value), head});
+      markers, speakerName:who, speakerAttributes:seatAttrs, text, formatText:value => value === null ? "This message was too large to share." : md(value, {codeCopy:true}), head});
   } else return "";
   return `<div class="previewtrunc" data-seq="${esc(entry.seq)}">${line}</div>`;
 }

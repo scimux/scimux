@@ -1800,7 +1800,7 @@ export function createChatFeature(deps){
       ? `data-bk="${bk}" data-time="${escape(t.time || "")}" data-uid="${escape(t.uid || "")}" data-segment="${t.segment || 0}" data-record="${t.record || 0}"`
       : `data-i="${bk.startsWith("i:") ? bk.slice(2) : ""}" data-bk="${bk}"`;
     return renderBubbleTurn({turnClass:cls, turnAttributes:dataAttrs, bubbleAttributes:`title="${escape(titleFn(t.role, t.time))}" tabindex="0"`, markers, speakerName:shared ? speaker : "", indented:true, head,
-      text:blocked.clean, formatText:text => renderMissingImportText(renderMissingImportText(markdown(text), blocked.missing), a.labels), suffix:a.html + blocked.html});
+      text:blocked.clean, formatText:text => renderMissingImportText(renderMissingImportText(markdown(text, { codeCopy: true }), blocked.missing), a.labels), suffix:a.html + blocked.html});
   }
 
   function confirmDeferredForward(nodeId, turns){

@@ -454,6 +454,23 @@ body.cards-open #msgs { overflow: hidden; }
   background: var(--code-bg); overflow-x: auto;
 }
 .bubble pre code { background: none; padding: 0; border-radius: 0; font-size: 12.5px; }
+/* Fenced block with a copy button (md codeCopy, chat bubbles only). The wrapper
+   takes the block's margin and anchors the button; the pre keeps scrolling
+   underneath, with right padding so a short block's text clears the button.
+   Same 44px target and round chip as the reaction trigger. */
+.bubble .codeblock { position: relative; margin: 8px 0; }
+.bubble .codeblock > pre { margin: 0; padding-right: 40px; }
+.code-copy { position: absolute; top: 0; right: 0; z-index: 1; display: inline-flex; align-items: center; justify-content: center;
+  width: 44px; height: 44px; margin: 0; padding: 0; border: 0; border-radius: 50%; color: var(--work); background: transparent; cursor: pointer; }
+.code-copy::before { content: ""; position: absolute; inset: 10px; border: 1px solid var(--hairline); border-radius: 50%; background: var(--surface); box-shadow: 0 2px 7px rgba(0,0,0,.18); transition: background-color .12s ease; }
+.code-copy:hover::before, .code-copy:active::before { background: color-mix(in srgb, var(--work) 12%, var(--surface)); }
+.code-copy:focus-visible { outline: 2px solid var(--work); outline-offset: -8px; }
+.code-copy svg { position: relative; z-index: 1; width: 14px; height: 14px; display: block; }
+/* A mouse reveals the button on the block; touch always shows it; keyboard focus shows it. */
+@media (hover: hover) and (pointer: fine) {
+  .code-copy { opacity: 0; }
+  .codeblock:hover > .code-copy, .code-copy:focus-visible { opacity: 1; }
+}
 .bubble h1, .bubble h2, .bubble h3 { margin: 10px 0 6px; line-height: 1.22; }
 .bubble h1 { font-size: 1.22em; }
 .bubble h2 { font-size: 1.14em; }
@@ -465,6 +482,7 @@ body.cards-open #msgs { overflow: hidden; }
 .bubble ul { margin: 4px 0 8px; padding-left: 20px; }
 .bubble strong { font-weight: 650; }
 .turn.user .bubble code { background: rgba(255,255,255,.18); }
+.turn.user .bubble pre code { background: none; }
 /* the Notes workspace renders Markdown through the same md() the chat bubbles
    use (section bodies, embedded references, capture bubbles) — so it must carry
    the same element styling, or headings/lists/code render as flat text (item
@@ -895,6 +913,7 @@ body.cards-open #msgs { overflow: hidden; }
   padding: 0 0 2px;
 }
 .theme-compact .turn.user .bubble code { background: var(--code-bg); color: inherit; }
+.theme-compact .turn.user .bubble pre code { background: none; }
 .theme-compact .gwho { display: none; }
 .theme-compact .thead {
   display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline;
