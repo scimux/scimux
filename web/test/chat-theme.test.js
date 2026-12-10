@@ -468,13 +468,17 @@ test("compact chrome is not selectable, the note is quiet, and the theme label o
    a block. A gap over five minutes does not: the later row is still not .cont.
    The shade alternates along the transcript. It is not a colour stored per name.
    Stable key, first match that is present (the string "0" counts as present):
-     data-segment + data-record          own chat
-     data-gkey + data-cseq               room, direct chat, people comment
-     data-seq                            shared mirror entry
-     data-sender + data-t                the echo, and every other speaker turn
+     data-uid + data-segment + data-record   own chat; an empty uid is one value
+     data-gkey + data-cseq                    room, direct chat, people comment
+     data-seq                                 shared mirror entry
+     data-sender + data-t                     the echo, and every other speaker turn
    data-anchor, data-i, and data-bk are not the key. Memory is per container and
-   covers only turns still in it. A new turn is coloured from an already shaded
-   neighbour. Two passes on the same children leave the same classes. */
+   covers only turns still in it. The first remembered turn in DOM order is the
+   only anchor. Every other turn is shaded from that anchor by the speaker rule,
+   forward and backward. A later remembered shade is not kept. An empty pass
+   keeps no turns, so the next pass starts with the first block shaded. A chat
+   switch clears #msgs and runs that empty pass. Two passes on the same children
+   leave the same classes. */
 
 function ownTurn(sender, t, segment, record, className = "turn") {
   return themeEl(className, { sender, t: String(t), segment: String(segment), record: String(record) });
@@ -529,6 +533,19 @@ function assertEdges(node, first, last, msg) {
 function assertNone(node, msg) {
   for (const name of ["spk", "spk-on", "spk-first", "spk-last"]) {
     assert.equal(node.classList.contains(name), false, msg);
+  }
+}
+
+/* Consecutive speaker turns flip shade if and only if data-sender changes. */
+function assertSpeakerRule(container, msg) {
+  const turns = [];
+  for (const node of container.children) {
+    if (node.classList && node.classList.contains("spk")) turns.push(node);
+  }
+  for (let i = 1; i < turns.length; i++) {
+    const changed = turns[i].dataset.sender !== turns[i - 1].dataset.sender;
+    const flip = turns[i].classList.contains("spk-on") !== turns[i - 1].classList.contains("spk-on");
+    assert.equal(flip, changed, msg);
   }
 }
 
@@ -644,7 +661,8 @@ test("a speaker block marks its first and last turn, and one turn has both", asy
 });
 
 test("prepending older turns keeps shades and colours the new turns outward", async () => {
-  const { markRuns } = await theme();
+  const { markRuns: paint } = await theme();
+  const markRuns = container => { paint(container); assertSpeakerRule(container, "the speaker rule holds"); };
   const t0 = Date.parse(ISO);
   const ada = ownTurn("person:ada", t0, 1, 0);
   const ben = ownTurn("person:ben", t0 + 1000, 2, 0);
@@ -687,7 +705,8 @@ test("prepending older turns keeps shades and colours the new turns outward", as
 });
 
 test("appending a turn keeps shades and colours the new turn outward", async () => {
-  const { markRuns } = await theme();
+  const { markRuns: paint } = await theme();
+  const markRuns = container => { paint(container); assertSpeakerRule(container, "the speaker rule holds"); };
   const t0 = Date.parse(ISO);
   const chen = ownTurn("person:chen", t0 - 2000, 0, 0);
   const ada = ownTurn("person:ada", t0, 1, 0);
@@ -724,7 +743,8 @@ test("appending a turn keeps shades and colours the new turn outward", async () 
 });
 
 test("a re-render with the same turn keys keeps shades", async () => {
-  const { markRuns } = await theme();
+  const { markRuns: paint } = await theme();
+  const markRuns = container => { paint(container); assertSpeakerRule(container, "the speaker rule holds"); };
   const t0 = Date.parse(ISO);
   const chen = ownTurn("person:chen", t0 - 2000, 0, 0);
   const ada = ownTurn("person:ada", t0, 0, 1);
@@ -766,7 +786,8 @@ test("a re-render with the same turn keys keeps shades", async () => {
 });
 
 test("replacing the echo with the final row keeps the shade", async () => {
-  const { markRuns } = await theme();
+  const { markRuns: paint } = await theme();
+  const markRuns = container => { paint(container); assertSpeakerRule(container, "the speaker rule holds"); };
   const t0 = Date.parse(ISO);
   const agent = ownTurn("agent:codex", t0, 0, 1);
   const echo = themeEl("turn user echo prompt-row", { sender: "user:me", t: String(t0 + 1000) });
@@ -804,7 +825,8 @@ test("replacing the echo with the final row keeps the shade", async () => {
 });
 
 test("guest and room turns keep shades under their own keys", async () => {
-  const { markRuns } = await theme();
+  const { markRuns: paint } = await theme();
+  const markRuns = container => { paint(container); assertSpeakerRule(container, "the speaker rule holds"); };
   const t0 = Date.parse(ISO);
   const ada = mirrorTurn("user:" + "a".repeat(64), t0, 1);
   const ben = roomTurn("person:" + "b".repeat(64), t0, 1, "lab/ada/seminar/g1", 1);
@@ -897,6 +919,109 @@ test("an agent with the same time does not take your shade", async () => {
   assertOn(copy[1], "your shade is not stored under the time alone");
   assertOff(copy[2], "the agent keeps the unshaded parity");
   assert.notEqual(copy[1].classList.contains("spk-on"), copy[2].classList.contains("spk-on"), "the two rows do not share a shade");
+});
+
+test("a turn inserted between remembered turns takes its shade from the speaker rule", async () => {
+  const { markRuns } = await theme();
+  const t0 = Date.parse(ISO);
+  const me = ownTurn("user:me", t0, 0, 1);
+  const codex = ownTurn("agent:codex", t0 + 2000, 0, 2);
+  const box = { children: [me, codex] };
+  markRuns(box);
+  assertOn(me, "you start shaded");
+  assertOff(codex, "codex starts unshaded");
+  assertSpeakerRule(box, "the first pass follows the speaker");
+
+  const ben = roomTurn("person:ben", t0 + 1000, 5, "lab/ada/seminar/g1", 1);
+  box.children.splice(1, 0, ben);
+  markRuns(box);
+  assertOn(me, "the first remembered turn stays the anchor");
+  assertOff(ben, "ben flips from you");
+  assertOn(codex, "codex flips from ben instead of keeping the shade it had");
+  assertSpeakerRule(box, "the inserted pass follows the speaker");
+  assertEdges(ben, true, true, "ben is his own block");
+  assertEdges(me, true, true, "you stay a one-turn block");
+  assertEdges(codex, true, true, "codex stays a one-turn block");
+});
+
+test("remembered keys from another transcript in the same box follow the speaker rule", async () => {
+  const { markRuns } = await theme();
+  const t0 = Date.parse(ISO);
+  const box = { children: [
+    ownTurn("user:me", t0, 0, 1),
+    ownTurn("agent:codex", t0 + 1000, 0, 2),
+    ownTurn("user:me", t0 + 2000, 0, 3),
+  ] };
+  markRuns(box);
+  assertSpeakerRule(box, "the first transcript follows the speaker");
+
+  box.children = [
+    ownTurn("user:me", t0, 0, 1),
+    ownTurn("user:me", t0 + 1000, 0, 2),
+    ownTurn("agent:codex", t0 + 2000, 0, 3),
+  ];
+  markRuns(box);
+  assertOn(box.children[0], "the first block is shaded");
+  assertOn(box.children[1], "the same speaker stays shaded");
+  assertOff(box.children[2], "codex flips");
+  assertSpeakerRule(box, "the second transcript follows the speaker");
+});
+
+test("a different log in the same box starts with the first block shaded", async () => {
+  const { markRuns } = await theme();
+  const t0 = Date.parse(ISO);
+  const ada = ownTurn("person:ada", t0, 0, 0);
+  const mine = ownTurn("user:me", t0 + 1000, 0, 1);
+  ada.dataset.uid = "log-a";
+  mine.dataset.uid = "log-a";
+  const box = { children: [ada, mine] };
+  markRuns(box);
+  assertOn(ada, "ada is shaded");
+  assertOff(mine, "you are unshaded");
+
+  const kept = box.children.map(reborn);
+  box.children = kept;
+  markRuns(box);
+  assertOff(kept[1], "the same log keeps your shade on new nodes");
+  assertSpeakerRule(box, "the same log follows the speaker");
+
+  const me = ownTurn("user:me", t0, 0, 1);
+  const codex = ownTurn("agent:codex", t0 + 1000, 0, 2);
+  me.dataset.uid = "log-b";
+  codex.dataset.uid = "log-b";
+  box.children = [me, codex];
+  markRuns(box);
+  assertOn(me, "the other log shades its first block");
+  assertOff(codex, "codex is the other parity");
+  assertSpeakerRule(box, "the other log follows the speaker");
+});
+
+test("clearing the box drops shade memory and the next chat starts shaded", async () => {
+  const { markRuns } = await theme();
+  const t0 = Date.parse(ISO);
+  const first = mirrorTurn("user:me", t0, 1);
+  const agent = mirrorTurn("agent:codex", t0 + 1000, 2);
+  const box = { children: [first, agent] };
+  markRuns(box);
+  assertOff(agent, "seq 2 is unshaded");
+
+  box.children = [];
+  markRuns(box);
+  const codex = mirrorTurn("agent:codex", t0, 2);
+  const me = mirrorTurn("user:me", t0 + 1000, 3);
+  box.children = [codex, me];
+  markRuns(box);
+  assertOn(codex, "the next chat shades its first block");
+  assertOff(me, "you flip");
+  assertSpeakerRule(box, "the next chat follows the speaker");
+});
+
+test("switching chats runs the empty shade pass when the message box is cleared", () => {
+  const src = readFileSync(new URL("../js/chat.js", import.meta.url), "utf8");
+  const start = src.indexOf("function onSelectChange()");
+  const end = src.indexOf("function onReselect()");
+  assert.ok(start >= 0 && end > start, "onSelectChange");
+  assert.match(src.slice(start, end), /if \(msgs\) \{ msgs\.innerHTML = ""; markRuns\(msgs\); \}/);
 });
 
 function cssRules(css) {
