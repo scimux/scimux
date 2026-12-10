@@ -482,6 +482,7 @@ body.cards-open #msgs { overflow: hidden; }
 .bubble ul { margin: 4px 0 8px; padding-left: 20px; }
 .bubble strong { font-weight: 650; }
 .turn.user .bubble code { background: rgba(255,255,255,.18); }
+.turn.user .bubble pre code { background: none; }
 /* the Notes workspace renders Markdown through the same md() the chat bubbles
    use (section bodies, embedded references, capture bubbles) — so it must carry
    the same element styling, or headings/lists/code render as flat text (item
@@ -912,6 +913,7 @@ body.cards-open #msgs { overflow: hidden; }
   padding: 0 0 2px;
 }
 .theme-compact .turn.user .bubble code { background: var(--code-bg); color: inherit; }
+.theme-compact .turn.user .bubble pre code { background: none; }
 .theme-compact .gwho { display: none; }
 .theme-compact .thead {
   display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline;

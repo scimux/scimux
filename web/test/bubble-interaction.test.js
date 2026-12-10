@@ -351,3 +351,9 @@ test('code copy: the button is a 44px chip in the block corner, hidden from a mo
  assert.ok(mouse,'a mouse reveals it on hover and keyboard focus reveals it');
  assert.equal((css.match(/\.code-copy[^{]*\{[^}]*opacity: 0/g)||[]).length,1,'touch never hides it');
 });
+
+test('code in a fenced block of a user bubble has no band of its own, in either theme', () => {
+ const css=webFile('css/chat.css');
+ assert.match(css,/\.turn\.user \.bubble code \{ background: rgba\(255,255,255,\.18\); \}\n\.turn\.user \.bubble pre code \{ background: none; \}/,'inline code keeps its tint; block code sits on the pre');
+ assert.match(css,/\.theme-compact \.turn\.user \.bubble code \{ background: var\(--code-bg\); color: inherit; \}\n\.theme-compact \.turn\.user \.bubble pre code \{ background: none; \}/);
+});
