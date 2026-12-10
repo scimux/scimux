@@ -1024,6 +1024,16 @@ test("switching chats runs the empty shade pass when the message box is cleared"
   assert.match(src.slice(start, end), /if \(msgs\) \{ msgs\.innerHTML = ""; markRuns\(msgs\); \}/);
 });
 
+test("markRuns paints speaker classes before the scroll pin (A2 R2)", () => {
+  const src = readFileSync(new URL("../js/chat.js", import.meta.url), "utf8");
+  const start = src.indexOf("el.innerHTML =");
+  const end = src.indexOf("previousHighlight && activeHighlight");
+  const body = src.slice(start, end);
+  const paint = body.indexOf("markRuns(el)");
+  const pin = body.indexOf("pinChatBottom(el)");
+  assert.ok(start >= 0 && end > start && paint >= 0 && pin > paint, "shade classes are on the rows before the pin measures them");
+});
+
 function cssRules(css) {
   return [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(match => ({
     selectors: match[1].split(",").map(selector => selector.replace(/\s+/g, " ").trim()),
@@ -1045,13 +1055,29 @@ test("compact shade bands use the shade variable inside the compact section", ()
   assert.ok(dark.every(block => !/rgba\(0,0,0,\.045\)/.test(block)), "the light shade stays out of the dark block");
 
   const rules = cssRules(section);
-  const band = rules.find(rule => rule.selectors.some(selector => selector.includes(".theme-compact") && selector.includes(".spk-on") && !selector.includes(".spk-first") && !selector.includes(".spk-last"))
-    && /background:\s*var\(--shade\)/.test(rule.body)
-    && /padding:\s*8px 10px/.test(rule.body)
+  const shaded = rules.filter(rule => rule.selectors.some(selector => selector.includes(".spk-on")));
+  assert.ok(shaded.some(rule => /background:\s*var\(--shade\)/.test(rule.body)), "the shaded row carries the band");
+  for (const rule of rules) {
+    if (!/padding|margin/.test(rule.body)) continue;
+    for (const selector of rule.selectors) {
+      assert.equal(selector.includes(".spk-on"), false, "a shade rule is paint only: " + selector + rule.body);
+    }
+  }
+  const inset = rules.find(rule => rule.selectors.some(selector => selector.replace(/\s+/g, " ") === ".theme-compact .turn.spk")
+    && /padding-left:\s*10px/.test(rule.body)
+    && /padding-right:\s*10px/.test(rule.body)
     && /margin-left:\s*-10px/.test(rule.body)
     && /margin-right:\s*-10px/.test(rule.body));
-  assert.ok(band, "the shaded row carries the band, its padding, and the 10px overhang");
-  assert.doesNotMatch(band.body, /!important/);
+  assert.ok(inset, "every speaker row has the same 10px inset");
+  assert.doesNotMatch(inset.body, /!important/);
+  const padTop = rules.find(rule => rule.selectors.some(selector => selector.includes(".spk-first") && !selector.includes(".spk-on"))
+    && /padding-top:\s*8px/.test(rule.body));
+  const padBottom = rules.find(rule => rule.selectors.some(selector => selector.includes(".spk-last") && !selector.includes(".spk-on"))
+    && /padding-bottom:\s*8px/.test(rule.body));
+  assert.ok(padTop, "block padding sits on the first row of either parity");
+  assert.ok(padBottom, "block padding sits on the last row of either parity");
+  assert.doesNotMatch(padTop.body, /!important/);
+  assert.doesNotMatch(padBottom.body, /!important/);
   const top = rules.find(rule => rule.selectors.some(selector => selector.includes(".theme-compact") && selector.includes(".spk-on") && selector.includes(".spk-first"))
     && /border-top-left-radius:\s*10px/.test(rule.body)
     && /border-top-right-radius:\s*10px/.test(rule.body));
