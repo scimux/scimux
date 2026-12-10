@@ -112,12 +112,14 @@ function runItem(node) {
   return node.classList && node.classList.contains("turn") && node.dataset.sender;
 }
 
-/* Per container. Replaced each pass, so only turns still on screen are kept. */
+/* Per container. Replaced each pass, so only turns still on screen are kept.
+   The first remembered turn is the anchor; the speaker rule paints the rest. */
 const shades = new WeakMap();
 
 function turnKey(node) {
   const data = node.dataset;
-  if (data.segment !== undefined) return "s\0" + data.segment + "\0" + data.record;
+  /* Segment and record restart per log, so the uid keeps two chats apart. */
+  if (data.segment !== undefined) return "s\0" + (data.uid || "") + "\0" + data.segment + "\0" + data.record;
   if (data.gkey !== undefined) return "g\0" + data.gkey + "\0" + data.cseq;
   return data.seq !== undefined ? "q\0" + data.seq : "e\0" + data.sender + "\0" + data.t;
 }
@@ -133,7 +135,7 @@ function paintShades(container, turns) {
   if (known < 0) {
     for (let i = 0; i < turns.length; i++) on[i] = i ? copiedShade(turns, on, i, i - 1) : true;
   } else {
-    for (let i = known + 1; i < turns.length; i++) if (on[i] === undefined) on[i] = copiedShade(turns, on, i, i - 1);
+    for (let i = known + 1; i < turns.length; i++) on[i] = copiedShade(turns, on, i, i - 1);
     for (let i = known - 1; i >= 0; i--) on[i] = copiedShade(turns, on, i, i + 1);
   }
   const next = new Map();

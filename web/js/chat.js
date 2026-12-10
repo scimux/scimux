@@ -2236,7 +2236,7 @@ export function createChatFeature(deps){
     clearRenderedListeners();
     clearPinObserver();
     clearPermMoreObserver();
-    if (msgs) msgs.innerHTML = "";
+    if (msgs) { msgs.innerHTML = ""; markRuns(msgs); }
     /* The fold UID still names the chat we left until its log renders. Forget
        it, so a Collapse steps request cannot fold that old log. */
     foldUID = "";
