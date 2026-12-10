@@ -525,7 +525,7 @@ function nativeViewFixture(api, commentsApi = async () => ({ entries: [], names:
       },
     };
   } });
-  Object.defineProperty(body, "children", { get() {
+  Object.defineProperty(body, "children", { configurable: true, get() {
     const pieces = this.innerHTML.split(/(?=<div class="(?:turn |previewtrunc|bubactions))/).filter(Boolean);
     return pieces.map((piece, index) => {
       const read = name => piece.match(new RegExp(`data-${name}="([^"]*)"`))?.[1];
@@ -1688,7 +1688,7 @@ test("a later shared entry does not split the action row", async () => {
   });
   f.feature.tick(); await f.feature.settled(); f.open(); await f.feature.settled();
   const body = f.get("msgs");
-  body.innerHTML = body.innerHTML.replace('<div class="turn assistant" data-seq="3"', '<div class="bubactions" data-gactions><button>bookmark</button></div><div class="turn assistant" data-seq="3"');
+  body.innerHTML = body.innerHTML.replace('<div class="turn assistant prompt-row" data-seq="3"', '<div class="bubactions" data-gactions><button>bookmark</button></div><div class="turn assistant prompt-row" data-seq="3"');
   f.setTime(5000); f.feature.tick(); await f.feature.settled();
   assert.match(body.innerHTML, /data-seq="1"[\s\S]*data-gactions[\s\S]*data-seq="2"[\s\S]*data-seq="3"/);
 });
@@ -7722,4 +7722,356 @@ editTest("without execCommand, the conversion writes the field directly and the 
   await h.f.feature.settled();
   assert.equal(editPostedText(h), "draft v1 😄");
   h.f.feature.destroy();
+});
+
+/* Compact heads for people, rooms, and a guest's view of a shared chat.
+   Today's text is asserted first so a bad fixture fails before the missing head. */
+const THEME_ISO = "2026-06-15T09:23:00.000Z";
+const THEME_BEN = "b".repeat(64);
+const THEME_ADA = "a".repeat(64);
+
+function themeColour(html) {
+  const found = html.match(/class="(c[0-3])"/);
+  assert.ok(found, "seat colour class");
+  return found[1];
+}
+
+test("a person's own comment is headed without a tag", () => {
+  const html = guestMessageHTML({ seq: 1, anchor: 0, author: THEME_ADA, mine: true, text: "mine note", at: THEME_ISO }, { [THEME_ADA]: "Ada" }, "lab");
+  assert.match(html, /mine note/);
+  assert.match(html, />You</);
+  assert.match(html, /data-sender="person:me"/, "your comment is person:me");
+  assert.match(html, new RegExp(`<span class="you" data-head-initial="${THEME_ADA}">A</span>`));
+  assert.doesNotMatch(html, /data-head-seat|PROMPT|AGENT/);
+  const unnamed = guestMessageHTML({ seq: 1, anchor: 0, author: THEME_ADA, mine: true, text: "bare", at: THEME_ISO }, {}, "lab");
+  assert.match(unnamed, /<span class="you"(?: data-head-initial="[^"]*")?>Y<\/span>/);
+});
+
+test("another person's comment uses the seat colour and no tag", () => {
+  const html = guestMessageHTML({ seq: 2, anchor: 0, author: THEME_BEN, mine: false, text: "ben note", at: THEME_ISO }, { [THEME_BEN]: "Ben" }, "lab");
+  assert.match(html, /ben note/);
+  assert.match(html, />Ben</);
+  assert.match(html, new RegExp(`data-sender="person:${THEME_BEN}"`), "the other person is keyed by seat");
+  assert.match(html, new RegExp(`<span class="tname" data-head-seat="${THEME_BEN}">Ben</span>`));
+  assert.match(html, new RegExp(`class="c[0-3]" data-head-initial="${THEME_BEN}">B</span>`));
+  assert.doesNotMatch(html, /AGENT|PROMPT/);
+});
+
+test("a comment with no name or seat says Unknown person on the first colour", () => {
+  const html = guestMessageHTML({ seq: 3, anchor: 0, author: "", mine: false, text: "anon note", at: "" }, {}, "lab");
+  assert.match(html, /anon note/);
+  assert.match(html, /Unknown person/);
+  assert.match(html, /data-sender="person:"/);
+  assert.match(html, /<span class="tname">Unknown person<\/span>/);
+  assert.match(html, /<span class="c0">U<\/span>/);
+  assert.doesNotMatch(html, /<time>/);
+});
+
+test("comment heads escape the name and seat and keep the colour when the name changes", () => {
+  const seat = 's"<&';
+  const html = guestMessageHTML({ seq: 4, anchor: 0, author: seat, mine: false, text: "marked", at: THEME_ISO }, { [seat]: 'A <&"' }, "lab");
+  assert.match(html, /A &lt;&amp;&quot;/);
+  assert.match(html, /data-seat="s&quot;&lt;&amp;"/);
+  assert.match(html, /data-head-seat="s&quot;&lt;&amp;"/);
+  assert.match(html, /data-head-initial="s&quot;&lt;&amp;">A<\/span>/);
+  const stable = "c".repeat(64);
+  const ada = guestMessageHTML({ seq: 1, anchor: 0, author: stable, mine: false, text: "x", at: THEME_ISO }, { [stable]: "Ada" }, "lab");
+  const dana = guestMessageHTML({ seq: 1, anchor: 0, author: stable, mine: false, text: "x", at: THEME_ISO }, { [stable]: "Dana" }, "lab");
+  assert.equal(themeColour(ada), themeColour(dana));
+  const seen = new Set(["d", "e", "f", "0", "1", "2", "3", "4"].map(ch => {
+    const key = ch.repeat(64);
+    return themeColour(guestMessageHTML({ seq: 1, anchor: 0, author: key, mine: false, text: "x", at: THEME_ISO }, { [key]: "Chen" }, "lab"));
+  }));
+  assert.ok(seen.size >= 2);
+});
+
+test("a guest transcript heads the owner's prompt and the agent, and a source line stays a seam", () => {
+  const user = guestEntryHTML({ t: "user", seq: 1, text: "owner prompt", time: THEME_ISO }, "Ada", "lab", THEME_ADA, {}, "read");
+  assert.match(user, /owner prompt/);
+  assert.match(user, /Ada · prompt/);
+  assert.match(user, new RegExp(`data-sender="user:${THEME_ADA}"`), "the owner's prompt is user, and not yours");
+  assert.match(user, /PROMPT/);
+  assert.match(user, /prompt-row/);
+  assert.match(user, new RegExp(`data-head-seat="${THEME_ADA}">Ada</span>`));
+  assert.doesNotMatch(user, />You</);
+  const agent = guestEntryHTML({ t: "assistant", seq: 2, text: "agent reply", agent: "codex", time: THEME_ISO }, "Ada", "lab", THEME_ADA, {}, "read");
+  assert.match(agent, /agent reply/);
+  assert.match(agent, /codex · agent/);
+  assert.match(agent, /data-sender="agent:codex"/);
+  assert.match(agent, />AGENT</);
+  assert.match(agent, /class="agent-logo"/);
+  assert.match(agent, /badge-mono/);
+  assert.match(agent, /badge-accent/);
+  assert.doesNotMatch(agent, /prompt-row/);
+  const seam = guestEntryHTML({ t: "source", seq: 3, reason: "clear" }, "Ada");
+  assert.match(seam, /cleared the conversation/);
+  assert.doesNotMatch(seam, /data-sender/);
+});
+
+function installRunDOM(body) {
+  let html = body.innerHTML || "";
+  let nodes = [];
+  function decode(value) {
+    return value.replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&quot;/g, '"');
+  }
+  function piecesOf(value) {
+    return String(value).split(/(?=<div class="(?:turn |previewtrunc|bubactions))/).filter(Boolean);
+  }
+  function makeNode(piece, index) {
+    const read = name => {
+      const found = piece.match(new RegExp(`data-${name}="([^"]*)"`));
+      return found ? decode(found[1]) : undefined;
+    };
+    const className = (piece.match(/<div\s+class="([^"]*)"/) || [, ""])[1];
+    const classes = new Set(className.split(/\s+/).filter(Boolean));
+    const node = {
+      className,
+      dataset: {
+        seq: read("seq"), cseq: read("cseq"), anchor: read("anchor"), sender: read("sender"), t: read("t"),
+        gactions: piece.includes("data-gactions") ? "" : undefined,
+      },
+    };
+    const sync = () => { node.className = [...classes].join(" "); };
+    node.classList = {
+      contains: name => classes.has(name),
+      add(...names) { names.forEach(name => classes.add(name)); sync(); },
+      remove(...names) { names.forEach(name => classes.delete(name)); sync(); },
+      toggle(name, on) {
+        const value = on === undefined ? !classes.has(name) : Boolean(on);
+        if (value) classes.add(name); else classes.delete(name);
+        sync();
+        return value;
+      },
+    };
+    node.matches = sel => (sel === ".turn" && classes.has("turn")) || (sel === ".bubactions" && classes.has("bubactions"));
+    node.insertAdjacentHTML = (_where, chunk) => {
+      const parts = piecesOf(html);
+      parts.splice(index, 0, chunk);
+      body.innerHTML = parts.join("");
+    };
+    return node;
+  }
+  function rebuild(value) {
+    html = String(value ?? "");
+    nodes = piecesOf(html).map((piece, index) => makeNode(piece, index));
+  }
+  rebuild(html);
+  Object.defineProperty(body, "innerHTML", {
+    configurable: true,
+    get() { return html; },
+    set(value) { rebuild(value); },
+  });
+  Object.defineProperty(body, "children", {
+    configurable: true,
+    get() { return nodes; },
+  });
+}
+
+function themeView(extra) {
+  return { ...base, server: "lab", server_name: "lab", owner: THEME_ADA, owner_name: "Ada", chat: "chat", generation: "g1", title: "seminar", access: "write", state: "live", ...extra };
+}
+
+test("a room groups two comments and a source line breaks two agent rows", async () => {
+  const view = themeView({ kind: "group", members: [{ seat: THEME_BEN, name: "Ben", access: "write" }] });
+  const f = nativeViewFixture(async path => {
+    if (path === "/api/team/subscriptions") return list([view]);
+    if (path.endsWith("/seen")) return "";
+    return readAnswer([
+      { t: "assistant", seq: 1, text: "first reply", agent: "codex", time: THEME_ISO },
+      { t: "source", seq: 2, reason: "clear" },
+      { t: "assistant", seq: 3, text: "second reply", agent: "codex", time: "2026-06-15T09:24:00.000Z" },
+    ], 3, false, view);
+  }, async () => commentsAnswer([
+    { seq: 1, anchor: 1, author: THEME_BEN, mine: false, text: "ben note", at: "2026-06-15T09:25:00.000Z" },
+    { seq: 2, anchor: 1, author: THEME_BEN, mine: false, text: "ben again", at: "2026-06-15T09:26:00.000Z" },
+  ], 2, false, { [THEME_BEN]: "Ben" }));
+  installRunDOM(f.get("msgs"));
+  f.feature.tick(); await f.feature.settled();
+  f.open("team/" + guestKey(view)); await f.feature.settled();
+  const html = f.get("msgs").innerHTML;
+  assert.match(html, /ben note/);
+  assert.match(html, /ben again/);
+  assert.match(html, /first reply/);
+  assert.match(html, /second reply/);
+  assert.match(html, new RegExp(`data-sender="person:${THEME_BEN}"`), "room comments are person rows");
+  const again = f.get("msgs").children.find(node => node.dataset?.cseq === "2");
+  assert.ok(again);
+  assert.equal(again.classList.contains("cont"), true, "the second comment continues the run");
+  const secondAgent = f.get("msgs").children.find(node => node.dataset?.seq === "3");
+  assert.equal(secondAgent.classList.contains("cont"), false, "a source line breaks the agent run");
+  f.feature.destroy();
+});
+
+test("a direct chat uses the same person head", async () => {
+  const view = themeView({ kind: "direct", title: "", peer: { seat: THEME_BEN, name: "Ben" } });
+  const f = nativeViewFixture(async path => {
+    if (path === "/api/team/subscriptions") return list([view]);
+    if (path.endsWith("/seen")) return "";
+    return readAnswer([], 0, false, view);
+  }, async () => commentsAnswer([
+    { seq: 1, anchor: 0, author: THEME_BEN, mine: false, text: "direct note", at: THEME_ISO },
+  ], 1, false, { [THEME_BEN]: "Ben" }));
+  f.feature.tick(); await f.feature.settled();
+  f.open("team/" + guestKey(view)); await f.feature.settled();
+  const html = f.get("msgs").innerHTML;
+  assert.match(html, /direct note/);
+  assert.match(html, new RegExp(`data-sender="person:${THEME_BEN}"`), "a direct chat comment is a person row");
+  f.feature.destroy();
+});
+
+test("a shared chat shows the owner's prompt as theirs and the agent with its logo", async () => {
+  const view = themeView({ access: "read", kind: undefined, title: "Chat" });
+  const f = nativeViewFixture(async path => {
+    if (path === "/api/team/subscriptions") return list([view]);
+    if (path.endsWith("/seen")) return "";
+    return readAnswer([
+      { t: "user", seq: 1, text: "owner prompt", time: THEME_ISO },
+      { t: "assistant", seq: 2, text: "agent reply", agent: "codex", time: "2026-06-15T09:24:00.000Z" },
+    ], 2, false, view);
+  });
+  f.feature.tick(); await f.feature.settled();
+  f.open("team/" + guestKey(view)); await f.feature.settled();
+  const html = f.get("msgs").innerHTML;
+  assert.match(html, /owner prompt/);
+  assert.match(html, /agent reply/);
+  assert.match(html, new RegExp(`data-sender="user:${THEME_ADA}"`), "the guest sees the owner's prompt");
+  assert.match(html, /data-sender="agent:codex"/);
+  assert.match(html, /class="agent-logo"/);
+  assert.match(html, /badge-mono/);
+  assert.match(html, /badge-accent/);
+  assert.doesNotMatch(html, /data-sender="user:me"/);
+  f.feature.destroy();
+});
+
+test("refreshPeople renames the compact head on name-save and name-use without moving the colour", async () => {
+  const people = { ["lab/" + THEME_ADA]: "Ada" };
+  const view = themeView({ access: "read" });
+  const f = nativeViewFixture(async path => path === "/api/team/subscriptions" ? list([view]) : readAnswer([{ t: "user", seq: 1, text: "owner prompt", time: THEME_ISO, prov: true }], 1, false, view), undefined, undefined, {
+    people: () => people, bookmarks: () => [], openSendTo() {},
+    uiMutate(op) { if (op.name) people[op.key] = op.name; else delete people[op.key]; },
+  });
+  const gwho = { dataset: { seat: THEME_ADA, prompt: "1", prov: "true" }, textContent: "" };
+  const head = { dataset: { headSeat: THEME_ADA }, textContent: "Ada" };
+  const initial = { dataset: { headInitial: THEME_ADA }, textContent: "A", className: "c2" };
+  f.get("msgs").querySelectorAll = sel => {
+    const out = [];
+    if (/\[data-seat\]/.test(sel)) out.push(gwho);
+    if (sel.includes("[data-head-seat]")) out.push(head);
+    if (sel.includes("[data-head-initial]")) out.push(initial);
+    return out;
+  };
+  f.feature.tick(); await f.feature.settled();
+  f.open("team/" + guestKey(view)); await f.feature.settled();
+  const bubble = sharedRenameBubble(1, f);
+  f.click("msgs", bubble.bubble);
+  sharedNameAction(f, "rename");
+  bubble.turn.nextElementSibling.querySelector("[data-grename]").value = "Dana";
+  sharedNameAction(f, "name-save");
+  assert.equal(gwho.textContent, "Dana · prompt · includes forwarded AI text");
+  assert.equal(head.textContent, "Dana", "name-save updates the compact name");
+  assert.equal(initial.textContent, "D");
+  assert.equal(initial.className, "c2");
+  assert.equal(head.dataset.seat, undefined);
+  sharedNameAction(f, "rename");
+  bubble.turn.nextElementSibling.querySelector("[data-grename]").value = "ignored";
+  sharedNameAction(f, "name-use");
+  assert.equal(head.textContent, "Ada", "name-use restores the server name");
+  assert.equal(initial.textContent, "A");
+  assert.equal(initial.className, "c2");
+  f.feature.destroy();
+});
+
+test("a prov prompt carries the forwarded note on the compact head and a name-save keeps it", async () => {
+  const prov = guestEntryHTML({ t: "user", seq: 1, text: "owner prompt", time: THEME_ISO, prov: true }, "Ada", "lab", THEME_ADA, {}, "read");
+  assert.match(prov, /<span class="ttag">PROMPT<\/span><span class="tnote">includes forwarded AI text<\/span>/);
+  assert.match(prov, /Ada · prompt · includes forwarded AI text/);
+  const plain = guestEntryHTML({ t: "user", seq: 1, text: "owner prompt", time: THEME_ISO }, "Ada", "lab", THEME_ADA, {}, "read");
+  assert.doesNotMatch(plain, /class="tnote"/);
+  assert.doesNotMatch(plain, /includes forwarded AI text/);
+  const owner = guestEntryHTML({ t: "user", seq: 1, text: "mine", time: THEME_ISO, prov: true }, "Ada", "lab", THEME_ADA, {}, "owner");
+  assert.match(owner, /<span class="tnote">includes forwarded AI text<\/span>/);
+
+  const people = { ["lab/" + THEME_ADA]: "Ada" };
+  const view = themeView({ access: "read" });
+  const f = nativeViewFixture(async path => path === "/api/team/subscriptions" ? list([view]) : readAnswer([{ t: "user", seq: 1, text: "owner prompt", time: THEME_ISO, prov: true }], 1, false, view), undefined, undefined, {
+    people: () => people, bookmarks: () => [], openSendTo() {},
+    uiMutate(op) { if (op.name) people[op.key] = op.name; else delete people[op.key]; },
+  });
+  const gwho = { dataset: { seat: THEME_ADA, prompt: "1", prov: "true" }, textContent: "" };
+  const msgs = f.get("msgs");
+  msgs.querySelectorAll = sel => {
+    const out = [];
+    if (/\[data-seat\]/.test(sel)) out.push(gwho);
+    if (!sel.includes("data-head-seat") && !sel.includes("data-head-initial")) return out;
+    const html = msgs.innerHTML;
+    const head = html.match(/<span class="tname" data-head-seat="([^"]*)">([^<]*)<\/span>/);
+    const initial = html.match(/<span class="(c[0-3]|you)" data-head-initial="([^"]*)">([^<]*)<\/span>/);
+    if (head) out.push({
+      dataset: { headSeat: head[1] },
+      get textContent() {
+        const now = msgs.innerHTML.match(/<span class="tname" data-head-seat="[^"]*">([^<]*)<\/span>/);
+        return now ? now[1] : "";
+      },
+      set textContent(value) {
+        msgs.innerHTML = msgs.innerHTML.replace(/<span class="tname" data-head-seat="([^"]*)">[^<]*<\/span>/, `<span class="tname" data-head-seat="$1">${value}</span>`);
+      },
+    });
+    if (initial) out.push({
+      dataset: { headInitial: initial[2] },
+      className: initial[1],
+      get textContent() {
+        const now = msgs.innerHTML.match(/data-head-initial="[^"]*">([^<]*)<\/span>/);
+        return now ? now[1] : "";
+      },
+      set textContent(value) {
+        msgs.innerHTML = msgs.innerHTML.replace(/(<span class="(?:c[0-3]|you)" data-head-initial="[^"]*">)[^<]*(<\/span>)/, `$1${value}$2`);
+      },
+    });
+    return out;
+  };
+  f.feature.tick(); await f.feature.settled();
+  f.open("team/" + guestKey(view)); await f.feature.settled();
+  const rendered = msgs.innerHTML;
+  assert.match(rendered, /<span class="ttag">PROMPT<\/span><span class="tnote">includes forwarded AI text<\/span>/);
+  const colour = rendered.match(/class="(c[0-3])" data-head-initial="/)[1];
+  const bubble = sharedRenameBubble(1, f);
+  f.click("msgs", bubble.bubble);
+  sharedNameAction(f, "rename");
+  bubble.turn.nextElementSibling.querySelector("[data-grename]").value = "Dana";
+  sharedNameAction(f, "name-save");
+  assert.equal(gwho.textContent, "Dana · prompt · includes forwarded AI text");
+  assert.match(msgs.innerHTML, new RegExp(`<span class="tname" data-head-seat="${THEME_ADA}">Dana</span>`));
+  assert.match(msgs.innerHTML, /<span class="tnote">includes forwarded AI text<\/span>/);
+  assert.match(msgs.innerHTML, new RegExp(`class="${colour}" data-head-initial="${THEME_ADA}">D</span>`));
+  f.feature.destroy();
+});
+
+test("rebuilding the sharing notice keeps the comment group", async () => {
+  const view = themeView({ access: "read", kind: undefined, title: "Chat" });
+  const f = nativeViewFixture(async path => {
+    if (path === "/api/team/subscriptions") return list([view]);
+    if (path.endsWith("/seen")) return "";
+    return readAnswer([], 0, false, view);
+  }, async () => commentsAnswer([
+    { seq: 1, anchor: 0, author: THEME_BEN, mine: false, text: "ben note", at: "2026-06-15T09:25:00.000Z" },
+    { seq: 2, anchor: 0, author: THEME_BEN, mine: false, text: "ben again", at: "2026-06-15T09:26:00.000Z" },
+  ], 2, false, { [THEME_BEN]: "Ben" }));
+  installRunDOM(f.get("msgs"));
+  f.feature.tick(); await f.feature.settled();
+  f.open("team/" + guestKey(view)); await f.feature.settled();
+  const html = f.get("msgs").innerHTML;
+  assert.match(html, /ben note/);
+  assert.match(html, /ben again/);
+  assert.match(html, new RegExp(`data-sender="person:${THEME_BEN}"`));
+  const before = f.get("msgs").children.find(node => node.dataset?.cseq === "2");
+  assert.equal(before.classList.contains("cont"), true);
+  const at = html.indexOf('<div class="turn ');
+  assert.ok(at > 0, "the sharing notice precedes the turns");
+  f.get("msgs").innerHTML = html.slice(at);
+  f.setTime(6000);
+  f.feature.tick();
+  await f.feature.settled();
+  const after = f.get("msgs").children.find(node => node.dataset?.cseq === "2");
+  assert.equal(after.classList.contains("cont"), true, "the notice rebuild runs markRuns again");
+  f.feature.destroy();
 });

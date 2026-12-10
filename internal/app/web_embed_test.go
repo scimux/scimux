@@ -25,6 +25,7 @@ var productionJSModules = []string{
 	"web/js/burger-menu.js",
 	"web/js/cards.js",
 	"web/js/caret.js",
+	"web/js/chat-theme.js",
 	"web/js/chat.js",
 	"web/js/claude-interaction.js",
 	"web/js/composer.js",

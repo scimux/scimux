@@ -6476,12 +6476,12 @@ test("live bubble keys stay segment-absolute as a hard-cut window advances", asy
     status: 200, etag: `"${++poll}"`, data: poll === 1 ? payloadA : payloadB,
   }) });
   ctx.feature.bind(); await ctx.feature.render();
-  const record21 = ctx.roots.msgs.innerHTML.match(/<div class="turn user" data-i="\d+" data-bk="([^"]+)">\s*<div class="bubble"[^>]*><p>record 21/);
+  const record21 = ctx.roots.msgs.innerHTML.match(/<div class="turn user prompt-row" data-i="\d+" data-bk="([^"]+)"[^>]*>(?:(?!<div class="turn )[\s\S])*?<p>record 21/);
   assert.ok(record21, "record 21 is rendered as a live bubble");
   const selected = tapBubbleTurn(ctx, record21[1]);
   assert.equal(bubActionRows(ctx).length, 1);
   await ctx.feature.render();
-  const record21After = ctx.roots.msgs.innerHTML.match(/<div class="turn user" data-i="\d+" data-bk="([^"]+)">\s*<div class="bubble"[^>]*><p>record 21/);
+  const record21After = ctx.roots.msgs.innerHTML.match(/<div class="turn user prompt-row" data-i="\d+" data-bk="([^"]+)"[^>]*>(?:(?!<div class="turn )[\s\S])*?<p>record 21/);
   assert.ok(record21After, "record 21 remains in the advanced window");
   assert.equal(selected.classList.contains("bubble-selected"), true);
   assert.equal(selected.dataset.bk, record21After[1], "the open action row remains attached to record 21");
@@ -7282,9 +7282,30 @@ function foldBubble(role, record, text, segment = 0, uid = "log-1"){
   };
 }
 
+/* Same default clock as chat-theme.js: the runtime short time, so the pin follows the host. */
+const foldClock = new Intl.DateTimeFormat([], { timeStyle: "short" });
+
+function foldHead(role, time){
+  const clock = foldClock.format(new Date(time));
+  const user = role === "user";
+  const sender = user ? "user:me" : "agent:claude";
+  const avatar = user ? '<span class="you">Y</span>' : '<span class="agent-logo">LOGO</span>';
+  const name = user
+    ? '<span class="tname">You</span><span class="ttag">PROMPT</span>'
+    : '<span class="tname">claude</span><span class="ttag">AGENT</span>';
+  return {
+    row: user ? " prompt-row" : "",
+    attrs: ' data-sender="' + sender + '" data-t="' + Date.parse(time) + '"',
+    before: '<span class="tav" aria-hidden="true">' + avatar + "</span>",
+    inner: '<div class="thead">' + name + "<time>" + clock + "</time></div>",
+  };
+}
+
 function foldTurnHTML(i, role, time, text){
-  return '\n      <div class="turn ' + role + '" data-i="' + i + '" data-bk="i:' + i + '">'
-    + '\n\t\t<div class="bubble" title="' + role + "|" + time + '" tabindex="0">' + text + "</div>"
+  const head = foldHead(role, time);
+  return '\n      <div class="turn ' + role + head.row + '" data-i="' + i + '" data-bk="i:' + i + '"' + head.attrs + ">"
+    + head.before
+    + '\n\t\t<div class="bubble" title="' + role + "|" + time + '" tabindex="0">' + head.inner + text + "</div>"
     + "\n      </div>";
 }
 
@@ -7296,7 +7317,11 @@ const FOLD_BASE_HTML =
   + foldTurnHTML(3, "assistant", "2026-01-01T00:04:00Z", "gamma")
   + foldTurnHTML(4, "assistant", "2026-01-01T00:05:00Z", "delta")
   + '<div class="pending chaterr" role="status">channel down</div>'
-  + '\n      <div class="turn user echo">\n        <div class="bubble" title="you — delivering">in flight</div>\n      </div>';
+  + (function(){
+      const head = foldHead("user", new Date(1_000_000).toISOString());
+      return '\n      <div class="turn user echo' + head.row + '"' + head.attrs + ">" + head.before
+        + '\n        <div class="bubble" title="you — delivering">' + head.inner + "in flight</div>\n      </div>";
+    })();
 
 function foldShowHTML(count, key){
   const noun = count === 1 ? "bubble" : "bubbles";
@@ -11175,4 +11200,298 @@ test("G1 contextForGenie carries an assistant role and a person quote", async ()
   assert.equal(mine.prov, true);
   assert.equal(mine.text, "forwarded");
   forwarded.feature.destroy();
+});
+
+/* Heads ride on the turn in both themes. The theme is one class flip, so these
+   checks do not read the saved theme. */
+const THEME_ISO = "2026-06-15T09:23:00.000Z";
+const THEME_LATER = "2026-06-15T09:24:00.000Z";
+
+function watchThemeDOM(msgs) {
+  const orig = Object.getOwnPropertyDescriptor(msgs, "innerHTML");
+  function parsePiece(piece) {
+    const className = (piece.match(/<div\s+class="([^"]*)"/) || [, ""])[1];
+    const classes = new Set(className.split(/\s+/).filter(Boolean));
+    const read = name => {
+      const found = piece.match(new RegExp(`data-${name}="([^"]*)"`));
+      return found ? found[1].replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&quot;/g, '"') : undefined;
+    };
+    const node = {
+      className, innerHTML: piece, parentNode: msgs, children: [],
+      dataset: { sender: read("sender"), t: read("t"), gkey: read("gkey"), cseq: read("cseq"), bk: read("bk"), i: read("i") },
+      getBoundingClientRect() { return { top: 0 }; },
+    };
+    const sync = () => { node.className = [...classes].join(" "); };
+    node.classList = {
+      contains: name => classes.has(name),
+      add(name) { classes.add(name); sync(); },
+      remove(name) { classes.delete(name); sync(); },
+      toggle(name, on) {
+        const value = on === undefined ? !classes.has(name) : Boolean(on);
+        if (value) classes.add(name); else classes.delete(name);
+        sync();
+        return value;
+      },
+    };
+    node.matches = sel => sel === ".turn" ? classes.has("turn") : sel === ".bubactions" ? classes.has("bubactions") : false;
+    node.after = function(sib) {
+      const index = msgs.children.indexOf(this);
+      msgs.children.splice(index < 0 ? msgs.children.length : index + 1, 0, sib);
+      sib.parentNode = msgs;
+    };
+    node.replaceWith = function(old) {
+      const index = msgs.children.indexOf(this);
+      if (index >= 0) msgs.children.splice(index, 1, old);
+      old.parentNode = msgs;
+    };
+    node.remove = function() {
+      const index = msgs.children.indexOf(this);
+      if (index >= 0) msgs.children.splice(index, 1);
+      this.parentNode = null;
+    };
+    return node;
+  }
+  Object.defineProperty(msgs, "innerHTML", {
+    configurable: true,
+    get() { return orig.get.call(msgs); },
+    set(value) {
+      orig.set.call(msgs, value);
+      msgs.children = String(value).split(/(?=<div class="(?:turn |previewtrunc|bubactions|chatseam|chatnotice|pending |decision-row|fold))/).filter(piece => piece.trim()).map(parsePiece);
+    },
+  });
+}
+
+function turnOpen(html, text) {
+  const at = html.indexOf(text);
+  const open = html.lastIndexOf('<div class="turn', at);
+  return html.slice(open, html.indexOf(">", open));
+}
+
+test("a private transcript heads your prompt and the agent, and leaves any other role alone", async () => {
+  const ctx = makeFeature({
+    nodes: [{ id: "n1", title: "Alpha", agent: "codex", model: "test", live: "quiet", attention: "", lane_id: "L1", description: "" }],
+    chatPayload: {
+      turns: [
+        { role: "user", text: "hello ada", time: THEME_ISO },
+        { role: "assistant", text: "reply ada", agent: "codex", time: THEME_LATER },
+        { role: "tool", text: "tool line", time: THEME_LATER },
+      ],
+      live: "quiet",
+    },
+    deps: {
+      agentLogo(agent) { return `<img class="badge-mono" data-probe="${agent}" alt="">`; },
+    },
+  });
+  ctx.feature.bind();
+  await ctx.feature.render();
+  const html = ctx.roots.msgs.innerHTML;
+  assert.match(html, /hello ada/);
+  assert.match(html, /reply ada/);
+  assert.match(html, /tool line/);
+  assert.match(html, /data-sender="user:me"/, "your prompt is headed as user:me");
+  assert.match(turnOpen(html, "hello ada"), /prompt-row/);
+  assert.match(html, /<span class="tname">You<\/span>/);
+  assert.match(html, /PROMPT/);
+  assert.match(html, /<span class="you">Y<\/span>/);
+  assert.match(html, /data-sender="agent:codex"/);
+  assert.match(html, /<span class="tname">codex<\/span>/);
+  assert.match(html, /AGENT/);
+  assert.match(html, /class="agent-logo"/);
+  assert.match(html, /data-probe="codex"/);
+  assert.doesNotMatch(turnOpen(html, "reply ada"), /prompt-row/);
+  assert.doesNotMatch(turnOpen(html, "tool line"), /data-sender/);
+  ctx.feature.destroy();
+});
+
+test("people comments on your chat keep a person head and a five-minute group", async () => {
+  const seat = "b".repeat(64);
+  const mineSeat = "a".repeat(64);
+  const comments = [
+    { seq: 1, anchor: 1, text: "mine note", author: mineSeat, mine: true, at: THEME_ISO },
+    { seq: 2, anchor: 1, text: "ben note", author: seat, mine: false, at: "2026-06-15T09:25:00.000Z" },
+    { seq: 3, anchor: 1, text: "ben again", author: seat, mine: false, at: "2026-06-15T09:26:00.000Z" },
+  ];
+  const ctx = makeFeature({
+    chatPayload: {
+      turns: [{ role: "assistant", uid: "u", segment: 0, record: 1, text: "source ada", agent: "codex", time: THEME_ISO }],
+      log_uid: "u", live: "quiet", source: "codex",
+    },
+    deps: {
+      ownerDiscussion: () => [{
+        uid: "u", key: "lab/owner/chat/g1",
+        view: { server: "lab", access: "owner", state: "live" },
+        names: { [mineSeat]: "Ada", [seat]: "Ben" }, people: {},
+        mirrors: [{ seq: 1, local_segment: 0, local_record: 1, t: "assistant" }],
+        comments, reactionCopyInstance: "", reactionState: [], online: true,
+      }],
+    },
+  });
+  watchThemeDOM(ctx.roots.msgs);
+  ctx.feature.bind();
+  await ctx.feature.render();
+  const html = ctx.roots.msgs.innerHTML;
+  assert.match(html, /mine note/);
+  assert.match(html, /ben note/);
+  assert.match(html, /ben again/);
+  assert.match(html, /data-sender="person:me"/, "your comment is a person, not a prompt");
+  assert.match(html, new RegExp(`data-sender="person:${seat}"`));
+  assert.match(html, new RegExp(`data-head-initial="${mineSeat}">A</span>`));
+  assert.match(html, new RegExp(`data-head-seat="${seat}">Ben</span>`));
+  const grouped = ctx.roots.msgs.children.filter(node => node.dataset?.cseq === "3");
+  assert.equal(grouped.length, 1);
+  assert.equal(grouped[0].classList.contains("cont"), true, "the later comment continues the run");
+  assert.equal(ctx.roots.msgs.children.find(node => node.dataset?.cseq === "2").classList.contains("cont"), false);
+  ctx.feature.destroy();
+});
+
+test("an edited comment keeps its sender and stays in the group", async () => {
+  const seat = "b".repeat(64);
+  const comments = [
+    { seq: 1, anchor: 1, text: "ben note", author: seat, mine: false, at: "2026-06-15T09:25:00.000Z" },
+    { seq: 2, anchor: 1, text: "ben again", author: seat, mine: false, at: "2026-06-15T09:26:00.000Z" },
+  ];
+  const ctx = makeFeature({
+    chatPayload: {
+      turns: [{ role: "assistant", uid: "u", segment: 0, record: 1, text: "source ada", agent: "codex", time: THEME_ISO }],
+      log_uid: "u", live: "quiet", source: "codex",
+    },
+    deps: {
+      ownerDiscussion: () => [{
+        uid: "u", key: "lab/owner/chat/g1",
+        view: { server: "lab", access: "owner", state: "live" },
+        names: { [seat]: "Ben" }, people: {},
+        mirrors: [{ seq: 1, local_segment: 0, local_record: 1, t: "assistant" }],
+        comments, reactionCopyInstance: "", reactionState: [], online: true,
+      }],
+    },
+  });
+  const msgs = ctx.roots.msgs;
+  watchThemeDOM(msgs);
+  ctx.feature.bind();
+  await ctx.feature.render();
+  assert.match(msgs.innerHTML, /ben note/);
+  assert.match(msgs.innerHTML, /ben again/);
+  const kept = msgs.children.find(node => node.dataset?.cseq === "2");
+  assert.ok(kept, "the comment node is addressable after the rebuild");
+  const input = { selectionStart: 0, selectionEnd: 0, selectionDirection: "none", closest: () => row };
+  const row = { className: "bubactions", dataset: { gactions: "" }, previousElementSibling: kept, contains: () => false };
+  kept.after(row);
+  const origQuery = msgs.querySelector.bind(msgs);
+  const origAll = msgs.querySelectorAll.bind(msgs);
+  msgs.querySelector = sel => sel === "[data-grename]" ? input : sel === "[data-gactions]" ? row : origQuery(sel);
+  msgs.querySelectorAll = sel => sel === "[data-gkey][data-cseq]" ? msgs.children.filter(node => node.dataset?.gkey && node.dataset.cseq !== undefined) : origAll(sel);
+  comments[1] = { ...comments[1], text: "revised note" };
+  ctx.feature.invalidate();
+  await ctx.feature.render();
+  assert.equal(msgs.children.includes(kept), true, "the captured outer element is the one that remains");
+  assert.match(kept.innerHTML, /revised note/);
+  assert.equal(kept.dataset.sender, `person:${seat}`);
+  assert.equal(kept.dataset.t, String(Date.parse("2026-06-15T09:26:00.000Z")));
+  assert.equal(kept.classList.contains("cont"), true);
+  ctx.feature.destroy();
+});
+
+test("the optimistic echo carries the same prompt head in either theme", async () => {
+  const echo = { node: "n1", text: "hi there", atts: [], at: 1_000_000, seen: null };
+  const payload = { turns: [{ role: "assistant", text: "reply ada", agent: "codex", time: THEME_ISO }], live: "quiet" };
+  const ctx = makeFeature({ chatPayload: payload });
+  ctx.feature.bind();
+  ctx.feature.setSentEcho(echo);
+  await ctx.feature.render();
+  const html = ctx.roots.msgs.innerHTML;
+  assert.match(html, /class="turn user echo[^"]*"/);
+  assert.match(turnOpen(html, "hi there"), /prompt-row/);
+  assert.match(html, /title="you — delivering"/);
+  assert.match(html, /hi there/);
+  assert.match(html, /data-sender="user:me"/);
+  assert.match(html, /data-t="1000000"/);
+  assert.match(html, /PROMPT/);
+  assert.match(html, /<span class="you">Y<\/span>/);
+  ctx.feature.destroy();
+});
+
+test("paintEcho carries the prompt head on the delivering bubble", () => {
+  const echo = { node: "n1", text: "hello ada", atts: [], at: 1_000_000, seen: null };
+  const ctx = makeFeature();
+  ctx.feature.setSentEcho(echo);
+  ctx.feature.paintEcho("n1");
+  const painted = ctx.roots.msgs.children.find(node => String(node.className).includes("echo"));
+  assert.ok(painted);
+  assert.match(painted.className, /turn user echo/);
+  assert.match(painted.className, /prompt-row/);
+  assert.match(painted.innerHTML, /title="you — delivering"/);
+  assert.match(painted.innerHTML, /<p>hello ada<\/p>/);
+  assert.equal(painted.dataset.sender || painted.getAttribute("data-sender"), "user:me");
+  assert.equal(String(painted.dataset.t || painted.getAttribute("data-t") || ""), "1000000");
+  assert.match(painted.innerHTML, /PROMPT/);
+  assert.match(painted.innerHTML, /<span class="you">Y<\/span>/);
+  ctx.feature.destroy();
+});
+
+test("an echo with no text still carries the head, and tiles alone make it media", () => {
+  const empty = echoBubbleHTML("");
+  assert.match(empty, /turn user echo prompt-row/);
+  assert.doesNotMatch(empty, /echo media/);
+  assert.match(empty, /<span class="you">Y<\/span>/);
+  const caption = echoBubbleHTML("caption", "<i class=\"tile\"></i>");
+  assert.match(caption, /turn user echo prompt-row/);
+  assert.doesNotMatch(caption, /echo media/);
+  assert.match(caption, /<i class="tile"><\/i>/);
+  const tiles = echoBubbleHTML("", "<i class=\"tile\"></i>");
+  assert.match(tiles, /turn user echo media prompt-row/);
+  assert.match(tiles, /<span class="you">Y<\/span>/);
+  const painted = makeFeature();
+  painted.feature.setSentEcho({ node: "n1", text: "", atts: [{ path: "shot.png" }], at: 1_000_000, seen: null });
+  painted.feature.paintEcho("n1");
+  const node = painted.roots.msgs.children.find(item => String(item.className).includes("echo"));
+  assert.match(node.className, /turn user echo media/);
+  assert.match(node.className, /prompt-row/);
+  assert.match(node.innerHTML, /<span class="you">Y<\/span>/);
+  assert.match(node.innerHTML, /attrow|attthumb|attfile/);
+  painted.feature.destroy();
+});
+
+test("a sharing name is the initial on your prompt, your echo, and your unnamed comment", async () => {
+  const mineSeat = "a".repeat(64);
+  const prompt = makeFeature({
+    chatPayload: { turns: [{ role: "user", text: "hello dana", time: THEME_ISO }], live: "quiet" },
+    deps: { selfName: () => "Dana" },
+  });
+  prompt.feature.bind();
+  await prompt.feature.render();
+  assert.match(prompt.roots.msgs.innerHTML, /<span class="you">D<\/span>/);
+  prompt.feature.setSentEcho({ node: "n1", text: "sending dana", atts: [], at: 1_000_000, seen: null });
+  await prompt.feature.render();
+  assert.match(prompt.roots.msgs.innerHTML, /sending dana/);
+  assert.match(prompt.roots.msgs.innerHTML, /<span class="you">D<\/span>/);
+  prompt.feature.destroy();
+  const painted = makeFeature({ deps: { selfName: () => "Dana" } });
+  painted.feature.setSentEcho({ node: "n1", text: "paint dana", atts: [], at: 1_000_000, seen: null });
+  painted.feature.paintEcho("n1");
+  const node = painted.roots.msgs.children.find(item => String(item.className).includes("echo"));
+  assert.match(node.innerHTML, /<span class="you">D<\/span>/);
+  painted.feature.destroy();
+  const people = makeFeature({
+    chatPayload: {
+      turns: [{ role: "assistant", uid: "u", segment: 0, record: 1, text: "source ada", agent: "codex", time: THEME_ISO }],
+      log_uid: "u", live: "quiet", source: "codex",
+    },
+    deps: {
+      selfName: () => "Dana",
+      ownerDiscussion: () => [{
+        uid: "u", key: "lab/owner/chat/g1",
+        view: { server: "lab", access: "owner", state: "live" },
+        names: {}, people: {},
+        mirrors: [{ seq: 1, local_segment: 0, local_record: 1, t: "assistant" }],
+        comments: [{ seq: 1, anchor: 1, text: "bare note", author: mineSeat, mine: true, at: THEME_ISO }],
+        reactionCopyInstance: "", reactionState: [], online: true,
+      }],
+    },
+  });
+  people.feature.bind();
+  await people.feature.render();
+  const html = people.roots.msgs.innerHTML;
+  assert.match(html, /bare note/);
+  assert.match(html, new RegExp(`<span class="you" data-head-initial="${mineSeat}">D</span>`));
+  people.feature.destroy();
 });

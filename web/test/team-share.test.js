@@ -1264,8 +1264,8 @@ test("the header has no share button; the status line is plain text and hidden s
   assert.match(chat, /#chathead\s+\.headtoggle\[hidden\]\s*\{[^}]*display:\s*none/);
   assert.match(chatShare, /#sharestatus\s*\{[^}]*white-space:\s*nowrap/);
   assert.match(chatShare, /#sharestatus\[hidden\]\s*\{[^}]*display:\s*none/);
-  assert.match(sheetShare, /#sharesheet label\s*\{[^}]*min-height:\s*44px/);
-  assert.match(sheetShare, /#sharesheet input\[type="radio"\],\s*#sharesheet input\[type="checkbox"\]\s*\{[^}]*width:\s*auto/);
+  assert.match(sheetShare, /#sharesheet label[^}{]*\{[^}]*min-height:\s*44px/);
+  assert.match(sheetShare, /#sharesheet input\[type="radio"\],\s*#sharesheet input\[type="checkbox"\][^}{]*\{[^}]*width:\s*auto/);
   assert.match(sheetShare, /#sharesheet #sh_apply,\s*#sharesheet #sh_stop\s*\{[^}]*min-height:\s*44px/);
   assert.doesNotMatch(chatShare, /@import|url\(/);
   assert.doesNotMatch(sheetShare, /@import|url\(/);

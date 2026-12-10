@@ -1,12 +1,13 @@
 /* Shared subscription list and read-only guest view. */
 import { esc, md, stripAssetRefs, bubbleTitle, bubbleSpeaker, ageText } from "./format.js";
 import { fixedProviderVendor, sharingTermsAnchor } from "./harness.js";
-import { usageAgentDisplayName } from "./usage.js";
+import { usageAgentDisplayName, agentLogo } from "./usage.js";
 import { pinnedOrder } from "./map-model.js";
 import { promptSourceKey } from "./storage.js";
 import { peoplePendingStorageKey, parsePeoplePendingSnapshot } from "./people-local-review.js";
 import { attachmentTileHTML, attachmentUnavailableHTML } from "./attachment-tile.js";
 import { activateBubbleKey, routeBubbleClick, renderBubbleTurn, renderActionRow, createBubbleActionController, dispatchBubbleAction } from "./menu.js";
+import { markRuns, turnHead } from "./chat-theme.js";
 import { SHARED_CHAT_REMOVE_MESSAGE, roomActions, roomUsage, roomUsageText, validRoomTitle } from "./team-room.js";
 export { SHARED_CHAT_REMOVE_MESSAGE } from "./team-room.js";
 import { REACTIONS, reactionEligible, reactionControlHTML, reactionChipsHTML, replayReactionEvents, acceptedReactionEvents, projectReactionIntent, reactionParticipants, createReactionInteraction } from "./reactions.js";
@@ -1032,6 +1033,7 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
     const first = body.firstElementChild;
     if (!(first && first.classList.contains("sharing-notice"))) {
       body.innerHTML = html + body.innerHTML;
+      markRuns(body);
     } else if (html !== noticeHTML) {
       const anchor = noticeAnchor(current);
       const snapshot = bubbleController.captureViewport(body, { anchor });
@@ -1057,6 +1059,12 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
           if (node.dataset.prov === "true") name += " · includes forwarded AI text";
         }
         node.textContent = name;
+      }
+      for (const node of $("msgs").querySelectorAll("[data-head-seat], [data-head-initial]")) {
+        const seat = node.dataset.headSeat || node.dataset.headInitial || "";
+        const serverName = (open.names && open.names[seat]) || (seat === open.view.owner && open.view.owner_name) || "";
+        const name = guestName(open.view.server, seat, serverName, knownPeople);
+        node.textContent = node.dataset.headSeat === undefined ? Array.from(name)[0].toLocaleUpperCase() : name;
       }
       if (open.row) open.row.capture = guestCapture(open.row.entry, open.view, open.names, knownPeople);
     }
@@ -1231,6 +1239,7 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
       insertOrdered(body, html, key);
       const anchor = editing && current.row === row && row.renaming ? row.turn : null;
       bubbleController.restoreViewport(snapshot, {anchor, follow:!first});
+      markRuns(body);
     }
     try {
       for (let n = 0; n < 40; n++) {
@@ -1250,7 +1259,7 @@ export function createGuestFeature({ api, doc, now, invalidateCards, randomBytes
           const capture = guestCapture(entry, result.view, current.names, knownPeople);
           const markers = capture ? panel.sharedMarkers?.(capture.team) || "" : "";
           if (capture) current.markerHTML.set("mirror/" + entry.seq, markers);
-          const rendered = guestEntryHTML(entry, result.view.owner_name, result.view.server, result.view.owner, knownPeople, result.view.access, markers);
+          const rendered = guestEntryHTML(entry, result.view.owner_name, result.view.server, result.view.owner, knownPeople, result.view.access, markers, assetURL);
           if (rendered) {
             if (current.empty) { body.innerHTML = ""; current.empty = false; syncNotice(current); }
             insertUpdate(rendered, [entry.seq, 0, 0]);
@@ -2449,9 +2458,10 @@ export function ownerDiscussionSignature(discussion) {
 }
 /* The text a bubble shows: the current edit, else the original comment text. */
 function bubbleText(entry, edit) { return edit ? edit.text : entry.text || ""; }
-export function guestMessageHTML(entry, names, server = "", people = {}, ownerKey = "", markers = "", attachmentKey = "", assetURL = path => path, copyInstance = null, reactionState = [], online = true) {
+export function guestMessageHTML(entry, names, server = "", people = {}, ownerKey = "", markers = "", attachmentKey = "", assetURL = path => path, copyInstance = null, reactionState = [], online = true, selfName = "") {
   let cls = "turn assistant gmsg";
-  let who = guestName(server, entry.author, names[entry.author], people);
+  const resolved = guestName(server, entry.author, names[entry.author], people);
+  let who = resolved;
   let speakerAttributes = `data-seat="${esc(entry.author)}"`;
   if (entry.mine) { cls = "turn user gmsg"; who = bubbleSpeaker({mine:true}); speakerAttributes = ""; }
   let tab = "";
@@ -2464,10 +2474,12 @@ export function guestMessageHTML(entry, names, server = "", people = {}, ownerKe
   const chips = reactionChipsHTML(reactionState, entry.seq);
   const edit = entry.edit;
   const editShown = edit ? ` data-edit-shown="${esc(edit.text)}"` : "";
+  const listed = names[entry.author] || people[server + "/" + entry.author];
+  const head = turnHead({ kind: "person", mine: !!entry.mine, name: entry.mine && !listed ? selfName : resolved, seat: entry.author || "", time: entry.at || "" });
   return renderBubbleTurn({turnClass:cls, turnAttributes:`data-cseq="${esc(entry.seq)}" data-anchor="${esc(entry.anchor)}"${ownerKey ? ` data-gkey="${esc(ownerKey)}"` : ""}`,
     bubbleAttributes:`title="${esc(entry.at)}"${tab}`, markers, speakerName:who, speakerAttributes, text:bubbleText(entry, edit),
     formatText:shown => `<div class="gtext" data-edit-body${editShown}>${md(shown)}</div><span data-edit-label>${editedLabelHTML(edit)}</span>`,
-    suffix:tiles + (chips ? `<span class="reaction-chips" data-reaction-chips>${chips}</span>` : '<span class="reaction-chips" data-reaction-chips></span>') + controls});
+    suffix:tiles + (chips ? `<span class="reaction-chips" data-reaction-chips>${chips}</span>` : '<span class="reaction-chips" data-reaction-chips></span>') + controls, head});
 }
 function sharedAttachmentDescriptors(entry) {
   if (entry.attachments === undefined) return [];
@@ -2504,7 +2516,7 @@ function sharedAttachmentTiles(entry, key, assetURL, copyInstance) {
 export function guestHexKey(bytes) {
   return Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
 }
-export function guestEntryHTML(entry, ownerName, server = "", seat = "", people = {}, access = "", markers = "") {
+export function guestEntryHTML(entry, ownerName, server = "", seat = "", people = {}, access = "", markers = "", assetURL = path => path) {
   let line = "";
   if (entry.t === "start") {
     line = "Shared with its history.";
@@ -2513,24 +2525,29 @@ export function guestEntryHTML(entry, ownerName, server = "", seat = "", people 
     line = "The conversation continued in a new session.";
     if (entry.reason === "clear") line = "The owner cleared the conversation.";
   } else if (entry.t === "user" || entry.t === "assistant") {
-    let who = ownerName;
-    if (!who) who = "Unknown person";
+    let who = ownerName || "Unknown person";
+    let plain = who;
     let seatAttrs = "";
     if (entry.t === "user") {
       if (access !== "owner") {
-        who = guestName(server, seat, ownerName, people);
+        plain = guestName(server, seat, ownerName, people);
+        who = plain;
         seatAttrs = `data-seat="${esc(seat)}" data-prompt="1" data-prov="${entry.prov === true}"`;
       }
       who += " · prompt";
       if (entry.prov === true) who += " · includes forwarded AI text";
     } else {
-      who = bubbleSpeaker({agent:entry.agent || "Agent"});
+      plain = entry.agent || "Agent";
+      who = bubbleSpeaker({agent:plain});
     }
+    const head = entry.t === "user"
+      ? turnHead({ kind: "user", mine: false, name: plain, seat, time: entry.time, note: entry.prov === true ? "includes forwarded AI text" : "" })
+      : turnHead({ kind: "agent", name: plain, time: entry.time, logoHTML: agentLogo(String(entry.agent || ""), assetURL) });
     const text = entry.omitted === undefined ? stripAssetRefs(entry.text) : null;
     let tab = "";
     if (entry.omitted === undefined) { if (entry.text) tab = ' tabindex="0"'; }
     return renderBubbleTurn({turnClass:"turn assistant", turnAttributes:`data-seq="${esc(entry.seq)}"`, bubbleAttributes:`title="${esc(bubbleTitle(entry.t, entry.time))}"${tab}`,
-      markers, speakerName:who, speakerAttributes:seatAttrs, text, formatText:value => value === null ? "This message was too large to share." : md(value)});
+      markers, speakerName:who, speakerAttributes:seatAttrs, text, formatText:value => value === null ? "This message was too large to share." : md(value), head});
   } else return "";
   return `<div class="previewtrunc" data-seq="${esc(entry.seq)}">${line}</div>`;
 }
