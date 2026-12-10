@@ -8075,3 +8075,35 @@ test("rebuilding the sharing notice keeps the comment group", async () => {
   assert.equal(after.classList.contains("cont"), true, "the notice rebuild runs markRuns again");
   f.feature.destroy();
 });
+
+/* ---------- copy button on fenced code in shared bubbles ---------- */
+
+test("code copy: People messages, shared agent and prompt turns render fenced blocks with a copy button", async () => {
+  const { md } = await import("../js/format.js");
+  const text = "try\n```\ngit status\n```";
+  const comment = guestMessageHTML({ seq: 1, anchor: 0, author: "ben", mine: false, text, at: "t1" }, {});
+  assert.ok(comment.includes(`<div class="gtext" data-edit-body>${md(text, { codeCopy: true })}</div>`));
+  const edited = guestMessageHTML({ seq: 1, anchor: 0, author: "ben", mine: true, text: "old", at: "t1", edit: { text, at: "t2", edited: true } }, {});
+  assert.ok(edited.includes(md(text, { codeCopy: true })), "the shown edit text gets the button too");
+  const agent = guestEntryHTML({ t: "assistant", seq: 2, text, agent: "Codex" }, "Owner");
+  assert.ok(agent.includes(md(text, { codeCopy: true })));
+  const prompt = guestEntryHTML({ t: "user", seq: 3, text, seat: "ann" }, "Owner");
+  assert.ok(prompt.includes(md(text, { codeCopy: true })));
+  for (const html of [comment, edited, agent, prompt]) assert.equal((html.match(/data-code-copy/g) || []).length, 1);
+  assert.doesNotMatch(guestEntryHTML({ t: "assistant", seq: 4, omitted: "size", agent: "Codex" }, "Owner"), /data-code-copy/);
+});
+
+test("code copy: an incoming People edit rewrites the bubble body with the copy button", async () => {
+  const { md } = await import("../js/format.js");
+  const view = {...base, access:"write", comments_last:2, people_copy_instance:undefined};
+  const key = guestKey(view), stub = editTurnStub(1, key);
+  const fenced = "now\n```\nnpm ci\n```";
+  const f = nativeViewFixture(async path => path === "/api/team/subscriptions" ? list([view], [{id:"s", delivery:"ok"}]) : readAnswer([], 0, false, view),
+    async path => new URL(path, "http://scimux").searchParams.get("after") === "0"
+      ? editsAnswer([{seq:1, anchor:0, author:"ben", mine:false, text:"draft v1", at:"t1"}], 1)
+      : editsAnswer([], 2, [editRecord(2, 1, fenced)]), undefined, {reactionTurns:[stub]});
+  f.feature.tick(); await f.feature.settled(); f.open(); await f.feature.settled();
+  f.setTime(5000); f.feature.tick(); await f.feature.settled();
+  assert.deepEqual(stub.writes.body, [md(fenced, { codeCopy: true })]);
+  f.feature.destroy();
+});

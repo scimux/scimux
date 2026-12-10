@@ -22,6 +22,7 @@ import {
   relLum,
   contrastRatio,
   contrastText,
+  ICON_COPY,
 } from "../js/format.js";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -183,6 +184,49 @@ test("md: fenced code blocks escape contents; unclosed fence still emits", () =>
     md("```\nstill open"),
     "<pre><code>still open</code></pre>",
   );
+});
+
+/* Copy affordance for fenced code: bubbles opt in, every other md() surface keeps the bare block. */
+const copyBlock = code => `<div class="codeblock"><pre><code>${code}</code></pre><button type="button" class="code-copy" data-code-copy aria-label="Copy code" title="Copy code">${ICON_COPY}</button></div>`;
+
+test("md codeCopy: a fenced block carries an escaped body and one labelled copy button after the pre", () => {
+  assert.equal(md("```\nconst x = 1 < 2\n```", { codeCopy: true }), copyBlock("const x = 1 &lt; 2"));
+  assert.equal(
+    md("before\n```sh\necho \"a & b\" > out\n\n  indented\n```\nafter", { codeCopy: true }),
+    `<p>before</p>${copyBlock("echo &quot;a &amp; b&quot; &gt; out\n\n  indented")}<p>after</p>`,
+  );
+});
+
+test("md codeCopy: an unclosed fence at the end is wrapped too, and every block gets its own button", () => {
+  assert.equal(md("```\nstill open", { codeCopy: true }), copyBlock("still open"));
+  assert.equal(md("```\na\n```\nmid\n```\nb\n```", { codeCopy: true }), `${copyBlock("a")}<p>mid</p>${copyBlock("b")}`);
+});
+
+test("md codeCopy: a block with nothing to copy stays bare", () => {
+  assert.equal(md("```\n```", { codeCopy: true }), "<pre><code></code></pre>");
+  assert.equal(md("```\n   \n\t\n```", { codeCopy: true }), "<pre><code>   \n\t</code></pre>");
+  assert.equal(md("```", { codeCopy: true }), "<pre><code></code></pre>");
+});
+
+test("md codeCopy: CR line breaks reach the copied body as LF", () => {
+  assert.equal(md("```\r\na\rb\r\n```", { codeCopy: true }), copyBlock("a\nb"));
+});
+
+test("md codeCopy: off by default and when false; inline code and other markdown never get a button", () => {
+  const src = "```\nx\n```\n`inline` **b**\n- item `c`\n> q `d`\n| `e` |";
+  assert.equal(md(src), md(src, {}));
+  assert.equal(md(src), md(src, { codeCopy: false }));
+  assert.doesNotMatch(md(src), /data-code-copy|codeblock/);
+  const on = md(src, { codeCopy: true });
+  assert.equal((on.match(/data-code-copy/g) || []).length, 1);
+  assert.equal(on, copyBlock("x") + md("`inline` **b**\n- item `c`\n> q `d`\n| `e` |"));
+});
+
+test("ICON_COPY is the decorative clone glyph shared with the bubble Copy action", () => {
+  assert.match(ICON_COPY, /^<svg[^>]*aria-hidden="true"/);
+  assert.match(ICON_COPY, /stroke="currentColor"/);
+  assert.match(ICON_COPY, /<rect x="2" y="8" width="14" height="14" rx="3"\/>/);
+  assert.doesNotMatch(ICON_COPY, /<title|<text/, "the glyph adds no text: copying a bubble's DOM text must not pick it up");
 });
 
 test("md: unordered and ordered lists; author numbering preserved", () => {

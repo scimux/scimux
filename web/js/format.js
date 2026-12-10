@@ -45,6 +45,14 @@ export function stripAssetRefs(text){
     .replace(/\n{3,}/g, "\n\n");
 }
 
+/* Copy glyph: fa-regular fa-clone (two offset rounded squares), inlined. One
+   home for the bubble Copy action (app.js) and the code-block copy button. */
+export const ICON_COPY = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none"
+    stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true">
+    <rect x="2" y="8" width="14" height="14" rx="3"/>
+    <path d="M8 4.5A2.5 2.5 0 0 1 10.5 2h9A2.5 2.5 0 0 1 22 4.5v9a2.5 2.5 0 0 1-2.5 2.5H19"/>
+  </svg>`;
+
 /* ---------- minimal markdown (escape-first; fenced code, tables, lists) ---------- */
 export function mdInline(s) {
   return esc(s).replace(/`([^`]+)`/g, "<code>$1</code>")
@@ -55,7 +63,10 @@ export function mdInline(s) {
              glob patterns literal, matching Markdown's emphasis rules. */
           .replace(/\*([^\s*][^*]*?[^\s*]|[^\s*])\*/g, "<em>$1</em>");
 }
-export function md(src) {
+/* codeCopy (chat bubbles only): a fenced block with something to copy is
+   wrapped with a copy button after its <pre>; menu.js codeCopyClick reads the
+   block's code text. Every other surface keeps the bare <pre><code>. */
+export function md(src, { codeCopy = false } = {}) {
   /* the tmux paste path delivers a multi-line prompt's newlines as \r
      (terminal Enter), and the CLI transcript records them that way — treat
      every CR flavor as a line break or the turn renders flattened */
@@ -66,11 +77,16 @@ export function md(src) {
   const flushL = () => { if (list){ out.push(list.html + `</${list.tag}>`); list = null; } };
   const flushQ = () => { if (quote.length){ out.push("<blockquote>" + quote.map(mdInline).join("<br>") + "</blockquote>"); quote = []; } };
   const flushAll = () => { flushP(); flushT(); flushL(); flushQ(); };
+  const fence = text => {
+    const pre = `<pre><code>${esc(text)}</code></pre>`;
+    if (!codeCopy || !text.trim()) return pre;
+    return `<div class="codeblock">${pre}<button type="button" class="code-copy" data-code-copy aria-label="Copy code" title="Copy code">${ICON_COPY}</button></div>`;
+  };
   let code = null;
   for (const ln of lines){
     if (code){
       if (/^\s*```/.test(ln)){
-        out.push(`<pre><code>${esc(code.lines.join("\n"))}</code></pre>`);
+        out.push(fence(code.lines.join("\n")));
         code = null;
       } else code.lines.push(ln);
       continue;
@@ -116,7 +132,7 @@ export function md(src) {
     flushT();
     if (!ln.trim()) flushP(); else para.push(ln);
   }
-  if (code) out.push(`<pre><code>${esc(code.lines.join("\n"))}</code></pre>`);
+  if (code) out.push(fence(code.lines.join("\n")));
   flushAll();
   return out.join("");
 }

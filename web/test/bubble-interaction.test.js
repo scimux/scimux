@@ -256,3 +256,98 @@ test('renderBubbleTurn stays byte-identical without a head and emits the head wh
  assert.doesNotMatch(nasty, /prompt-row/);
  assert.match(nasty, /<div class="gwho" data-seat="s">A &lt; B<\/div>/);
 });
+
+/* ---------- copy button on a fenced code block (md(…, {codeCopy:true})) ---------- */
+
+/* A code block as md() emits it: .codeblock > pre > code + button[data-code-copy] > svg > path. */
+function codeBlockFixture(text = 'echo "a & b"\n  next') {
+ const code={textContent:text};
+ const block={querySelector:s=>s==='pre > code'?code:null};
+ const button={closest:s=>s==='[data-code-copy]'?button:s==='.codeblock'?block:null};
+ const glyph={closest:s=>button.closest(s)};
+ return {code,block,button,glyph};
+}
+function clickOn(target){
+ const event={target,stopped:0,prevented:0,stopPropagation(){this.stopped++;},preventDefault(){this.prevented++;}};
+ return event;
+}
+const settle=()=>new Promise(resolve=>setImmediate(resolve));
+
+test('code copy: a click on the button or its glyph copies the block text exactly and confirms', async () => {
+ const {codeCopyClick}=await import('../js/menu.js');
+ for (const pick of ['button','glyph']) {
+  const f=codeBlockFixture(),copied=[],toasts=[];
+  const event=clickOn(f[pick]);
+  assert.equal(codeCopyClick(event,{copy:text=>{copied.push(text);return Promise.resolve();},toast:m=>toasts.push(m)}),true);
+  assert.deepEqual(copied,['echo "a & b"\n  next']);
+  assert.deepEqual(toasts,[],'confirmation waits for the clipboard');
+  await settle();
+  assert.deepEqual(toasts,['Copied.']);
+  assert.equal(event.stopped,0,'other click handlers still see the click; buttons are already not bubble taps');
+  assert.equal(event.prevented,0);
+ }
+});
+
+test('code copy: a refused, throwing or synchronous clipboard is reported honestly', async () => {
+ const {codeCopyClick}=await import('../js/menu.js');
+ const toasts=[],toast=m=>toasts.push(m);
+ assert.equal(codeCopyClick(clickOn(codeBlockFixture().button),{copy:()=>Promise.reject(new Error('denied')),toast}),true);
+ await settle();
+ assert.deepEqual(toasts,['Could not copy.']);
+ assert.equal(codeCopyClick(clickOn(codeBlockFixture().button),{copy:()=>{throw new Error('no execCommand');},toast}),true);
+ assert.deepEqual(toasts,['Could not copy.','Could not copy.'],'a throwing fallback is reported at once');
+ assert.equal(codeCopyClick(clickOn(codeBlockFixture().button),{copy:()=>undefined,toast}),true);
+ assert.deepEqual(toasts,['Could not copy.','Could not copy.','Copied.'],'the execCommand fallback returns nothing and confirms at once');
+});
+
+test('code copy: an empty block body is still copied as-is', async () => {
+ const {codeCopyClick}=await import('../js/menu.js');
+ const copied=[];
+ assert.equal(codeCopyClick(clickOn(codeBlockFixture('').button),{copy:t=>{copied.push(t);},toast:()=>{}}),true);
+ assert.deepEqual(copied,['']);
+});
+
+test('code copy: clicks elsewhere, a stray button and odd targets are left alone', async () => {
+ const {codeCopyClick}=await import('../js/menu.js');
+ const copied=[],deps={copy:t=>copied.push(t),toast:()=>assert.fail('no toast')};
+ assert.equal(codeCopyClick(clickOn({closest:()=>null}),deps),false,'a click outside any copy button');
+ const orphan={closest:s=>s==='[data-code-copy]'?orphan:null};
+ assert.equal(codeCopyClick(clickOn(orphan),deps),false,'a copy button outside a code block');
+ const hollow={closest:s=>s==='[data-code-copy]'?hollow:s==='.codeblock'?{querySelector:()=>null}:null};
+ assert.equal(codeCopyClick(clickOn(hollow),deps),false,'a code block without code');
+ assert.equal(codeCopyClick(clickOn({}),deps),false,'a target without closest (text node, document)');
+ assert.equal(codeCopyClick(clickOn(null),deps),false);
+ assert.equal(codeCopyClick(null,deps),false);
+ assert.equal(codeCopyClick(undefined,deps),false);
+ assert.deepEqual(copied,[]);
+});
+
+test('code copy: the button never selects or toggles the bubble it sits in', () => {
+ const f=codeBlockFixture();let toggled=0;
+ const inBubble={closest:s=>s==='a, button'||s==='button'?f.button:s==='a'?null:f.button.closest(s)};
+ assert.equal(commonBubble.routeBubbleClick({target:inBubble,actionSelector:'[data-bact]',findTurn:()=>({}),onAction:()=>assert.fail('not an action'),onTurn:()=>toggled++}),false);
+ assert.equal(toggled,0);
+});
+
+import { readFileSync } from 'node:fs';
+const webFile=rel=>readFileSync(new URL('../'+rel,import.meta.url),'utf8');
+
+test('code copy: app.js binds the handler once on #msgs with the app clipboard path and toast', () => {
+ const app=webFile('js/app.js');
+ assert.match(app,/import \{ createBubbleActionController, codeCopyClick \} from "\.\/menu\.js";/);
+ assert.equal(app.split('codeCopyClick(').length-1,1,'one binding');
+ assert.match(app,/\$\("#msgs"\)\.addEventListener\("click", e => codeCopyClick\(e, \{ copy: copyText, toast \}\)\);/);
+ assert.match(app,/contrastText as contrastTextMod, ICON_COPY,\n\} from "\.\/format\.js";/,'one copy glyph, imported from format.js');
+ assert.doesNotMatch(app,/const ICON_COPY\s*=/);
+});
+
+test('code copy: the button is a 44px chip in the block corner, hidden from a mouse until hover or focus', () => {
+ const css=webFile('css/chat.css');
+ assert.match(css,/\.bubble \.codeblock \{ position: relative; margin: 8px 0; \}/);
+ assert.match(css,/\.bubble \.codeblock > pre \{ margin: 0; padding-right: 40px; \}/);
+ assert.match(css,/\.code-copy \{ position: absolute; top: 0; right: 0;[^}]*width: 44px; height: 44px;/);
+ assert.match(css,/\.code-copy:focus-visible \{ outline: 2px solid var\(--work\);/);
+ const mouse=css.match(/@media \(hover: hover\) and \(pointer: fine\) \{\n  \.code-copy \{ opacity: 0; \}\n  \.codeblock:hover > \.code-copy, \.code-copy:focus-visible \{ opacity: 1; \}\n\}/);
+ assert.ok(mouse,'a mouse reveals it on hover and keyboard focus reveals it');
+ assert.equal((css.match(/\.code-copy[^{]*\{[^}]*opacity: 0/g)||[]).length,1,'touch never hides it');
+});
