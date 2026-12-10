@@ -854,6 +854,7 @@ body.cards-open #msgs { overflow: hidden; }
   --c1-bg: #f8eadf; --c1-ink: #8a4b12;
   --c2-bg: #e5eef8; --c2-ink: #1d4e89;
   --c3-bg: #f3e8f5; --c3-ink: #6d2f78;
+  --shade: rgba(0,0,0,.045);
 }
 @media (prefers-color-scheme: dark) {
   .theme-compact {
@@ -861,6 +862,7 @@ body.cards-open #msgs { overflow: hidden; }
     --c1-bg: #3a2a18; --c1-ink: #f0c48a;
     --c2-bg: #1a2e44; --c2-ink: #b9d4f5;
     --c3-bg: #3a2240; --c3-ink: #e4b8ea;
+    --shade: rgba(255,255,255,.06);
   }
 }
 .theme-compact #msgs { gap: 0; overflow-x: hidden; }
@@ -934,3 +936,12 @@ body.cards-open #msgs { overflow: hidden; }
 .theme-compact .reaction-chips,
 .theme-compact .bubblemarkers,
 .theme-compact .edited-label { max-width: 100%; }
+.theme-compact .turn.spk-on {
+  background: var(--shade); padding: 8px 10px; margin-left: -10px; margin-right: -10px;
+}
+.theme-compact .turn.spk-on.spk-first { border-top-left-radius: 10px; border-top-right-radius: 10px; }
+.theme-compact .turn.spk-on.spk-last { border-bottom-left-radius: 10px; border-bottom-right-radius: 10px; }
+.theme-compact .turn.spk:not(.spk-first) { margin-top: 0; }
+.theme-compact #msgs .turn.prompt-row .bubble,
+.theme-compact #msgs .turn.user.prompt-row .bubble:has(> .gwho),
+.theme-compact #msgs .turn.user.prompt-row.media .bubble:has(> .gwho) { padding-left: 8px; }

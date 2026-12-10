@@ -112,21 +112,54 @@ function runItem(node) {
   return node.classList && node.classList.contains("turn") && node.dataset.sender;
 }
 
+/* Per container. Replaced each pass, so only turns still on screen are kept. */
+const shades = new WeakMap();
+
+function turnKey(node) {
+  const data = node.dataset;
+  if (data.segment !== undefined) return "s\0" + data.segment + "\0" + data.record;
+  if (data.gkey !== undefined) return "g\0" + data.gkey + "\0" + data.cseq;
+  return data.seq !== undefined ? "q\0" + data.seq : "e\0" + data.sender + "\0" + data.t;
+}
+
+function copiedShade(turns, on, index, from) {
+  return turns[index].dataset.sender === turns[from].dataset.sender ? on[from] : !on[from];
+}
+
+function paintShades(container, turns) {
+  const memory = shades.get(container) || new Map();
+  const on = turns.map(node => memory.get(turnKey(node)));
+  const known = on.findIndex(value => value !== undefined);
+  if (known < 0) {
+    for (let i = 0; i < turns.length; i++) on[i] = i ? copiedShade(turns, on, i, i - 1) : true;
+  } else {
+    for (let i = known + 1; i < turns.length; i++) if (on[i] === undefined) on[i] = copiedShade(turns, on, i, i - 1);
+    for (let i = known - 1; i >= 0; i--) on[i] = copiedShade(turns, on, i, i + 1);
+  }
+  const next = new Map();
+  turns.forEach((node, i) => next.set(turnKey(node), node.classList.toggle("spk-on", on[i] === true)));
+  shades.set(container, next);
+}
+
 export function markRuns(container) {
-  const children = container.children;
-  const items = [];
+  const items = [], turns = [];
   let breakBefore = false;
-  for (const node of children) {
+  for (const node of container.children) {
     if (runItem(node)) {
       items.push({ sender: node.dataset.sender, t: Number(node.dataset.t), breakBefore });
       breakBefore = false;
+      turns.push(node);
     } else if (!(node.classList && node.classList.contains("bubactions"))) breakBefore = true;
   }
   const flags = runFlags(items);
-  let index = 0;
-  for (const node of children) {
-    if (runItem(node)) node.classList.toggle("cont", flags[index++]);
+  for (let i = 0; i < turns.length; i++) {
+    const prev = items[i - 1], next = items[i + 1], node = turns[i];
+    node.classList.toggle("cont", flags[i]);
+    node.classList.add("spk");
+    node.classList.toggle("spk-first", !prev || items[i].breakBefore || prev.sender !== items[i].sender);
+    node.classList.toggle("spk-last", !next || next.breakBefore || next.sender !== items[i].sender);
   }
+  paintShades(container, turns);
 }
 
 const BUBBLES_NOTE = "Your prompts on the right, replies on the left.";
