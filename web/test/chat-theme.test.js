@@ -457,3 +457,524 @@ test("compact chrome is not selectable, the note is quiet, and the theme label o
   assert.doesNotMatch(share[0], /cursor/);
   assert.match(sheets, /#m_themes label\s*\{[^}]*cursor:\s*pointer/);
 });
+
+/* Speaker shading (D9). markRuns adds the classes; Compact CSS paints them.
+   spk      — this child is a speaker turn (a turn with data-sender)
+   spk-on   — the shaded parity. A fresh container shades the first block.
+   spk-first, spk-last — edges of one same-speaker block. A one-turn block has both.
+   A block is a maximal run of one data-sender. Only .bubactions may sit inside it.
+   A seam, card, notice, fold row, preview line, or sender-less turn ends the block
+   and does not flip or reset the shade. A speaker change flips the shade and starts
+   a block. A gap over five minutes does not: the later row is still not .cont.
+   The shade alternates along the transcript. It is not a colour stored per name.
+   Stable key, first match that is present (the string "0" counts as present):
+     data-segment + data-record          own chat
+     data-gkey + data-cseq               room, direct chat, people comment
+     data-seq                            shared mirror entry
+     data-sender + data-t                the echo, and every other speaker turn
+   data-anchor, data-i, and data-bk are not the key. Memory is per container and
+   covers only turns still in it. A new turn is coloured from an already shaded
+   neighbour. Two passes on the same children leave the same classes. */
+
+function ownTurn(sender, t, segment, record, className = "turn") {
+  return themeEl(className, { sender, t: String(t), segment: String(segment), record: String(record) });
+}
+
+function mirrorTurn(sender, t, seq) {
+  return themeEl("turn", { sender, t: String(t), seq: String(seq) });
+}
+
+function roomTurn(sender, t, cseq, gkey, anchor = 0) {
+  return themeEl("turn", { sender, t: String(t), cseq: String(cseq), gkey, anchor: String(anchor) });
+}
+
+function looseTurn(sender, t, extra = {}) {
+  return themeEl("turn", { sender, t: String(t), ...extra });
+}
+
+function reborn(node) {
+  const structural = node.className.split(/\s+/).filter(name => name && name !== "cont" && !name.startsWith("spk"));
+  const dataset = {};
+  for (const [key, value] of Object.entries(node.dataset)) {
+    if (value !== undefined) dataset[key] = value;
+  }
+  return themeEl(structural.join(" "), dataset);
+}
+
+function paint(node) {
+  return {
+    spk: node.classList.contains("spk"),
+    on: node.classList.contains("spk-on"),
+    first: node.classList.contains("spk-first"),
+    last: node.classList.contains("spk-last"),
+    cont: node.classList.contains("cont"),
+  };
+}
+
+function assertOn(node, msg) {
+  assert.equal(node.classList.contains("spk"), true, msg);
+  assert.equal(node.classList.contains("spk-on"), true, msg);
+}
+
+function assertOff(node, msg) {
+  assert.equal(node.classList.contains("spk"), true, msg);
+  assert.equal(node.classList.contains("spk-on"), false, msg);
+}
+
+function assertEdges(node, first, last, msg) {
+  assert.equal(node.classList.contains("spk-first"), first, msg);
+  assert.equal(node.classList.contains("spk-last"), last, msg);
+}
+
+function assertNone(node, msg) {
+  for (const name of ["spk", "spk-on", "spk-first", "spk-last"]) {
+    assert.equal(node.classList.contains(name), false, msg);
+  }
+}
+
+test("speaker shade flips when the speaker changes and holds across five minutes", async () => {
+  const { markRuns, RUN_GAP_MS } = await theme();
+  const t0 = Date.parse(ISO);
+  const ada = ownTurn("person:ada", t0, 1, 0);
+  const adaExact = ownTurn("person:ada", t0 + RUN_GAP_MS, 1, 1);
+  const exact = { children: [ada, adaExact] };
+  markRuns(exact);
+  assertOn(ada, "the first block is shaded");
+  assertOn(adaExact, "five minutes still the same speaker, so the shade holds");
+  assert.equal(adaExact.classList.contains("cont"), true, "exactly five minutes still continues the header");
+  assertEdges(ada, true, false, "the earlier row opens the block");
+  assertEdges(adaExact, false, true, "the later row closes the same block");
+
+  const adaOver = ownTurn("person:ada", t0, 2, 0);
+  const adaLate = ownTurn("person:ada", t0 + RUN_GAP_MS + 1, 2, 1);
+  const over = { children: [adaOver, adaLate] };
+  markRuns(over);
+  assertOn(adaOver, "the block stays shaded");
+  assertOn(adaLate, "a gap over five minutes does not flip the shade");
+  assert.equal(adaLate.classList.contains("cont"), false, "a gap over five minutes still repeats the header");
+  assertEdges(adaOver, true, false, "the long gap stays inside the block");
+  assertEdges(adaLate, false, true, "the long gap stays inside the block");
+
+  const ben = ownTurn("person:ben", t0 + 1000, 3, 1);
+  const chen = ownTurn("person:chen", t0 + 2000, 3, 2);
+  const adaAgain = ownTurn("person:ada", t0 + 3000, 3, 3);
+  const run = { children: [ownTurn("person:ada", t0, 3, 0), ben, chen, adaAgain] };
+  markRuns(run);
+  assertOn(run.children[0], "ada opens shaded");
+  assertOff(ben, "ben flips");
+  assertOn(chen, "chen flips again");
+  assertOff(adaAgain, "ada's second block follows the alternation, not ada's first shade");
+});
+
+test("speaker shade holds across seams, cards, action rows, and sender-less turns", async () => {
+  const { markRuns } = await theme();
+  const t0 = Date.parse(ISO);
+  function pair(middle, sender = "person:ada") {
+    const first = ownTurn(sender, t0, 1, 0);
+    const second = ownTurn(sender, t0 + 1000, 1, 1);
+    markRuns({ children: [first, middle, second] });
+    return { first, second };
+  }
+  for (const name of ["chatseam", "chatnotice", "foldrow", "decision-row", "previewtrunc", "pending", "peekblock", "sharing-notice"]) {
+    const middle = themeEl(name, { seq: "1" });
+    const { first, second } = pair(middle);
+    assertOn(first, name + " leaves the shade in place");
+    assertOn(second, "the same speaker after a " + name + " keeps the shade");
+    assertEdges(first, true, true, name + " ends the block");
+    assertEdges(second, true, true, name + " starts a new block");
+    assertNone(middle, name + " is not a speaker row");
+  }
+  const actions = themeEl("bubactions");
+  const grouped = pair(actions);
+  assertOn(grouped.first, "an action row is inside the block");
+  assertOn(grouped.second, "the same speaker keeps the shade across an action row");
+  assert.equal(grouped.second.classList.contains("cont"), true, "an action row still continues the header");
+  assertEdges(grouped.first, true, false, "the action row does not end the block");
+  assertEdges(grouped.second, false, true, "the action row does not start a block");
+  assertNone(actions, "an action row is not shaded");
+
+  const quiet = themeEl("turn", { t: String(t0 + 500) });
+  const held = pair(quiet);
+  assertOn(held.first, "a sender-less turn does not reset the shade");
+  assertOn(held.second, "the same speaker after a sender-less turn keeps the shade");
+  assertEdges(held.first, true, true, "a sender-less turn ends the block");
+  assertEdges(held.second, true, true, "a sender-less turn starts a new block");
+  assertNone(quiet, "a sender-less turn is not shaded");
+
+  const ada = ownTurn("person:ada", t0, 4, 0);
+  const ben = ownTurn("person:ben", t0 + 1000, 4, 1);
+  const seam = themeEl("chatseam");
+  markRuns({ children: [ada, seam, ben] });
+  assertOn(ada, "ada is shaded");
+  assertOff(ben, "the seam does not reset ben to the first-block shade");
+  assertNone(seam, "the seam is not shaded");
+
+  const inner = ownTurn("person:ada", t0 + 1000, 5, 1);
+  inner.classList.add("spk", "spk-on");
+  const wrap = themeEl("history");
+  wrap.children.push(inner);
+  const outer = ownTurn("person:ben", t0 + 2000, 5, 2);
+  markRuns({ children: [ownTurn("person:ada", t0, 5, 0), wrap, outer] });
+  assert.equal(inner.classList.contains("spk-on"), true, "a nested turn is not repainted");
+  assert.equal(inner.classList.contains("spk-first"), false, "a nested turn is not a block edge");
+  assertOff(outer, "the wrapper does not become the previous speaker");
+});
+
+test("a speaker block marks its first and last turn, and one turn has both", async () => {
+  const { markRuns } = await theme();
+  const t0 = Date.parse(ISO);
+  const only = ownTurn("person:ada", t0, 1, 0);
+  markRuns({ children: [only] });
+  assertOn(only, "a single turn is the shaded block");
+  assertEdges(only, true, true, "a single turn is both edges");
+
+  const rows = [0, 1, 2].map(record => ownTurn("person:ada", t0 + record * 1000, 2, record));
+  markRuns({ children: rows });
+  assertOn(rows[0], "the run is shaded");
+  assertOn(rows[1], "the middle row is shaded");
+  assertOn(rows[2], "the last row is shaded");
+  assertEdges(rows[0], true, false, "the first row");
+  assertEdges(rows[1], false, false, "the middle row");
+  assertEdges(rows[2], false, true, "the last row");
+
+  const ben = ownTurn("person:ben", t0 + 5000, 3, 0);
+  markRuns({ children: [ownTurn("person:ada", t0, 3, 1), ben] });
+  assertEdges(ben, true, true, "a speaker change is its own block");
+  assertOff(ben, "the new block is the other parity");
+});
+
+test("prepending older turns keeps shades and colours the new turns outward", async () => {
+  const { markRuns } = await theme();
+  const t0 = Date.parse(ISO);
+  const ada = ownTurn("person:ada", t0, 1, 0);
+  const ben = ownTurn("person:ben", t0 + 1000, 2, 0);
+  const box = { children: [ada, ben] };
+  markRuns(box);
+  assertOn(ada, "ada starts shaded");
+  assertOff(ben, "ben starts unshaded");
+
+  const older = ownTurn("person:ada", t0 - 1000, 1, 1);
+  box.children.unshift(older);
+  markRuns(box);
+  assertOn(older, "an older row of the shaded speaker is shaded");
+  assertOn(ada, "ada's shade does not move");
+  assertOff(ben, "ben's shade does not move");
+  assertEdges(older, true, false, "the older row opens the block");
+  assertEdges(ada, false, true, "ada is no longer the first row");
+  assertEdges(ben, true, true, "ben's block is untouched");
+
+  const chen = ownTurn("person:chen", t0 - 2000, 0, 0);
+  box.children.unshift(chen);
+  markRuns(box);
+  assertOff(chen, "an older row of a new speaker is the other parity");
+  assertOn(older, "the shaded anchor stays shaded");
+  assertOn(ada, "ada stays shaded");
+  assertOff(ben, "ben stays unshaded");
+  assertEdges(chen, true, true, "chen is his own block");
+
+  const dana = ownTurn("person:dana", t0 - 3000, 3, 0);
+  box.children.unshift(dana);
+  markRuns(box);
+  assertOn(dana, "an older row above an unshaded anchor is shaded");
+  assertOff(chen, "the unshaded anchor stays unshaded");
+  assertOn(older, "older ada stays shaded");
+  assertOn(ada, "ada stays shaded");
+  assertOff(ben, "ben stays unshaded");
+
+  const other = { children: [ownTurn("person:chen", t0, 0, 0)] };
+  markRuns(other);
+  assertOn(other.children[0], "a new container starts its own alternation");
+});
+
+test("appending a turn keeps shades and colours the new turn outward", async () => {
+  const { markRuns } = await theme();
+  const t0 = Date.parse(ISO);
+  const chen = ownTurn("person:chen", t0 - 2000, 0, 0);
+  const ada = ownTurn("person:ada", t0, 1, 0);
+  const ben = ownTurn("person:ben", t0 + 1000, 2, 0);
+  const box = { children: [ada, ben] };
+  markRuns(box);
+  box.children.unshift(chen);
+  markRuns(box);
+  assertOff(chen, "the disturbed top stays unshaded");
+  assertOn(ada, "ada stays shaded");
+  assertOff(ben, "ben stays unshaded");
+
+  const benAgain = ownTurn("person:ben", t0 + 2000, 2, 1);
+  box.children.push(benAgain);
+  markRuns(box);
+  assertOff(chen, "append leaves the top shade");
+  assertOn(ada, "append leaves ada's shade");
+  assertOff(ben, "ben stays unshaded");
+  assertOff(benAgain, "the same speaker continues unshaded");
+  assertEdges(ben, true, false, "ben opens the block once the run grows");
+  assertEdges(benAgain, false, true, "the appended row closes it");
+  assertEdges(chen, true, true, "chen's block stays put");
+  assertEdges(ada, true, true, "ada's block stays put");
+
+  const dana = ownTurn("person:dana", t0 + 3000, 3, 0);
+  box.children.push(dana);
+  markRuns(box);
+  assertOn(dana, "a new speaker after an unshaded row is shaded");
+  assertOff(ben, "ben stays unshaded");
+  assertOff(benAgain, "the continued row stays unshaded");
+  assertOff(chen, "chen stays unshaded");
+  assertOn(ada, "ada stays shaded");
+  assertEdges(dana, true, true, "dana is her own block");
+});
+
+test("a re-render with the same turn keys keeps shades", async () => {
+  const { markRuns } = await theme();
+  const t0 = Date.parse(ISO);
+  const chen = ownTurn("person:chen", t0 - 2000, 0, 0);
+  const ada = ownTurn("person:ada", t0, 0, 1);
+  const ben = ownTurn("person:ben", t0 + 1000, 1, 0);
+  chen.dataset.i = "0";
+  ada.dataset.i = "1";
+  ben.dataset.i = "2";
+  chen.dataset.bk = "i:0";
+  ada.dataset.bk = "i:1";
+  ben.dataset.bk = "i:2";
+  const box = { children: [ada, ben] };
+  markRuns(box);
+  box.children.unshift(chen);
+  markRuns(box);
+  assertOff(chen, "chen is the unshaded top");
+  assertOn(ada, "ada is shaded");
+  assertOff(ben, "ben is unshaded");
+
+  const copy = box.children.map(reborn);
+  copy.forEach((node, index) => {
+    node.dataset.t = String(t0 + 10000 + index);
+    node.dataset.i = String(20 + index);
+    node.dataset.bk = "i:" + (20 + index);
+  });
+  box.children = copy;
+  markRuns(box);
+  assertOff(copy[0], "segment 0 record 0 keeps chen's shade on new nodes");
+  assertOn(copy[1], "ada's shade survives a new timestamp");
+  assertOff(copy[2], "ben's shade survives a new data-i");
+  const once = copy.map(paint);
+  markRuns(box);
+  assert.deepEqual(copy.map(paint), once, "the remembered pass is idempotent");
+
+  const alone = reborn(copy[0]);
+  alone.dataset.t = String(t0 + 40000);
+  box.children = [alone];
+  markRuns(box);
+  assertOff(alone, "the only remaining turn keeps the shade it already had");
+});
+
+test("replacing the echo with the final row keeps the shade", async () => {
+  const { markRuns } = await theme();
+  const t0 = Date.parse(ISO);
+  const agent = ownTurn("agent:codex", t0, 0, 1);
+  const echo = themeEl("turn user echo prompt-row", { sender: "user:me", t: String(t0 + 1000) });
+  const box = { children: [agent, echo] };
+  markRuns(box);
+  assertOn(agent, "the agent block is shaded");
+  assertOff(echo, "your echo is the other parity");
+
+  const older = ownTurn("user:me", t0 - 5000, 0, 2);
+  box.children.unshift(older);
+  markRuns(box);
+  assertOff(older, "the older prompt is coloured outward");
+  assertOn(agent, "the agent shade stays");
+  assertOff(echo, "the echo shade stays");
+
+  const copy = box.children.map(reborn);
+  box.children = copy;
+  markRuns(box);
+  assertOff(copy[0], "the older prompt survives the rebuild");
+  assertOn(copy[1], "the agent survives the rebuild");
+  assertOff(copy[2], "the echo's sender and time keep its shade");
+  assert.equal(copy[2].className.includes("echo"), true, "the rebuilt row is still the echo");
+
+  const finalRow = ownTurn("user:me", t0 + 8000, 0, 9, "turn user prompt-row");
+  box.children.splice(2, 1, finalRow);
+  markRuns(box);
+  assertOff(copy[0], "the older prompt is unchanged");
+  assertOn(copy[1], "the agent is unchanged");
+  assertOff(finalRow, "the final row keeps the echo's shade");
+  assert.equal(finalRow.className.includes("echo"), false, "the final row is not an echo");
+  assertEdges(finalRow, true, true, "the final row is its own block");
+  const once = box.children.map(paint);
+  markRuns(box);
+  assert.deepEqual(box.children.map(paint), once, "a second pass keeps the final shade");
+});
+
+test("guest and room turns keep shades under their own keys", async () => {
+  const { markRuns } = await theme();
+  const t0 = Date.parse(ISO);
+  const ada = mirrorTurn("user:" + "a".repeat(64), t0, 1);
+  const ben = roomTurn("person:" + "b".repeat(64), t0, 1, "lab/ada/seminar/g1", 1);
+  const box = { children: [ada, ben] };
+  markRuns(box);
+  assertOn(ada, "the shared mirror row starts shaded");
+  assertOff(ben, "the room comment is the other parity");
+
+  const agent = mirrorTurn("agent:codex", t0 - 1000, 2);
+  box.children.unshift(agent);
+  markRuns(box);
+  assertOff(agent, "the older mirror row is coloured outward");
+  assertOn(ada, "the mirror shade stays");
+  assertOff(ben, "the room shade stays");
+
+  const dana = roomTurn("person:" + "d".repeat(64), t0 + 1000, 1, "lab/ada/direct/g1", 1);
+  box.children.push(dana);
+  markRuns(box);
+  assertOn(dana, "a second room with the same comment number takes its own shade");
+  assertOff(ben, "the first room comment does not share the other room's key");
+
+  const copy = box.children.map(reborn);
+  copy.forEach((node, index) => {
+    node.dataset.t = String(t0 + 20000 + index);
+    if (node.dataset.anchor !== undefined) node.dataset.anchor = "9";
+  });
+  box.children = copy;
+  markRuns(box);
+  assertOff(copy[0], "data-seq keeps the mirror shade");
+  assertOn(copy[1], "data-seq keeps the owner's prompt shade");
+  assertOff(copy[2], "data-gkey and data-cseq keep the room shade");
+  assertOn(copy[3], "the direct chat does not collide with the room comment");
+  const once = copy.map(paint);
+  markRuns(box);
+  assert.deepEqual(copy.map(paint), once, "the guest pass is idempotent");
+});
+
+test("a fresh container shades the first block and a second pass changes nothing", async () => {
+  const { markRuns } = await theme();
+  const t0 = Date.parse(ISO);
+  const ada = ownTurn("person:ada", t0, 1, 0);
+  const adaNext = ownTurn("person:ada", t0 + 1000, 1, 1);
+  const ben = ownTurn("person:ben", t0 + 2000, 1, 2);
+  const box = { children: [ada, adaNext, ben] };
+  assert.equal(markRuns(box), undefined);
+  assertOn(ada, "the first speaker block is shaded");
+  assertOn(adaNext, "the rest of the first block is shaded");
+  assertOff(ben, "the next speaker is unshaded");
+  assertEdges(ada, true, false, "ada opens the block");
+  assertEdges(adaNext, false, true, "the second ada closes it");
+  assertEdges(ben, true, true, "ben is a one-turn block");
+  const once = box.children.map(paint);
+  markRuns(box);
+  assert.deepEqual(box.children.map(paint), once, "two passes equal one pass");
+  assert.doesNotThrow(() => markRuns({ children: [] }));
+  assert.doesNotThrow(() => markRuns({ children: [themeEl("chatseam"), themeEl("bubactions")] }));
+
+  const cleared = { children: [ownTurn("person:ada", t0, 0, 0)] };
+  markRuns(cleared);
+  cleared.children = [ownTurn("agent:codex", t0 + 5000, 4, 4)];
+  markRuns(cleared);
+  assertOn(cleared.children[0], "with no remembered turn left, the first block is shaded again");
+});
+
+test("an agent with the same time does not take your shade", async () => {
+  const { markRuns } = await theme();
+  const t0 = Date.parse(ISO);
+  const mine = looseTurn("user:me", t0, { i: "1", bk: "i:1" });
+  const agent = looseTurn("agent:codex", t0, { i: "2", bk: "i:2" });
+  const box = { children: [mine, agent] };
+  markRuns(box);
+  assertOn(mine, "your row is shaded");
+  assertOff(agent, "the agent at that same time starts unshaded");
+
+  const ben = looseTurn("person:ben", t0 - 1000, { i: "0", bk: "i:0" });
+  box.children.unshift(ben);
+  markRuns(box);
+  assertOff(ben, "the older person is coloured outward");
+  assertOn(mine, "your shade stays");
+  assertOff(agent, "the agent does not gain your shade");
+
+  const copy = box.children.map(reborn);
+  copy.forEach((node, index) => {
+    node.dataset.i = String(30 + index);
+    node.dataset.bk = "i:" + (30 + index);
+  });
+  box.children = copy;
+  markRuns(box);
+  assertOff(copy[0], "ben's shade is remembered");
+  assertOn(copy[1], "your shade is not stored under the time alone");
+  assertOff(copy[2], "the agent keeps the unshaded parity");
+  assert.notEqual(copy[1].classList.contains("spk-on"), copy[2].classList.contains("spk-on"), "the two rows do not share a shade");
+});
+
+function cssRules(css) {
+  return [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(match => ({
+    selectors: match[1].split(",").map(selector => selector.replace(/\s+/g, " ").trim()),
+    body: match[2],
+  }));
+}
+
+test("compact shade bands use the shade variable inside the compact section", () => {
+  const css = readFileSync(new URL("../css/chat.css", import.meta.url), "utf8");
+  const at = css.indexOf("/* ---------- chat theme: compact ---------- */");
+  assert.ok(at >= 0, "compact section");
+  const section = css.slice(at);
+  assert.doesNotMatch(css.slice(0, at), /spk-on|--shade|spk-first/, "shade rules stay in the compact section");
+  const dark = [...section.matchAll(/@media\s*\(\s*prefers-color-scheme:\s*dark\s*\)\s*\{((?:[^{}]|\{[^{}]*\})*)\}/g)].map(match => match[1]);
+  const light = section.replace(/@media\s*\(\s*prefers-color-scheme:\s*dark\s*\)\s*\{(?:[^{}]|\{[^{}]*\})*\}/g, "");
+  assert.ok(/--shade:\s*rgba\(0,0,0,\.045\)/.test(light), "light shade is rgba(0,0,0,.045)");
+  assert.equal(/rgba\(255,255,255,\.06\)/.test(light), false, "the dark shade stays in the dark block");
+  assert.ok(dark.some(block => /--shade:\s*rgba\(255,255,255,\.06\)/.test(block)), "dark shade");
+  assert.ok(dark.every(block => !/rgba\(0,0,0,\.045\)/.test(block)), "the light shade stays out of the dark block");
+
+  const rules = cssRules(section);
+  const band = rules.find(rule => rule.selectors.some(selector => selector.includes(".theme-compact") && selector.includes(".spk-on") && !selector.includes(".spk-first") && !selector.includes(".spk-last"))
+    && /background:\s*var\(--shade\)/.test(rule.body)
+    && /padding:\s*8px 10px/.test(rule.body)
+    && /margin-left:\s*-10px/.test(rule.body)
+    && /margin-right:\s*-10px/.test(rule.body));
+  assert.ok(band, "the shaded row carries the band, its padding, and the 10px overhang");
+  assert.doesNotMatch(band.body, /!important/);
+  const top = rules.find(rule => rule.selectors.some(selector => selector.includes(".theme-compact") && selector.includes(".spk-on") && selector.includes(".spk-first"))
+    && /border-top-left-radius:\s*10px/.test(rule.body)
+    && /border-top-right-radius:\s*10px/.test(rule.body));
+  const bottom = rules.find(rule => rule.selectors.some(selector => selector.includes(".theme-compact") && selector.includes(".spk-on") && selector.includes(".spk-last"))
+    && /border-bottom-left-radius:\s*10px/.test(rule.body)
+    && /border-bottom-right-radius:\s*10px/.test(rule.body));
+  assert.ok(top, "a shaded block rounds its top corners");
+  assert.ok(bottom, "a shaded block rounds its bottom corners");
+  assert.doesNotMatch(top.body, /!important/);
+  assert.doesNotMatch(bottom.body, /!important/);
+  const gap = rules.find(rule => rule.selectors.some(selector => selector.replace(/\s+/g, " ") === ".theme-compact .turn.spk:not(.spk-first)")
+    && /margin-top:\s*0/.test(rule.body));
+  assert.ok(gap, "turns inside a block have no gap");
+  assert.doesNotMatch(gap.body, /!important/);
+  assert.match(section, /\.theme-compact \.turn\s*\{[^}]*margin:\s*10px 0 0/, "a new block keeps the row gap");
+  assert.match(section, /\.theme-compact #msgs\s*\{[^}]*overflow-x:\s*hidden/, "the overhang does not scroll sideways");
+  assert.match(section, /\.theme-compact \.turn\.cont:hover \.thead\s*\{[^}]*left:\s*-40px[^}]*width:\s*32px[^}]*text-align:\s*center/, "the hover time stays centred on the avatar");
+  assert.doesNotMatch(section, /\.chatseam[^{]*\{[^}]*var\(--shade\)/);
+  assert.doesNotMatch(section, /\.decision-row[^{]*\{[^}]*var\(--shade\)/);
+  assert.doesNotMatch(section, /\.foldrow[^{]*\{[^}]*var\(--shade\)/);
+  for (const rule of rules) {
+    const text = rule.selectors.join(",") + rule.body;
+    if (/spk-|var\(--shade\)|--shade/.test(text)) {
+      assert.ok(rule.selectors.every(selector => selector.includes(".theme-compact")), text);
+      assert.doesNotMatch(rule.body, /!important/);
+    }
+  }
+});
+
+test("the prompt bar keeps an 8px gap on every prompt row", () => {
+  const css = readFileSync(new URL("../css/chat.css", import.meta.url), "utf8");
+  const section = css.slice(css.indexOf("/* ---------- chat theme: compact ---------- */"));
+  const reset = section.indexOf(".theme-compact #msgs .turn.user .bubble:has(> .gwho)");
+  const mediaReset = section.indexOf(".theme-compact #msgs .turn.user.media .bubble:has(> .gwho)");
+  assert.ok(reset > 0 && mediaReset > reset, "the padding reset is present");
+  const wanted = [
+    ".theme-compact #msgs .turn.prompt-row .bubble",
+    ".theme-compact #msgs .turn.user.prompt-row .bubble:has(> .gwho)",
+    ".theme-compact #msgs .turn.user.prompt-row.media .bubble:has(> .gwho)",
+  ];
+  for (const selector of wanted) {
+    assert.ok(section.indexOf(selector) > mediaReset, selector + " follows the reset");
+  }
+  const rules = cssRules(section);
+  for (const selector of wanted) {
+    const rule = rules.find(item => item.selectors.some(itemSelector => itemSelector.replace(/\s+/g, " ") === selector));
+    assert.ok(rule, selector);
+    assert.match(rule.body, /padding-left:\s*8px/, selector);
+    assert.doesNotMatch(rule.body, /!important/, selector);
+  }
+});
