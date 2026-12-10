@@ -2236,7 +2236,7 @@ export function createChatFeature(deps){
     clearRenderedListeners();
     clearPinObserver();
     clearPermMoreObserver();
-    if (msgs) msgs.innerHTML = "";
+    if (msgs) { msgs.innerHTML = ""; markRuns(msgs); }
     /* The fold UID still names the chat we left until its log renders. Forget
        it, so a Collapse steps request cannot fold that old log. */
     foldUID = "";
@@ -3180,6 +3180,10 @@ export function createChatFeature(deps){
 
     renderBubbleActions();
     d.discussionRendered?.();
+    /* Swap the live editor in, paint shade classes, then scroll. The pin
+       measures the rows after markRuns, so a shade cannot leave the view short. */
+    const keptEditor = restoreDiscussionEditor(el, editor, false, bubbleController);
+    markRuns(el);
     const foldScrolled = !!foldAnchor;
     if (foldAnchor) restoreFoldAnchor(el);
 
@@ -3220,9 +3224,8 @@ export function createChatFeature(deps){
        shrink or a stale offset never leaves a blank viewport. */
     clampChatScroll(el);
     if (shouldRestoreFoldFocus) restoreFoldFocus(el, pendingFoldFocus);
-    /* Keep the live editor on poll rebuilds, but never undo explicit navigation. */
-    restoreDiscussionEditor(el, editor, !historyScrolled && !jumpScrolled, bubbleController);
-    markRuns(el);
+    if (keptEditor && !historyScrolled && !jumpScrolled)
+      bubbleController.restoreViewport({body: el, top: editor.top}, {anchor: editor.turn});
     if (previousHighlight && activeHighlight === previousHighlight){
       const now = typeof d.now === "function" ? d.now() : Date.now();
       const sameLog = !data.log_uid || data.log_uid === previousHighlight.uid;

@@ -108,25 +108,68 @@ export function runFlags(items) {
   return flags;
 }
 
-function runItem(node) {
-  return node.classList && node.classList.contains("turn") && node.dataset.sender;
+/* Per container. Replaced each pass, so only turns still on screen are kept.
+   The first remembered turn is the anchor; the speaker rule paints the rest. */
+const shades = new WeakMap();
+
+function turnKey(data, sender, rawT) {
+  /* Segment and record restart per log, so the uid keeps two chats apart. */
+  if (data.segment !== undefined) return "s\0" + (data.uid || "") + "\0" + data.segment + "\0" + data.record;
+  if (data.gkey !== undefined) return "g\0" + data.gkey + "\0" + data.cseq;
+  return data.seq !== undefined ? "q\0" + data.seq : "e\0" + sender + "\0" + rawT;
+}
+
+function paintFlags(node, raw, cont, on, first, last) {
+  if (raw.includes(" cont ") === cont && raw.includes(" spk ") && raw.includes(" spk-on ") === on && raw.includes(" spk-first ") === first && raw.includes(" spk-last ") === last) return;
+  const list = node.classList;
+  if (cont) list.add("cont"); else list.remove("cont");
+  if (!raw.includes(" spk ")) list.add("spk");
+  if (on) list.add("spk-on"); else list.remove("spk-on");
+  if (first) list.add("spk-first"); else list.remove("spk-first");
+  if (last) list.add("spk-last"); else list.remove("spk-last");
 }
 
 export function markRuns(container) {
-  const children = container.children;
   const items = [];
   let breakBefore = false;
-  for (const node of children) {
-    if (runItem(node)) {
-      items.push({ sender: node.dataset.sender, t: Number(node.dataset.t), breakBefore });
-      breakBefore = false;
-    } else if (!(node.classList && node.classList.contains("bubactions"))) breakBefore = true;
+  const kids = container.children;
+  for (let i = 0, n = kids.length; i < n; i++) {
+    const node = kids[i];
+    const raw = " " + node.className + " ";
+    if (raw.includes(" turn ")) {
+      const data = node.dataset;
+      const sender = data.sender;
+      if (sender) {
+        const rawT = data.t;
+        items.push({ node, raw, sender, t: Number(rawT), key: turnKey(data, sender, rawT), breakBefore });
+        breakBefore = false;
+        continue;
+      }
+    }
+    if (!raw.includes(" bubactions ")) breakBefore = true;
   }
   const flags = runFlags(items);
-  let index = 0;
-  for (const node of children) {
-    if (runItem(node)) node.classList.toggle("cont", flags[index++]);
+  const memory = shades.get(container) || new Map();
+  const on = new Array(items.length);
+  let known = -1;
+  for (let i = 0; i < items.length; i++) {
+    const value = memory.get(items[i].key);
+    if (value !== undefined) { on[i] = value; if (known < 0) known = i; }
   }
+  if (known < 0) {
+    for (let i = 0; i < items.length; i++) on[i] = i ? (items[i].sender === items[i - 1].sender ? on[i - 1] : !on[i - 1]) : true;
+  } else {
+    for (let i = known + 1; i < items.length; i++) on[i] = items[i].sender === items[i - 1].sender ? on[i - 1] : !on[i - 1];
+    for (let i = known - 1; i >= 0; i--) on[i] = items[i].sender === items[i + 1].sender ? on[i + 1] : !on[i + 1];
+  }
+  const next = new Map();
+  for (let i = 0; i < items.length; i++) {
+    const prev = items[i - 1], item = items[i], nxt = items[i + 1];
+    const shaded = on[i] === true;
+    next.set(item.key, shaded);
+    paintFlags(item.node, item.raw, flags[i], shaded, !prev || item.breakBefore || prev.sender !== item.sender, !nxt || nxt.breakBefore || nxt.sender !== item.sender);
+  }
+  shades.set(container, next);
 }
 
 const BUBBLES_NOTE = "Your prompts on the right, replies on the left.";
